@@ -1,6 +1,9 @@
 -- TDX / MIDNIGHT + IVORY
 -- One application, one gameplay worker, two independently constructed views.
 -- Uses the exact TDX client contracts supplied in the original scripts.
+-- Placement tab currently provides fixed/character-centred local planning only;
+-- no PlaceTower request is sent because a safe position setter/confirm path
+-- is not exported by the inspected client controller.
 -- Reviewed statically; not runtime-tested inside Roblox/TDX.
 --
 -- The reveal uses temporary, pruned horizontal GUI slices. Each slice clips
@@ -24,6 +27,7 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
@@ -173,6 +177,24 @@ local X = {
     compactMoved = false,
 
     -- Bulk targeting is deliberately independent of the selected-tower hotkey.
+    -- Placement is currently a local planner only. It never submits PlaceTower
+    -- requests until TDX exposes a verified position setter and confirmation path.
+    placement = {
+        activeTab = "CONTROL",
+        mode = "SMART",
+        towerName = "",
+        upgradePath = "2-5",
+        fixed = {},
+        candidates = {},
+        selectedCandidate = 1,
+        radius = 12,
+        spacing = 2.5,
+        maxCandidates = 32,
+        status = "Planner ready. No placement requests will be sent.",
+        origin = nil,
+        scannedAt = nil,
+    },
+
     targeting = {
         modes = {"Random", "First", "Last", "Strongest", "Weakest"},
         baseModes = {"First", "Last", "Strongest", "Weakest", "Random"},
@@ -1562,8 +1584,8 @@ local function addHeader(v, height)
         UDim2.new(1, -36, 0, 1), v.C.border, 0.25)
 
     v.body = make("ScrollingFrame", v.root, {
-        Position = UDim2.fromOffset(0, height + 12),
-        Size = UDim2.new(1, 0, 1, -(height + 42)),
+        Position = UDim2.fromOffset(0, height + 52),
+        Size = UDim2.new(1, 0, 1, -(height + 82)),
         CanvasSize = UDim2.fromOffset(0, 1000),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
@@ -2089,8 +2111,241 @@ end
 constructMidnight()
 constructIvory()
 
+function X.setPlacementTab(tab)
+    if tab ~= "CONTROL" and tab ~= "PLACEMENT" then return end
+    X.placement.activeTab = tab
+    for _, view in pairs(views) do
+        if view.controlPage then
+            local isPlacement = tab == "PLACEMENT"
+            set(view.controlPage, "Visible", not isPlacement)
+            set(view.placementPage, "Visible", isPlacement)
+            set(view.body, "CanvasSize", UDim2.fromOffset(0,
+                isPlacement and 964 or view.controlPage.Size.Y.Offset))
+            set(view.body, "CanvasPosition", Vector2.zero)
+        end
+    end
+end
+
+function X.placementReadNumber(box, minimum, maximum, fallback)
+    local value = tonumber(box.Text)
+    if not value or value ~= value or math.abs(value) == math.huge
+        or value < minimum or value > maximum then
+        return fallback, false
+    end
+    return value, true
+end
+
+function X.captureCharacterFeet()
+    local character = player.Character
+    if not character then return nil, "Character is unavailable." end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not root or not humanoid or humanoid.Health <= 0 then
+        return nil, "A living character with HumanoidRootPart is required."
+    end
+
+    local boundsCF, boundsSize = character:GetBoundingBox()
+    local feetY = boundsCF.Position.Y - boundsSize.Y * 0.5
+    local origin = Vector3.new(root.Position.X, math.max(root.Position.Y + 60, feetY + 60), root.Position.Z)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {character}
+    params.IgnoreWater = false
+    local result = Workspace:Raycast(origin, Vector3.new(0, -180, 0), params)
+    if not result then
+        return Vector3.new(root.Position.X, feetY, root.Position.Z),
+            "No ground hit; using approximate character-foot height."
+    end
+    return Vector3.new(root.Position.X, result.Position.Y, root.Position.Z),
+        "Captured character-centred ground sample. TDX placement validity is not confirmed."
+end
+
+function X.scanPlacementCandidates()
+    local config = X.placement
+    local character = player.Character
+    if not character then
+        config.candidates = {}
+        config.status = "Character unavailable; scan cancelled."
+        return false
+    end
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not root or not humanoid or humanoid.Health <= 0 then
+        config.candidates = {}
+        config.status = "A living character is required for Smart Search."
+        return false
+    end
+
+    local activeView = views[T.current] or views.MIDNIGHT
+    local radius, radiusOK = X.placementReadNumber(activeView.radiusBox, 1, 60, config.radius)
+    local spacing, spacingOK = X.placementReadNumber(activeView.spacingBox, 1, 12, config.spacing)
+    local maximum, maximumOK = X.placementReadNumber(activeView.maxPointsBox, 1, 64, config.maxCandidates)
+    if not radiusOK or not spacingOK or not maximumOK then
+        config.status = "Invalid search settings. Radius 1–60, spacing 1–12, points 1–64."
+        return false
+    end
+    config.radius, config.spacing, config.maxCandidates = radius, spacing, math.floor(maximum)
+
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {character}
+    params.IgnoreWater = false
+
+    local origin = root.Position
+    local basePosition = Vector3.new(origin.X, origin.Y - humanoid.HipHeight - root.Size.Y * 0.5, origin.Z)
+    local raw = {{x = 0, z = 0, distance = 0, angle = 0}}
+    local ring = spacing
+    while ring <= radius + 1e-6 and #raw < config.maxCandidates do
+        local count = math.max(8, math.ceil((2 * math.pi * ring) / math.max(spacing * 1.6, 1)))
+        count = math.min(count, 24)
+        for index = 0, count - 1 do
+            if #raw >= config.maxCandidates then break end
+            local angle = (2 * math.pi * index / count)
+            raw[#raw + 1] = {
+                x = math.cos(angle) * ring,
+                z = math.sin(angle) * ring,
+                distance = ring,
+                angle = angle,
+            }
+        end
+        ring = ring + spacing
+    end
+
+    local results = {}
+    for _, candidate in ipairs(raw) do
+        local x, z = origin.X + candidate.x, origin.Z + candidate.z
+        local rayOrigin = Vector3.new(x, math.max(origin.Y + 60, basePosition.Y + 60), z)
+        local hit = Workspace:Raycast(rayOrigin, Vector3.new(0, -180, 0), params)
+        if hit then
+            results[#results + 1] = {
+                position = hit.Position,
+                distance = candidate.distance,
+                angle = candidate.angle,
+                material = tostring(hit.Material),
+                instance = hit.Instance and hit.Instance.Name or "?",
+            }
+        end
+    end
+
+    config.candidates = results
+    config.selectedCandidate = math.clamp(config.selectedCandidate, 1, math.max(1, #results))
+    config.origin = origin
+    config.scannedAt = os.clock()
+    config.status = string.format(
+        "Sampled %d/%d ground points around your character. These are geometric candidates only; game collision/path/team checks remain unverified.",
+        #results, #raw)
+    return #results > 0
+end
+
+function X.saveFixedPoint(position)
+    if typeof(position) ~= "Vector3" then return false end
+    if #X.placement.fixed >= 24 then
+        X.placement.status = "Fixed-position limit reached (24)."
+        return false
+    end
+    X.placement.fixed[#X.placement.fixed + 1] = position
+    X.placement.status = string.format("Saved fixed point %d: %.2f, %.2f, %.2f.",
+        #X.placement.fixed, position.X, position.Y, position.Z)
+    return true
+end
+
+function X.placementPageHeight()
+    return X.placement.mode == "FIXED" and 636 or 964
+end
+
+function X.renderPlacement(v)
+    local p = X.placement
+    set(v.controlTab, "BackgroundColor3", p.activeTab == "CONTROL" and v.C.selected or v.C.surface)
+    set(v.placementTab, "BackgroundColor3", p.activeTab == "PLACEMENT" and v.C.selected or v.C.surface)
+    set(v.controlTab, "TextColor3", p.activeTab == "CONTROL" and v.C.accent or v.C.muted)
+    set(v.placementTab, "TextColor3", p.activeTab == "PLACEMENT" and v.C.accent or v.C.muted)
+    set(v.fixedModeButton, "BackgroundColor3", p.mode == "FIXED" and v.C.selected or v.C.surface)
+    set(v.smartModeButton, "BackgroundColor3", p.mode == "SMART" and v.C.selected or v.C.surface)
+    set(v.fixedModeButton, "TextColor3", p.mode == "FIXED" and v.C.accent or v.C.muted)
+    set(v.smartModeButton, "TextColor3", p.mode == "SMART" and v.C.accent or v.C.muted)
+    set(v.fixedCard, "Visible", p.mode == "FIXED")
+    set(v.smartCard, "Visible", p.mode == "SMART")
+    set(v.candidateCard, "Visible", p.mode == "SMART")
+    local compactPlanner = p.mode == "FIXED"
+    set(v.placementStatusCard, "Position", UDim2.fromOffset(18, compactPlanner and 552 or 878))
+    set(v.placementPage, "Size", UDim2.new(1, 0, 0, X.placementPageHeight()))
+    if p.activeTab == "PLACEMENT" then
+        set(v.body, "CanvasSize", UDim2.fromOffset(0, X.placementPageHeight()))
+    end
+    set(v.placementTowerBox, "TextEditable", true)
+    if UIS:GetFocusedTextBox() ~= v.placementTowerBox then
+        set(v.placementTowerBox, "Text", p.towerName)
+    end
+    if UIS:GetFocusedTextBox() ~= v.placementPathBox then
+        set(v.placementPathBox, "Text", p.upgradePath)
+    end
+    set(v.fixedSummary, "Text", #p.fixed == 0 and "No fixed positions saved."
+        or string.format("%d saved point%s. Latest: %.1f, %.1f, %.1f",
+            #p.fixed, #p.fixed == 1 and "" or "s",
+            p.fixed[#p.fixed].X, p.fixed[#p.fixed].Y, p.fixed[#p.fixed].Z))
+    local selected = p.candidates[p.selectedCandidate]
+    if selected then
+        set(v.candidateText, "Text", string.format(
+            "POINT %d / %d  ·  RADIUS %.1f\nX %.2f   Y %.2f   Z %.2f\nSurface: %s  ·  Hit: %s\nLocal raycast only; not TDX-approved.",
+            p.selectedCandidate, #p.candidates, selected.distance,
+            selected.position.X, selected.position.Y, selected.position.Z,
+            selected.material, selected.instance))
+    else
+        set(v.candidateText, "Text", "No scan candidates. Scan around your character.\nCandidates are local ground samples, not TDX-approved placements.")
+    end
+    set(v.candidatePrevious, "Active", #p.candidates > 0)
+    set(v.candidateNext, "Active", #p.candidates > 0)
+    set(v.candidateSave, "Active", selected ~= nil)
+    set(v.fixedSummary, "TextColor3", #p.fixed > 0 and v.C.green or v.C.muted)
+    set(v.placementStatus, "Text", p.status
+        .. "\nProfile: " .. (p.towerName ~= "" and p.towerName or "not selected")
+        .. "  ·  Path preference: " .. p.upgradePath .. " (stored only; not applied)")
+end
+
 function X.buildExtensionUI(v)
-    local panel = card(v, v.body, UDim2.fromOffset(18, 0),
+    local baseHeight = v.body.CanvasSize.Y.Offset
+    local priorChildren = v.body:GetChildren()
+    v.controlPage = make("Frame", v.body, {
+        Name = "ControlPage",
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.new(1, 0, 0, baseHeight),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Active = false,
+        ZIndex = 1,
+    })
+    for _, object in ipairs(priorChildren) do
+        object.Parent = v.controlPage
+    end
+
+    v.placementPage = make("Frame", v.body, {
+        Name = "PlacementPage",
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.new(1, 0, 0, 790),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Active = false,
+        Visible = false,
+        ZIndex = 1,
+    })
+
+    v.tabBar = make("Frame", v.root, {
+        Name = "FeatureTabs",
+        Position = UDim2.fromOffset(14, 88),
+        Size = UDim2.new(1, -28, 0, 36),
+        BackgroundColor3 = v.C.surface,
+        BackgroundTransparency = v.name == "MIDNIGHT" and 0.20 or 0.34,
+        BorderSizePixel = 0,
+        ZIndex = 4,
+    })
+    corner(v.tabBar, 10)
+    stroke(v.tabBar, v.C.border, 0.30)
+    v.controlTab = button(v, v.tabBar, "CONTROL",
+        UDim2.fromOffset(3, 3), UDim2.new(0.5, -4, 1, -6), "featureTab", "CONTROL")
+    v.placementTab = button(v, v.tabBar, "PLACEMENT",
+        UDim2.new(0.5, 1, 0, 3), UDim2.new(0.5, -4, 1, -6), "featureTab", "PLACEMENT")
+
+    local panel = card(v, v.controlPage, UDim2.fromOffset(18, 0),
         UDim2.new(1, -36, 0, 402))
     v.extension = panel
 
@@ -2354,6 +2609,184 @@ function X.buildExtensionUI(v)
     button(v, v.recoveryPanel, "Dismiss panel - keep safety lock",
         UDim2.fromOffset(12, 231), UDim2.new(1, -24, 0, 40), "dismissRecovery")
 
+    -- Placement planner page. This is deliberately a planning/preview surface:
+    -- the decompile has no exported world-position setter or direct confirm API.
+    local placePage = v.placementPage
+    label(placePage, "PLACEMENT WORKSPACE",
+        UDim2.fromOffset(18, 4), UDim2.new(1, -36, 0, 28),
+        17, v.C.text, Enum.Font.GothamBold)
+    label(placePage, "Fixed coordinates and character-centred candidate search.",
+        UDim2.fromOffset(18, 32), UDim2.new(1, -36, 0, 30),
+        9, v.C.muted, Enum.Font.GothamMedium)
+
+    v.placementLockCard = card(v, placePage,
+        UDim2.fromOffset(18, 68), UDim2.new(1, -36, 0, 84), v.C.warning)
+    label(v.placementLockCard, "EXECUTION LOCKED / PLANNER ONLY",
+        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
+        10, v.C.danger, Enum.Font.GothamBold)
+    v.placementLockText = label(v.placementLockCard,
+        "No tower-placement requests are sent. TDX currently has no verified external world-position setter or direct confirmation function.",
+        UDim2.fromOffset(12, 29), UDim2.new(1, -24, 0, 45),
+        9, v.C.text, Enum.Font.Gotham)
+    v.placementLockText.TextYAlignment = Enum.TextYAlignment.Top
+
+    local modeCard = card(v, placePage,
+        UDim2.fromOffset(18, 162), UDim2.new(1, -36, 0, 54))
+    v.fixedModeButton = button(v, modeCard, "FIXED",
+        UDim2.fromOffset(8, 7), UDim2.new(0.5, -12, 0, 40),
+        "placementMode", "FIXED")
+    v.smartModeButton = button(v, modeCard, "SMART",
+        UDim2.new(0.5, 4, 0, 7), UDim2.new(0.5, -12, 0, 40),
+        "placementMode", "SMART")
+
+    local configCard = card(v, placePage,
+        UDim2.fromOffset(18, 246), UDim2.new(1, -36, 0, 112))
+    label(configCard, "PLACEMENT PROFILE",
+        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
+        10, v.C.accent, Enum.Font.GothamBold)
+    label(configCard, "Tower config name",
+        UDim2.fromOffset(12, 32), UDim2.new(0.55, -16, 0, 16),
+        8, v.C.muted)
+    label(configCard, "Preferred path (e.g. 2-5)",
+        UDim2.new(0.55, 0, 0, 32), UDim2.new(0.45, -12, 0, 16),
+        8, v.C.muted)
+    v.placementTowerBox = make("TextBox", configCard, {
+        Position = UDim2.fromOffset(12, 52), Size = UDim2.new(0.55, -16, 0, 38),
+        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
+        Text = X.placement.towerName, PlaceholderText = "Tower config name",
+        ClearTextOnFocus = false, TextColor3 = v.C.text,
+        PlaceholderColor3 = v.C.muted, TextSize = 11,
+        Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Center,
+        ZIndex = 5,
+    })
+    corner(v.placementTowerBox, 8); stroke(v.placementTowerBox, v.C.border, 0.3)
+    v.placementPathBox = make("TextBox", configCard, {
+        Position = UDim2.new(0.55, 4, 0, 52), Size = UDim2.new(0.45, -16, 0, 38),
+        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
+        Text = X.placement.upgradePath, PlaceholderText = "2-5",
+        ClearTextOnFocus = false, TextColor3 = v.C.text,
+        PlaceholderColor3 = v.C.muted, TextSize = 11,
+        Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center,
+        ZIndex = 5,
+    })
+    corner(v.placementPathBox, 8); stroke(v.placementPathBox, v.C.border, 0.3)
+
+    v.fixedCard = card(v, placePage,
+        UDim2.fromOffset(18, 370), UDim2.new(1, -36, 0, 168))
+    label(v.fixedCard, "FIXED COORDINATES",
+        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
+        10, v.C.accent, Enum.Font.GothamBold)
+    local axisNames = {"X", "Y", "Z"}
+    v.fixedBoxes = {}
+    for index, axis in ipairs(axisNames) do
+        local x = 12 + (index - 1) * 94
+        label(v.fixedCard, axis,
+            UDim2.fromOffset(x, 31), UDim2.fromOffset(82, 14),
+            8, v.C.muted, Enum.Font.Code)
+        local box = make("TextBox", v.fixedCard, {
+            Position = UDim2.fromOffset(x, 48), Size = UDim2.fromOffset(82, 34),
+            BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
+            Text = "0", PlaceholderText = "0", ClearTextOnFocus = false,
+            TextColor3 = v.C.text, PlaceholderColor3 = v.C.muted,
+            TextSize = 11, Font = Enum.Font.GothamMedium,
+            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
+        })
+        corner(box, 7); stroke(box, v.C.border, 0.3)
+        v.fixedBoxes[axis] = box
+    end
+    v.captureFeetButton = button(v, v.fixedCard, "CAPTURE CHARACTER FEET",
+        UDim2.fromOffset(12, 91), UDim2.new(0.5, -18, 0, 34),
+        "placementCapture")
+    v.saveFixedButton = button(v, v.fixedCard, "SAVE POINT",
+        UDim2.new(0.5, 6, 0, 91), UDim2.new(0.5, -18, 0, 34),
+        "placementSaveFixed")
+    v.fixedSummary = label(v.fixedCard, "No fixed positions saved.",
+        UDim2.fromOffset(12, 132), UDim2.new(1, -112, 0, 24),
+        8, v.C.muted, Enum.Font.Code)
+    v.clearFixedButton = button(v, v.fixedCard, "CLEAR ALL",
+        UDim2.new(1, -92, 0, 130), UDim2.fromOffset(80, 28),
+        "placementClearFixed")
+
+    v.smartCard = card(v, placePage,
+        UDim2.fromOffset(18, 552), UDim2.new(1, -36, 0, 146))
+    label(v.smartCard, "SMART SEARCH / CHARACTER-CENTRED",
+        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
+        10, v.C.accent, Enum.Font.GothamBold)
+    label(v.smartCard, "Radius", UDim2.fromOffset(12, 34), UDim2.fromOffset(62, 16), 8, v.C.muted)
+    label(v.smartCard, "Spacing", UDim2.fromOffset(112, 34), UDim2.fromOffset(62, 16), 8, v.C.muted)
+    label(v.smartCard, "Max points", UDim2.fromOffset(212, 34), UDim2.fromOffset(80, 16), 8, v.C.muted)
+    v.radiusBox = make("TextBox", v.smartCard, {
+        Position = UDim2.fromOffset(12, 52), Size = UDim2.fromOffset(82, 30),
+        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
+        Text = tostring(X.placement.radius), ClearTextOnFocus = false,
+        TextColor3 = v.C.text, TextSize = 11, Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
+    })
+    v.spacingBox = make("TextBox", v.smartCard, {
+        Position = UDim2.fromOffset(112, 52), Size = UDim2.fromOffset(82, 30),
+        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
+        Text = tostring(X.placement.spacing), ClearTextOnFocus = false,
+        TextColor3 = v.C.text, TextSize = 11, Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
+    })
+    v.maxPointsBox = make("TextBox", v.smartCard, {
+        Position = UDim2.fromOffset(212, 52), Size = UDim2.fromOffset(82, 30),
+        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
+        Text = tostring(X.placement.maxCandidates), ClearTextOnFocus = false,
+        TextColor3 = v.C.text, TextSize = 11, Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
+    })
+    for _, box in ipairs({v.radiusBox, v.spacingBox, v.maxPointsBox}) do
+        corner(box, 7); stroke(box, v.C.border, 0.3)
+    end
+    v.scanButton = button(v, v.smartCard, "SCAN AROUND CHARACTER",
+        UDim2.fromOffset(12, 94), UDim2.new(1, -24, 0, 38),
+        "placementScan")
+
+    v.candidateCard = card(v, placePage,
+        UDim2.fromOffset(18, 712), UDim2.new(1, -36, 0, 152))
+    label(v.candidateCard, "CANDIDATE PREVIEW",
+        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
+        10, v.C.accent, Enum.Font.GothamBold)
+    v.candidateText = label(v.candidateCard, "No scan yet. Candidates are local ground samples, not TDX-approved placements.",
+        UDim2.fromOffset(12, 30), UDim2.new(1, -24, 0, 76),
+        8, v.C.muted, Enum.Font.Code)
+    v.candidateText.TextYAlignment = Enum.TextYAlignment.Top
+    v.candidatePrevious = button(v, v.candidateCard, "PREVIOUS",
+        UDim2.fromOffset(12, 110), UDim2.new(0.33, -12, 0, 32),
+        "placementCandidate", -1)
+    v.candidateSave = button(v, v.candidateCard, "SAVE AS FIXED",
+        UDim2.new(0.33, 4, 0, 110), UDim2.new(0.34, -8, 0, 32),
+        "placementSaveCandidate")
+    v.candidateNext = button(v, v.candidateCard, "NEXT",
+        UDim2.new(0.67, 4, 0, 110), UDim2.new(0.33, -16, 0, 32),
+        "placementCandidate", 1)
+
+    v.placementStatusCard = card(v, placePage,
+        UDim2.fromOffset(18, 878), UDim2.new(1, -36, 0, 72), v.C.note)
+    v.placementStatus = label(v.placementStatusCard, X.placement.status,
+        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 1, -16),
+        9, v.C.muted, Enum.Font.Code)
+    v.placementStatus.TextYAlignment = Enum.TextYAlignment.Top
+
+    connect(v.placementTowerBox.FocusLost, function()
+        X.placement.towerName = string.sub(v.placementTowerBox.Text or "", 1, 64)
+        v.placementTowerBox.Text = X.placement.towerName
+        X.placement.status = X.placement.towerName ~= ""
+            and "Tower name stored for the placement profile; configuration is not yet verified."
+            or "Enter a tower config name to complete the profile."
+    end)
+    connect(v.placementPathBox.FocusLost, function()
+        local first, second = string.match(v.placementPathBox.Text or "", "^(%d)%-(%d)$")
+        if first and second and tonumber(first) <= 5 and tonumber(second) <= 5 then
+            X.placement.upgradePath = v.placementPathBox.Text
+            X.placement.status = "Path preference stored only. TDX's server-side default path behaviour is not verified."
+        else
+            v.placementPathBox.Text = X.placement.upgradePath
+            X.placement.status = "Enter a path in the form 2-5. Preference is not applied to placed towers."
+        end
+    end)
+
     local originalReflow = v.reflow
     local fixedBase = v.body.CanvasSize.Y.Offset
 
@@ -2367,12 +2800,18 @@ function X.buildExtensionUI(v)
         v.extensionBase = base
         set(panel, "Position", UDim2.fromOffset(18, base + 8))
         set(panel, "Size", UDim2.new(1, -36, 0, height))
-        set(v.body, "CanvasSize", UDim2.fromOffset(0, base + height + 24))
+        local controlHeight = base + height + 24
+        set(v.controlPage, "Size", UDim2.new(1, 0, 0, controlHeight))
+        local placementHeight = X.placementPageHeight()
+        set(v.placementPage, "Size", UDim2.new(1, 0, 0, placementHeight))
+        set(v.body, "CanvasSize", UDim2.fromOffset(0,
+            X.placement.activeTab == "PLACEMENT" and placementHeight or controlHeight))
     end
 end
 
 X.buildExtensionUI(views.MIDNIGHT)
 X.buildExtensionUI(views.IVORY)
+X.setPlacementTab("CONTROL")
 X.bootCheckpoint("interface")
 
 function X.visualMinimum(object)
@@ -4043,6 +4482,7 @@ local function renderView(v)
     set(v.footer, "TextColor3", (S.bad or S.faulted) and C.danger or C.muted)
 
     X.renderExtension(v)
+    X.renderPlacement(v)
 
     -- Keep simulation unmistakable even when diagnostics are off-screen.
     if X.sim.enabled then
@@ -6000,6 +6440,10 @@ cleanup = function(destroyGui)
     X.sim.pathOverride = nil
 
     X.recoveryRecord = nil
+    table.clear(X.placement.fixed)
+    table.clear(X.placement.candidates)
+    X.placement.origin = nil
+    X.placement.fixedCapture = nil
     X.compactVisibility = nil
     X.restoreButton, X.restoreOutline = nil, nil
 
@@ -6251,6 +6695,84 @@ dispatch = function(command, argument)
         resetFeedback()
         S.collapsed = not S.collapsed
         fit()
+        return
+    end
+
+    if command == "featureTab" then
+        X.setPlacementTab(argument)
+        render()
+        return
+    elseif command == "placementMode" then
+        if argument == "FIXED" or argument == "SMART" then
+            X.placement.mode = argument
+            X.placement.status = argument == "SMART"
+                and "Smart mode selected. Scan creates local ground candidates only."
+                or "Fixed mode selected. Saved coordinates are stored locally only."
+            render()
+        end
+        return
+    elseif command == "placementCapture" then
+        local ok, position, note = pcall(X.captureCharacterFeet)
+        if not ok then
+            X.placement.status = "Character-foot capture failed: " .. tostring(position)
+            render()
+            return
+        end
+        if position then
+            X.placement.fixedCapture = position
+            local y = position
+            for _, view in pairs(views) do
+                if view.fixedBoxes then
+                    view.fixedBoxes.X.Text = string.format("%.2f", y.X)
+                    view.fixedBoxes.Y.Text = string.format("%.2f", y.Y)
+                    view.fixedBoxes.Z.Text = string.format("%.2f", y.Z)
+                end
+            end
+            X.placement.status = note
+        else
+            X.placement.status = note
+        end
+        render()
+        return
+    elseif command == "placementSaveFixed" then
+        local boxes = views[T.current].fixedBoxes
+        if not boxes then return end
+        local x, xOK = X.placementReadNumber(boxes.X, -100000, 100000, 0)
+        local y, yOK = X.placementReadNumber(boxes.Y, -100000, 100000, 0)
+        local z, zOK = X.placementReadNumber(boxes.Z, -100000, 100000, 0)
+        if xOK and yOK and zOK then
+            X.saveFixedPoint(Vector3.new(x, y, z))
+        else
+            X.placement.status = "Invalid coordinates. Enter finite X, Y and Z values."
+        end
+        render()
+        return
+    elseif command == "placementScan" then
+        local ok, result = pcall(X.scanPlacementCandidates)
+        if not ok then
+            X.placement.candidates = {}
+            X.placement.status = "Smart scan failed safely: " .. tostring(result)
+        end
+        render()
+        return
+    elseif command == "placementClearFixed" then
+        table.clear(X.placement.fixed)
+        X.placement.status = "All saved fixed points cleared."
+        render()
+        return
+    elseif command == "placementCandidate" then
+        local count = #X.placement.candidates
+        if count > 0 then
+            X.placement.selectedCandidate = ((X.placement.selectedCandidate - 1 + argument) % count) + 1
+        end
+        render()
+        return
+    elseif command == "placementSaveCandidate" then
+        local candidate = X.placement.candidates[X.placement.selectedCandidate]
+        if candidate then
+            X.saveFixedPoint(candidate.position)
+        end
+        render()
         return
     end
 
