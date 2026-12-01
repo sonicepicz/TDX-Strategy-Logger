@@ -2,6 +2,11 @@
 -- One application, one gameplay worker, two independently constructed views.
 -- Uses the exact TDX client contracts supplied in the original scripts.
 -- Reviewed statically; not runtime-tested inside Roblox/TDX.
+-- Placement fix (2026-12-01):
+--   * Manual-aim towers now receive a path-snapped aim point (native contract).
+--   * Spawn identification uses GetPosition / GoalPosition and flattened distance
+--     so air units are found; falls back to newest local tower of the same type.
+--   * Spawn wait extended to 12s. Safety: still no blind retry on unknown outcome.
 --
 -- The reveal uses temporary, pruned horizontal GUI slices. Each slice clips
 -- an incoming-view copy at a calculated diagonal boundary. These copies have
@@ -86,6 +91,10 @@ local loaded, loadError = pcall(function()
         PlacementHandler = require(child(common, "PlacementHandler")),
         Resource = require(child(common, "ResourceManager")),
         Enums = require(child(common, "Enums")),
+        PathHandler = require(child(common, "PathHandler")),
+        PathUtilities = require(child(common, "PathUtilities")),
+        TeamUtilities = require(child(common, "TeamUtilities")),
+        MapHandler = require(child(common, "MapHandler")),
         PlaceTower = networking.GetFunction("PlaceTower"),
         TowerUpgradeRequest = networking.GetEvent("TowerUpgradeRequest"),
         Upgrade = bindables.GetEvent("HotkeyUpgradeTower"),
@@ -6217,18 +6226,41 @@ local function placementSnapshot()
     return seen
 end
 
+local function placementTowerPosition(tower)
+    if not tower then return nil end
+    if type(tower.GetPosition) == "function" then
+        local ok, p = pcall(tower.GetPosition, tower)
+        if ok and typeof(p) == "Vector3" then return p end
+    end
+    if typeof(tower.Position) == "Vector3" then return tower.Position end
+    if typeof(tower.GoalPosition) == "Vector3" then return tower.GoalPosition end
+    if typeof(tower.FPSPosition) == "Vector3" then return tower.FPSPosition end
+    return nil
+end
+
 local function placementFindSpawned(q)
     local ok, towers = pcall(API.Towers.GetTowers)
     if not ok or type(towers) ~= "table" then return nil end
-    local best, bestDistance
+    local best, bestDistance, newest
     for hash, tower in pairs(towers) do
-        if tower and not q.before[tostring(hash)] and tower.OwnedByLocalPlayer == true
-            and tostring(tower.Type) == q.towerType and typeof(tower.Position) == "Vector3" then
-            local distance = (tower.Position - q.position).Magnitude
-            if distance <= 8 and (not bestDistance or distance < bestDistance) then best, bestDistance = tower, distance end
+        local key = tostring(hash)
+        if tower and not q.before[key]
+            and tower.OwnedByLocalPlayer == true
+            and tostring(tower.Type) == q.towerType then
+            local pos = placementTowerPosition(tower)
+            if pos and typeof(q.position) == "Vector3" then
+                -- Flatten Y so air units (helicopter, drone, aviator) still match.
+                local flat = Vector3.new(pos.X, q.position.Y, pos.Z)
+                local distance = (flat - q.position).Magnitude
+                if distance <= 28 and (not bestDistance or distance < bestDistance) then
+                    best, bestDistance = tower, distance
+                end
+            end
+            -- Last-resort: any brand-new local tower of this type.
+            newest = newest or tower
         end
     end
-    return best
+    return best or newest
 end
 
 local function placementValidateUpgrade(config, a, b)
@@ -6326,38 +6358,99 @@ function X.tickPlacement(_dt)
             if q.config.PlacementType ~= API.Enums.PlacementTypes.Air then
                 position = API.PlacementHandler.GetGroundHeight(position)
             end
-            API.Placement.Run(0,position,q.towerType)
-            local valid,name,pos,rotation=API.Placement.GetCurrentPlacementData()
-            if not valid or name~=q.towerType or typeof(pos)~="Vector3" then q.candidateIndex+=1; return end
-            local aim
-            if API.Placement.PlacementRequiresManualAim() then
-                API.Placement.RunAiming(0,pos)
-                local aimValid; aimValid,aim=API.Placement.GetCurrentAimPosition()
-                if not aimValid or typeof(aim)~="Vector3" then q.candidateIndex+=1; return end
+            API.Placement.Run(0, position, q.towerType)
+            local valid, name, pos, rotation = API.Placement.GetCurrentPlacementData()
+            if not valid or name ~= q.towerType or typeof(pos) ~= "Vector3" then
+                q.candidateIndex += 1
+                return
             end
+
+            -- Manual-aim towers need a path-snapped aim point, NOT the placement position.
+            local aim = nil
+            if API.Placement.PlacementRequiresManualAim() then
+                local freeAim = false
+                pcall(function()
+                    freeAim = API.MapHandler.GetFreeAimForPathTargeting() == true
+                end)
+                local segments = nil
+                pcall(function()
+                    segments = API.PathHandler.GetPathLineSegments(API.TeamUtilities.GetLocalPlayerTeamIndex())
+                end)
+
+                local tryPoints = {
+                    pos + Vector3.new(14, 0, 0),
+                    pos + Vector3.new(-14, 0, 0),
+                    pos + Vector3.new(0, 0, 14),
+                    pos + Vector3.new(0, 0, -14),
+                    pos + Vector3.new(22, 0, 22),
+                    pos + Vector3.new(-22, 0, -22),
+                    pos + Vector3.new(22, 0, -22),
+                    pos + Vector3.new(-22, 0, 22),
+                    pos + Vector3.new(8, 0, 8),
+                    pos + Vector3.new(-8, 0, -8),
+                }
+
+                local chosen = nil
+                for _, try in ipairs(tryPoints) do
+                    local snapped = try
+                    if segments and API.PathUtilities and type(API.PathUtilities.GetClosestPointOnPath) == "function" then
+                        local okSnap, result = pcall(API.PathUtilities.GetClosestPointOnPath, try, segments, nil, freeAim)
+                        if okSnap and typeof(result) == "Vector3" then
+                            snapped = result
+                        end
+                    end
+                    API.Placement.RunAiming(0, snapped)
+                    local aimValid, aimPos = API.Placement.GetCurrentAimPosition()
+                    if aimValid and typeof(aimPos) == "Vector3" then
+                        chosen = aimPos
+                        break
+                    end
+                end
+
+                if not chosen then
+                    -- This placement candidate cannot produce a valid aim; try next.
+                    q.candidateIndex += 1
+                    return
+                end
+                aim = chosen
+            end
+
             local wrapper = API.Players.GetLocalPlayerWrapper()
             local baseCost = q.config.UpgradePathData.BaseLevelData.Cost * API.Game.GetTowerCostMultiplier(q.towerType)
             if not wrapper.Stats:HasCash(baseCost) then
-                q.stopRequested=true; q.stopReason="Not enough cash for the next tower. No request was sent."; return
+                q.stopRequested = true
+                q.stopReason = "Not enough cash for the next tower. No request was sent."
+                return
             end
             if wrapper.Stats:MaxTowersReached() or wrapper:TowerTypeLimitReached(q.towerType) then
-                q.stopRequested=true; q.stopReason="A tower-count limit was reached. No further request was sent."; return
+                q.stopRequested = true
+                q.stopReason = "A tower-count limit was reached. No further request was sent."
+                return
             end
             if q.config.PlacementType == API.Enums.PlacementTypes.Air and not q.config.IgnoreAirPlacementLimit
                 and API.Towers.AirTowerLimitReached() then
-                q.stopRequested=true; q.stopReason="The air-tower limit was reached. No further request was sent."; return
+                q.stopRequested = true
+                q.stopReason = "The air-tower limit was reached. No further request was sent."
+                return
             end
-            q.position,q.rotation,q.aimPosition=pos,rotation,aim
-            q.timestamp=os.clock(); q.before=placementSnapshot()
-            API.Placement.CacheCurrentCharacterModel(q.timestamp)
-            q.outstanding=true; q.stage="place-wait"; p.attempted+=1
-            p.status=string.format("Requesting placement %d / %d…",p.completed+1,q.quantity)
+
+            q.position, q.rotation, q.aimPosition = pos, rotation, aim
+            q.timestamp = os.clock()
+            q.before = placementSnapshot()
+            -- Cache is best-effort; identification no longer depends on it.
+            pcall(API.Placement.CacheCurrentCharacterModel, q.timestamp)
+            q.outstanding = true
+            q.stage = "place-wait"
+            p.attempted += 1
+            p.status = string.format("Requesting placement %d / %d…", p.completed + 1, q.quantity)
             task.spawn(function()
-                local callOK,result=pcall(function()
-                    if q.aimPosition then return API.PlaceTower:InvokeServer(q.timestamp,q.towerType,q.position,q.rotation,q.aimPosition) end
-                    return API.PlaceTower:InvokeServer(q.timestamp,q.towerType,q.position,q.rotation)
+                local callOK, result = pcall(function()
+                    if q.aimPosition then
+                        return API.PlaceTower:InvokeServer(q.timestamp, q.towerType, q.position, q.rotation, q.aimPosition)
+                    end
+                    return API.PlaceTower:InvokeServer(q.timestamp, q.towerType, q.position, q.rotation)
                 end)
-                q.placeCallOK,q.placeResult,q.placeFinished=callOK,result,true
+                q.placeCallOK, q.placeResult, q.placeFinished = callOK, result, true
             end)
         end)
         if not ok then
@@ -6376,7 +6469,7 @@ function X.tickPlacement(_dt)
             pcall(API.Placement.RemoveCachedCharacterModel,q.timestamp,q.towerType)
             q.candidateIndex+=1; q.stage="scan"; p.status="Server rejected that candidate; checking the next position."; return
         end
-        q.spawnDeadline=os.clock()+8; q.stage="spawn-wait"; p.status="Server accepted placement; waiting for tower replication…"
+        q.spawnDeadline=os.clock()+12; q.stage="spawn-wait"; p.status="Server accepted placement; waiting for tower replication…"
     elseif q.stage == "spawn-wait" then
         local tower=placementFindSpawned(q)
         if tower then
