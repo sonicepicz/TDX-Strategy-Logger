@@ -1,9 +1,6 @@
 -- TDX / MIDNIGHT + IVORY
 -- One application, one gameplay worker, two independently constructed views.
 -- Uses the exact TDX client contracts supplied in the original scripts.
--- Placement tab currently provides fixed/character-centred local planning only;
--- no PlaceTower request is sent because a safe position setter/confirm path
--- is not exported by the inspected client controller.
 -- Reviewed statically; not runtime-tested inside Roblox/TDX.
 --
 -- The reveal uses temporary, pruned horizontal GUI slices. Each slice clips
@@ -27,7 +24,6 @@ local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
 local TweenService = game:GetService("TweenService")
 
 local player = Players.LocalPlayer
@@ -78,6 +74,7 @@ local loaded, loadError = pcall(function()
     local common = child(child(RS, "TDX_Shared"), "Common")
     local gameModule = child(client, "GameClass")
     local bindables = require(child(common, "BindableHandler"))
+    local networking = require(child(common, "NetworkingHandler"))
 
     API = {
         UI = require(child(child(client, "UserInterfaceHandler"), "TowerUIHandler")),
@@ -85,6 +82,12 @@ local loaded, loadError = pcall(function()
         Game = require(gameModule),
         Towers = require(child(gameModule, "TowerClass")),
         Players = require(child(client, "PlayerClass")),
+        Placement = require(child(child(client, "UserInputHandler"), "Placement")),
+        PlacementHandler = require(child(common, "PlacementHandler")),
+        Resource = require(child(common, "ResourceManager")),
+        Enums = require(child(common, "Enums")),
+        PlaceTower = networking.GetFunction("PlaceTower"),
+        TowerUpgradeRequest = networking.GetEvent("TowerUpgradeRequest"),
         Upgrade = bindables.GetEvent("HotkeyUpgradeTower"),
         Target = bindables.GetEvent("HotkeyChangeQueryModeLeft"),
     }
@@ -96,6 +99,11 @@ local loaded, loadError = pcall(function()
         and type(API.Towers.GetTower) == "function"
         and type(API.Towers.GetTowers) == "function"
         and type(API.Players.GetLocalPlayerWrapper) == "function"
+        and type(API.Placement.Run) == "function"
+        and type(API.Placement.GetCurrentPlacementData) == "function"
+        and type(API.PlacementHandler.GetGroundHeight) == "function"
+        and API.PlaceTower and type(API.PlaceTower.InvokeServer) == "function"
+        and API.TowerUpgradeRequest and type(API.TowerUpgradeRequest.FireServer) == "function"
         and API.Upgrade and type(API.Upgrade.Fire) == "function"
         and API.Target and type(API.Target.Fire) == "function",
         "TDX client contract changed."
@@ -177,24 +185,6 @@ local X = {
     compactMoved = false,
 
     -- Bulk targeting is deliberately independent of the selected-tower hotkey.
-    -- Placement is currently a local planner only. It never submits PlaceTower
-    -- requests until TDX exposes a verified position setter and confirmation path.
-    placement = {
-        activeTab = "CONTROL",
-        mode = "SMART",
-        towerName = "",
-        upgradePath = "2-5",
-        fixed = {},
-        candidates = {},
-        selectedCandidate = 1,
-        radius = 12,
-        spacing = 2.5,
-        maxCandidates = 32,
-        status = "Planner ready. No placement requests will be sent.",
-        origin = nil,
-        scannedAt = nil,
-    },
-
     targeting = {
         modes = {"Random", "First", "Last", "Strongest", "Weakest"},
         baseModes = {"First", "Last", "Strongest", "Weakest", "Random"},
@@ -226,6 +216,12 @@ local X = {
         status = priorTargetingUncertainty
             and "A previous session left a targeting request unresolved. Verify it in-game before clearing the safety lock."
             or "Set the mode percentages to 100% total, then apply.",
+    },
+
+    placement = {
+        mode = "SMART", type = nil, types = {}, quantity = 1, path1 = 2, path2 = 5,
+        queue = nil, status = "Choose a tower from your equipped loadout, quantity, and upgrade path.",
+        completed = 0, attempted = 0,
     },
 
     scenarios = {
@@ -1584,8 +1580,8 @@ local function addHeader(v, height)
         UDim2.new(1, -36, 0, 1), v.C.border, 0.25)
 
     v.body = make("ScrollingFrame", v.root, {
-        Position = UDim2.fromOffset(0, height + 52),
-        Size = UDim2.new(1, 0, 1, -(height + 82)),
+        Position = UDim2.fromOffset(0, height + 12),
+        Size = UDim2.new(1, 0, 1, -(height + 42)),
         CanvasSize = UDim2.fromOffset(0, 1000),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
@@ -2111,241 +2107,8 @@ end
 constructMidnight()
 constructIvory()
 
-function X.setPlacementTab(tab)
-    if tab ~= "CONTROL" and tab ~= "PLACEMENT" then return end
-    X.placement.activeTab = tab
-    for _, view in pairs(views) do
-        if view.controlPage then
-            local isPlacement = tab == "PLACEMENT"
-            set(view.controlPage, "Visible", not isPlacement)
-            set(view.placementPage, "Visible", isPlacement)
-            set(view.body, "CanvasSize", UDim2.fromOffset(0,
-                isPlacement and 964 or view.controlPage.Size.Y.Offset))
-            set(view.body, "CanvasPosition", Vector2.zero)
-        end
-    end
-end
-
-function X.placementReadNumber(box, minimum, maximum, fallback)
-    local value = tonumber(box.Text)
-    if not value or value ~= value or math.abs(value) == math.huge
-        or value < minimum or value > maximum then
-        return fallback, false
-    end
-    return value, true
-end
-
-function X.captureCharacterFeet()
-    local character = player.Character
-    if not character then return nil, "Character is unavailable." end
-    local root = character:FindFirstChild("HumanoidRootPart")
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if not root or not humanoid or humanoid.Health <= 0 then
-        return nil, "A living character with HumanoidRootPart is required."
-    end
-
-    local boundsCF, boundsSize = character:GetBoundingBox()
-    local feetY = boundsCF.Position.Y - boundsSize.Y * 0.5
-    local origin = Vector3.new(root.Position.X, math.max(root.Position.Y + 60, feetY + 60), root.Position.Z)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {character}
-    params.IgnoreWater = false
-    local result = Workspace:Raycast(origin, Vector3.new(0, -180, 0), params)
-    if not result then
-        return Vector3.new(root.Position.X, feetY, root.Position.Z),
-            "No ground hit; using approximate character-foot height."
-    end
-    return Vector3.new(root.Position.X, result.Position.Y, root.Position.Z),
-        "Captured character-centred ground sample. TDX placement validity is not confirmed."
-end
-
-function X.scanPlacementCandidates()
-    local config = X.placement
-    local character = player.Character
-    if not character then
-        config.candidates = {}
-        config.status = "Character unavailable; scan cancelled."
-        return false
-    end
-    local root = character:FindFirstChild("HumanoidRootPart")
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if not root or not humanoid or humanoid.Health <= 0 then
-        config.candidates = {}
-        config.status = "A living character is required for Smart Search."
-        return false
-    end
-
-    local activeView = views[T.current] or views.MIDNIGHT
-    local radius, radiusOK = X.placementReadNumber(activeView.radiusBox, 1, 60, config.radius)
-    local spacing, spacingOK = X.placementReadNumber(activeView.spacingBox, 1, 12, config.spacing)
-    local maximum, maximumOK = X.placementReadNumber(activeView.maxPointsBox, 1, 64, config.maxCandidates)
-    if not radiusOK or not spacingOK or not maximumOK then
-        config.status = "Invalid search settings. Radius 1–60, spacing 1–12, points 1–64."
-        return false
-    end
-    config.radius, config.spacing, config.maxCandidates = radius, spacing, math.floor(maximum)
-
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {character}
-    params.IgnoreWater = false
-
-    local origin = root.Position
-    local basePosition = Vector3.new(origin.X, origin.Y - humanoid.HipHeight - root.Size.Y * 0.5, origin.Z)
-    local raw = {{x = 0, z = 0, distance = 0, angle = 0}}
-    local ring = spacing
-    while ring <= radius + 1e-6 and #raw < config.maxCandidates do
-        local count = math.max(8, math.ceil((2 * math.pi * ring) / math.max(spacing * 1.6, 1)))
-        count = math.min(count, 24)
-        for index = 0, count - 1 do
-            if #raw >= config.maxCandidates then break end
-            local angle = (2 * math.pi * index / count)
-            raw[#raw + 1] = {
-                x = math.cos(angle) * ring,
-                z = math.sin(angle) * ring,
-                distance = ring,
-                angle = angle,
-            }
-        end
-        ring = ring + spacing
-    end
-
-    local results = {}
-    for _, candidate in ipairs(raw) do
-        local x, z = origin.X + candidate.x, origin.Z + candidate.z
-        local rayOrigin = Vector3.new(x, math.max(origin.Y + 60, basePosition.Y + 60), z)
-        local hit = Workspace:Raycast(rayOrigin, Vector3.new(0, -180, 0), params)
-        if hit then
-            results[#results + 1] = {
-                position = hit.Position,
-                distance = candidate.distance,
-                angle = candidate.angle,
-                material = tostring(hit.Material),
-                instance = hit.Instance and hit.Instance.Name or "?",
-            }
-        end
-    end
-
-    config.candidates = results
-    config.selectedCandidate = math.clamp(config.selectedCandidate, 1, math.max(1, #results))
-    config.origin = origin
-    config.scannedAt = os.clock()
-    config.status = string.format(
-        "Sampled %d/%d ground points around your character. These are geometric candidates only; game collision/path/team checks remain unverified.",
-        #results, #raw)
-    return #results > 0
-end
-
-function X.saveFixedPoint(position)
-    if typeof(position) ~= "Vector3" then return false end
-    if #X.placement.fixed >= 24 then
-        X.placement.status = "Fixed-position limit reached (24)."
-        return false
-    end
-    X.placement.fixed[#X.placement.fixed + 1] = position
-    X.placement.status = string.format("Saved fixed point %d: %.2f, %.2f, %.2f.",
-        #X.placement.fixed, position.X, position.Y, position.Z)
-    return true
-end
-
-function X.placementPageHeight()
-    return X.placement.mode == "FIXED" and 636 or 964
-end
-
-function X.renderPlacement(v)
-    local p = X.placement
-    set(v.controlTab, "BackgroundColor3", p.activeTab == "CONTROL" and v.C.selected or v.C.surface)
-    set(v.placementTab, "BackgroundColor3", p.activeTab == "PLACEMENT" and v.C.selected or v.C.surface)
-    set(v.controlTab, "TextColor3", p.activeTab == "CONTROL" and v.C.accent or v.C.muted)
-    set(v.placementTab, "TextColor3", p.activeTab == "PLACEMENT" and v.C.accent or v.C.muted)
-    set(v.fixedModeButton, "BackgroundColor3", p.mode == "FIXED" and v.C.selected or v.C.surface)
-    set(v.smartModeButton, "BackgroundColor3", p.mode == "SMART" and v.C.selected or v.C.surface)
-    set(v.fixedModeButton, "TextColor3", p.mode == "FIXED" and v.C.accent or v.C.muted)
-    set(v.smartModeButton, "TextColor3", p.mode == "SMART" and v.C.accent or v.C.muted)
-    set(v.fixedCard, "Visible", p.mode == "FIXED")
-    set(v.smartCard, "Visible", p.mode == "SMART")
-    set(v.candidateCard, "Visible", p.mode == "SMART")
-    local compactPlanner = p.mode == "FIXED"
-    set(v.placementStatusCard, "Position", UDim2.fromOffset(18, compactPlanner and 552 or 878))
-    set(v.placementPage, "Size", UDim2.new(1, 0, 0, X.placementPageHeight()))
-    if p.activeTab == "PLACEMENT" then
-        set(v.body, "CanvasSize", UDim2.fromOffset(0, X.placementPageHeight()))
-    end
-    set(v.placementTowerBox, "TextEditable", true)
-    if UIS:GetFocusedTextBox() ~= v.placementTowerBox then
-        set(v.placementTowerBox, "Text", p.towerName)
-    end
-    if UIS:GetFocusedTextBox() ~= v.placementPathBox then
-        set(v.placementPathBox, "Text", p.upgradePath)
-    end
-    set(v.fixedSummary, "Text", #p.fixed == 0 and "No fixed positions saved."
-        or string.format("%d saved point%s. Latest: %.1f, %.1f, %.1f",
-            #p.fixed, #p.fixed == 1 and "" or "s",
-            p.fixed[#p.fixed].X, p.fixed[#p.fixed].Y, p.fixed[#p.fixed].Z))
-    local selected = p.candidates[p.selectedCandidate]
-    if selected then
-        set(v.candidateText, "Text", string.format(
-            "POINT %d / %d  ·  RADIUS %.1f\nX %.2f   Y %.2f   Z %.2f\nSurface: %s  ·  Hit: %s\nLocal raycast only; not TDX-approved.",
-            p.selectedCandidate, #p.candidates, selected.distance,
-            selected.position.X, selected.position.Y, selected.position.Z,
-            selected.material, selected.instance))
-    else
-        set(v.candidateText, "Text", "No scan candidates. Scan around your character.\nCandidates are local ground samples, not TDX-approved placements.")
-    end
-    set(v.candidatePrevious, "Active", #p.candidates > 0)
-    set(v.candidateNext, "Active", #p.candidates > 0)
-    set(v.candidateSave, "Active", selected ~= nil)
-    set(v.fixedSummary, "TextColor3", #p.fixed > 0 and v.C.green or v.C.muted)
-    set(v.placementStatus, "Text", p.status
-        .. "\nProfile: " .. (p.towerName ~= "" and p.towerName or "not selected")
-        .. "  ·  Path preference: " .. p.upgradePath .. " (stored only; not applied)")
-end
-
 function X.buildExtensionUI(v)
-    local baseHeight = v.body.CanvasSize.Y.Offset
-    local priorChildren = v.body:GetChildren()
-    v.controlPage = make("Frame", v.body, {
-        Name = "ControlPage",
-        Position = UDim2.fromOffset(0, 0),
-        Size = UDim2.new(1, 0, 0, baseHeight),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Active = false,
-        ZIndex = 1,
-    })
-    for _, object in ipairs(priorChildren) do
-        object.Parent = v.controlPage
-    end
-
-    v.placementPage = make("Frame", v.body, {
-        Name = "PlacementPage",
-        Position = UDim2.fromOffset(0, 0),
-        Size = UDim2.new(1, 0, 0, 790),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Active = false,
-        Visible = false,
-        ZIndex = 1,
-    })
-
-    v.tabBar = make("Frame", v.root, {
-        Name = "FeatureTabs",
-        Position = UDim2.fromOffset(14, 88),
-        Size = UDim2.new(1, -28, 0, 36),
-        BackgroundColor3 = v.C.surface,
-        BackgroundTransparency = v.name == "MIDNIGHT" and 0.20 or 0.34,
-        BorderSizePixel = 0,
-        ZIndex = 4,
-    })
-    corner(v.tabBar, 10)
-    stroke(v.tabBar, v.C.border, 0.30)
-    v.controlTab = button(v, v.tabBar, "CONTROL",
-        UDim2.fromOffset(3, 3), UDim2.new(0.5, -4, 1, -6), "featureTab", "CONTROL")
-    v.placementTab = button(v, v.tabBar, "PLACEMENT",
-        UDim2.new(0.5, 1, 0, 3), UDim2.new(0.5, -4, 1, -6), "featureTab", "PLACEMENT")
-
-    local panel = card(v, v.controlPage, UDim2.fromOffset(18, 0),
+    local panel = card(v, v.body, UDim2.fromOffset(18, 0),
         UDim2.new(1, -36, 0, 402))
     v.extension = panel
 
@@ -2569,8 +2332,49 @@ function X.buildExtensionUI(v)
         v.targetAmountBox.Text = tostring(X.targeting.amount)
     end)
 
+    rule(panel, UDim2.fromOffset(12, 996), UDim2.new(1, -24, 0, 1), v.C.border, 0.2)
+    label(panel, "AUTOMATED PLACEMENT", UDim2.fromOffset(12, 1004), UDim2.new(1, -24, 0, 22), 12, v.C.accent, Enum.Font.GothamBold)
+    label(panel, "Uses TDX placement validation. Smart scans outward from your character.", UDim2.fromOffset(12, 1028), UDim2.new(1, -24, 0, 30), 8, v.C.muted, Enum.Font.GothamMedium)
+    v.placeTypeButton = button(v, panel, "SELECT LOADOUT TOWER", UDim2.fromOffset(12, 1060), UDim2.new(1, -24, 0, 40), "placeType")
+    v.placeModeButton = button(v, panel, "MODE / SMART", UDim2.fromOffset(12, 1106), UDim2.new(1, -24, 0, 38), "placeMode")
+    v.placeQuantityBox = make("TextBox", panel, {
+        Position = UDim2.fromOffset(12, 1150), Size = UDim2.new(0.5, -18, 0, 38),
+        BackgroundColor3 = v.C.surface, BackgroundTransparency = 0.18, BorderSizePixel = 0,
+        Text = "1", PlaceholderText = "Quantity", TextColor3 = v.C.text,
+        PlaceholderColor3 = v.C.muted, TextSize = 12, Font = Enum.Font.GothamBold,
+        ClearTextOnFocus = false, ZIndex = 4,
+    })
+    corner(v.placeQuantityBox, 8); stroke(v.placeQuantityBox, v.C.border, 0.25)
+    v.placePathBox = make("TextBox", panel, {
+        Position = UDim2.new(0.5, 6, 0, 1150), Size = UDim2.new(0.5, -18, 0, 38),
+        BackgroundColor3 = v.C.surface, BackgroundTransparency = 0.18, BorderSizePixel = 0,
+        Text = "2-5", PlaceholderText = "Path1-Path2", TextColor3 = v.C.text,
+        PlaceholderColor3 = v.C.muted, TextSize = 12, Font = Enum.Font.GothamBold,
+        ClearTextOnFocus = false, ZIndex = 4,
+    })
+    corner(v.placePathBox, 8); stroke(v.placePathBox, v.C.border, 0.25)
+    v.placeStatus = label(panel, X.placement.status, UDim2.fromOffset(12, 1194), UDim2.new(1, -24, 0, 44), 8, v.C.muted, Enum.Font.Code)
+    v.placeStatus.TextYAlignment = Enum.TextYAlignment.Top
+    v.placeStartButton = button(v, panel, "START PLACEMENT", UDim2.fromOffset(12, 1242), UDim2.new(0.5, -18, 0, 40), "placeStart")
+    v.placeStopButton = button(v, panel, "STOP", UDim2.new(0.5, 6, 0, 1242), UDim2.new(0.5, -18, 0, 40), "placeStop")
+    v.placeStopButton.Visible = false
+    label(panel, "FIXED = compact grid at your feet. SMART = outward spiral search. Path 2-5 means Path 1 level 2, Path 2 level 5.", UDim2.fromOffset(12, 1288), UDim2.new(1, -24, 0, 42), 7, v.C.muted, Enum.Font.Code)
+    connect(v.placeQuantityBox.FocusLost, function()
+        if X.placement.queue then return end
+        local n = tonumber(v.placeQuantityBox.Text)
+        if n and n == n and n % 1 == 0 and n >= 1 and n <= 100 then X.placement.quantity = n end
+        v.placeQuantityBox.Text = tostring(X.placement.quantity)
+    end)
+    connect(v.placePathBox.FocusLost, function()
+        if X.placement.queue then return end
+        local a, b = v.placePathBox.Text:match("^%s*(%d+)%s*[-:]%s*(%d+)%s*$")
+        a, b = tonumber(a), tonumber(b)
+        if a and b and a <= 5 and b <= 5 then X.placement.path1, X.placement.path2 = a, b end
+        v.placePathBox.Text = string.format("%d-%d", X.placement.path1, X.placement.path2)
+    end)
+
     v.timeline = make("ScrollingFrame", panel, {
-        Position = UDim2.fromOffset(12, 1000),
+        Position = UDim2.fromOffset(12, 1340),
         Size = UDim2.new(1, -24, 0, 180),
         CanvasSize = UDim2.fromOffset(0, 600),
         BackgroundTransparency = 1,
@@ -2609,184 +2413,6 @@ function X.buildExtensionUI(v)
     button(v, v.recoveryPanel, "Dismiss panel - keep safety lock",
         UDim2.fromOffset(12, 231), UDim2.new(1, -24, 0, 40), "dismissRecovery")
 
-    -- Placement planner page. This is deliberately a planning/preview surface:
-    -- the decompile has no exported world-position setter or direct confirm API.
-    local placePage = v.placementPage
-    label(placePage, "PLACEMENT WORKSPACE",
-        UDim2.fromOffset(18, 4), UDim2.new(1, -36, 0, 28),
-        17, v.C.text, Enum.Font.GothamBold)
-    label(placePage, "Fixed coordinates and character-centred candidate search.",
-        UDim2.fromOffset(18, 32), UDim2.new(1, -36, 0, 30),
-        9, v.C.muted, Enum.Font.GothamMedium)
-
-    v.placementLockCard = card(v, placePage,
-        UDim2.fromOffset(18, 68), UDim2.new(1, -36, 0, 84), v.C.warning)
-    label(v.placementLockCard, "EXECUTION LOCKED / PLANNER ONLY",
-        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
-        10, v.C.danger, Enum.Font.GothamBold)
-    v.placementLockText = label(v.placementLockCard,
-        "No tower-placement requests are sent. TDX currently has no verified external world-position setter or direct confirmation function.",
-        UDim2.fromOffset(12, 29), UDim2.new(1, -24, 0, 45),
-        9, v.C.text, Enum.Font.Gotham)
-    v.placementLockText.TextYAlignment = Enum.TextYAlignment.Top
-
-    local modeCard = card(v, placePage,
-        UDim2.fromOffset(18, 162), UDim2.new(1, -36, 0, 54))
-    v.fixedModeButton = button(v, modeCard, "FIXED",
-        UDim2.fromOffset(8, 7), UDim2.new(0.5, -12, 0, 40),
-        "placementMode", "FIXED")
-    v.smartModeButton = button(v, modeCard, "SMART",
-        UDim2.new(0.5, 4, 0, 7), UDim2.new(0.5, -12, 0, 40),
-        "placementMode", "SMART")
-
-    local configCard = card(v, placePage,
-        UDim2.fromOffset(18, 246), UDim2.new(1, -36, 0, 112))
-    label(configCard, "PLACEMENT PROFILE",
-        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
-        10, v.C.accent, Enum.Font.GothamBold)
-    label(configCard, "Tower config name",
-        UDim2.fromOffset(12, 32), UDim2.new(0.55, -16, 0, 16),
-        8, v.C.muted)
-    label(configCard, "Preferred path (e.g. 2-5)",
-        UDim2.new(0.55, 0, 0, 32), UDim2.new(0.45, -12, 0, 16),
-        8, v.C.muted)
-    v.placementTowerBox = make("TextBox", configCard, {
-        Position = UDim2.fromOffset(12, 52), Size = UDim2.new(0.55, -16, 0, 38),
-        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
-        Text = X.placement.towerName, PlaceholderText = "Tower config name",
-        ClearTextOnFocus = false, TextColor3 = v.C.text,
-        PlaceholderColor3 = v.C.muted, TextSize = 11,
-        Font = Enum.Font.GothamMedium, TextXAlignment = Enum.TextXAlignment.Center,
-        ZIndex = 5,
-    })
-    corner(v.placementTowerBox, 8); stroke(v.placementTowerBox, v.C.border, 0.3)
-    v.placementPathBox = make("TextBox", configCard, {
-        Position = UDim2.new(0.55, 4, 0, 52), Size = UDim2.new(0.45, -16, 0, 38),
-        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
-        Text = X.placement.upgradePath, PlaceholderText = "2-5",
-        ClearTextOnFocus = false, TextColor3 = v.C.text,
-        PlaceholderColor3 = v.C.muted, TextSize = 11,
-        Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center,
-        ZIndex = 5,
-    })
-    corner(v.placementPathBox, 8); stroke(v.placementPathBox, v.C.border, 0.3)
-
-    v.fixedCard = card(v, placePage,
-        UDim2.fromOffset(18, 370), UDim2.new(1, -36, 0, 168))
-    label(v.fixedCard, "FIXED COORDINATES",
-        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
-        10, v.C.accent, Enum.Font.GothamBold)
-    local axisNames = {"X", "Y", "Z"}
-    v.fixedBoxes = {}
-    for index, axis in ipairs(axisNames) do
-        local x = 12 + (index - 1) * 94
-        label(v.fixedCard, axis,
-            UDim2.fromOffset(x, 31), UDim2.fromOffset(82, 14),
-            8, v.C.muted, Enum.Font.Code)
-        local box = make("TextBox", v.fixedCard, {
-            Position = UDim2.fromOffset(x, 48), Size = UDim2.fromOffset(82, 34),
-            BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
-            Text = "0", PlaceholderText = "0", ClearTextOnFocus = false,
-            TextColor3 = v.C.text, PlaceholderColor3 = v.C.muted,
-            TextSize = 11, Font = Enum.Font.GothamMedium,
-            TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
-        })
-        corner(box, 7); stroke(box, v.C.border, 0.3)
-        v.fixedBoxes[axis] = box
-    end
-    v.captureFeetButton = button(v, v.fixedCard, "CAPTURE CHARACTER FEET",
-        UDim2.fromOffset(12, 91), UDim2.new(0.5, -18, 0, 34),
-        "placementCapture")
-    v.saveFixedButton = button(v, v.fixedCard, "SAVE POINT",
-        UDim2.new(0.5, 6, 0, 91), UDim2.new(0.5, -18, 0, 34),
-        "placementSaveFixed")
-    v.fixedSummary = label(v.fixedCard, "No fixed positions saved.",
-        UDim2.fromOffset(12, 132), UDim2.new(1, -112, 0, 24),
-        8, v.C.muted, Enum.Font.Code)
-    v.clearFixedButton = button(v, v.fixedCard, "CLEAR ALL",
-        UDim2.new(1, -92, 0, 130), UDim2.fromOffset(80, 28),
-        "placementClearFixed")
-
-    v.smartCard = card(v, placePage,
-        UDim2.fromOffset(18, 552), UDim2.new(1, -36, 0, 146))
-    label(v.smartCard, "SMART SEARCH / CHARACTER-CENTRED",
-        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
-        10, v.C.accent, Enum.Font.GothamBold)
-    label(v.smartCard, "Radius", UDim2.fromOffset(12, 34), UDim2.fromOffset(62, 16), 8, v.C.muted)
-    label(v.smartCard, "Spacing", UDim2.fromOffset(112, 34), UDim2.fromOffset(62, 16), 8, v.C.muted)
-    label(v.smartCard, "Max points", UDim2.fromOffset(212, 34), UDim2.fromOffset(80, 16), 8, v.C.muted)
-    v.radiusBox = make("TextBox", v.smartCard, {
-        Position = UDim2.fromOffset(12, 52), Size = UDim2.fromOffset(82, 30),
-        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
-        Text = tostring(X.placement.radius), ClearTextOnFocus = false,
-        TextColor3 = v.C.text, TextSize = 11, Font = Enum.Font.GothamBold,
-        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
-    })
-    v.spacingBox = make("TextBox", v.smartCard, {
-        Position = UDim2.fromOffset(112, 52), Size = UDim2.fromOffset(82, 30),
-        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
-        Text = tostring(X.placement.spacing), ClearTextOnFocus = false,
-        TextColor3 = v.C.text, TextSize = 11, Font = Enum.Font.GothamBold,
-        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
-    })
-    v.maxPointsBox = make("TextBox", v.smartCard, {
-        Position = UDim2.fromOffset(212, 52), Size = UDim2.fromOffset(82, 30),
-        BackgroundColor3 = v.C.surface2, BorderSizePixel = 0,
-        Text = tostring(X.placement.maxCandidates), ClearTextOnFocus = false,
-        TextColor3 = v.C.text, TextSize = 11, Font = Enum.Font.GothamBold,
-        TextXAlignment = Enum.TextXAlignment.Center, ZIndex = 5,
-    })
-    for _, box in ipairs({v.radiusBox, v.spacingBox, v.maxPointsBox}) do
-        corner(box, 7); stroke(box, v.C.border, 0.3)
-    end
-    v.scanButton = button(v, v.smartCard, "SCAN AROUND CHARACTER",
-        UDim2.fromOffset(12, 94), UDim2.new(1, -24, 0, 38),
-        "placementScan")
-
-    v.candidateCard = card(v, placePage,
-        UDim2.fromOffset(18, 712), UDim2.new(1, -36, 0, 152))
-    label(v.candidateCard, "CANDIDATE PREVIEW",
-        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 0, 18),
-        10, v.C.accent, Enum.Font.GothamBold)
-    v.candidateText = label(v.candidateCard, "No scan yet. Candidates are local ground samples, not TDX-approved placements.",
-        UDim2.fromOffset(12, 30), UDim2.new(1, -24, 0, 76),
-        8, v.C.muted, Enum.Font.Code)
-    v.candidateText.TextYAlignment = Enum.TextYAlignment.Top
-    v.candidatePrevious = button(v, v.candidateCard, "PREVIOUS",
-        UDim2.fromOffset(12, 110), UDim2.new(0.33, -12, 0, 32),
-        "placementCandidate", -1)
-    v.candidateSave = button(v, v.candidateCard, "SAVE AS FIXED",
-        UDim2.new(0.33, 4, 0, 110), UDim2.new(0.34, -8, 0, 32),
-        "placementSaveCandidate")
-    v.candidateNext = button(v, v.candidateCard, "NEXT",
-        UDim2.new(0.67, 4, 0, 110), UDim2.new(0.33, -16, 0, 32),
-        "placementCandidate", 1)
-
-    v.placementStatusCard = card(v, placePage,
-        UDim2.fromOffset(18, 878), UDim2.new(1, -36, 0, 72), v.C.note)
-    v.placementStatus = label(v.placementStatusCard, X.placement.status,
-        UDim2.fromOffset(12, 8), UDim2.new(1, -24, 1, -16),
-        9, v.C.muted, Enum.Font.Code)
-    v.placementStatus.TextYAlignment = Enum.TextYAlignment.Top
-
-    connect(v.placementTowerBox.FocusLost, function()
-        X.placement.towerName = string.sub(v.placementTowerBox.Text or "", 1, 64)
-        v.placementTowerBox.Text = X.placement.towerName
-        X.placement.status = X.placement.towerName ~= ""
-            and "Tower name stored for the placement profile; configuration is not yet verified."
-            or "Enter a tower config name to complete the profile."
-    end)
-    connect(v.placementPathBox.FocusLost, function()
-        local first, second = string.match(v.placementPathBox.Text or "", "^(%d)%-(%d)$")
-        if first and second and tonumber(first) <= 5 and tonumber(second) <= 5 then
-            X.placement.upgradePath = v.placementPathBox.Text
-            X.placement.status = "Path preference stored only. TDX's server-side default path behaviour is not verified."
-        else
-            v.placementPathBox.Text = X.placement.upgradePath
-            X.placement.status = "Enter a path in the form 2-5. Preference is not applied to placed towers."
-        end
-    end)
-
     local originalReflow = v.reflow
     local fixedBase = v.body.CanvasSize.Y.Offset
 
@@ -2796,22 +2422,16 @@ function X.buildExtensionUI(v)
         v.body.CanvasSize = UDim2.fromOffset(0, fixedBase)
         originalReflow(width)
         local base = v.body.CanvasSize.Y.Offset
-        local height = X.timelineOpen and 1200 or 1000
+        local height = X.timelineOpen and 1540 or 1360
         v.extensionBase = base
         set(panel, "Position", UDim2.fromOffset(18, base + 8))
         set(panel, "Size", UDim2.new(1, -36, 0, height))
-        local controlHeight = base + height + 24
-        set(v.controlPage, "Size", UDim2.new(1, 0, 0, controlHeight))
-        local placementHeight = X.placementPageHeight()
-        set(v.placementPage, "Size", UDim2.new(1, 0, 0, placementHeight))
-        set(v.body, "CanvasSize", UDim2.fromOffset(0,
-            X.placement.activeTab == "PLACEMENT" and placementHeight or controlHeight))
+        set(v.body, "CanvasSize", UDim2.fromOffset(0, base + height + 24))
     end
 end
 
 X.buildExtensionUI(views.MIDNIGHT)
 X.buildExtensionUI(views.IVORY)
-X.setPlacementTab("CONTROL")
 X.bootCheckpoint("interface")
 
 function X.visualMinimum(object)
@@ -3213,6 +2833,11 @@ end
 function X.startTargetBatch()
     local target = X.targeting
     if target.job then return end
+    if X.placement.queue then
+        target.status = "Stop automated placement before starting bulk targeting."
+        message(target.status, true)
+        return
+    end
     if target.uncertain then
         target.status = "A previous request has an unknown outcome. Verify it in-game and acknowledge before starting another batch."
         message(target.status, true)
@@ -4066,6 +3691,10 @@ end
 
 local function start(fromAuto)
     if S.job or S.uncertain or S.closing then return end
+    if X.placement.queue then
+        if not fromAuto then message("Stop automated placement before starting the selected-tower upgrade.", true) end
+        return
+    end
     if X.targeting.job then
         if not fromAuto then
             message("Finish or stop the bulk-targeting batch first.", true)
@@ -4297,6 +3926,21 @@ function X.renderExtension(v)
     set(v.timelineButton, "Text", X.timelineOpen and "Activity / Hide" or "Activity / Show")
     set(v.recoveryButton, "Text",
         S.uncertain and "Recovery / REQUIRED" or "Recovery / Clear")
+    local place = X.placement
+    local placeIndex = place.type and table.find(place.types, place.type) or nil
+    set(v.placeTypeButton, "Text", place.type
+        and string.format("%s  /  %d OF %d LOADOUT TYPES", string.upper(place.type), placeIndex or 1, #place.types)
+        or "SELECT LOADOUT TOWER TYPE")
+    set(v.placeModeButton, "Text", "MODE / " .. place.mode)
+    set(v.placeStatus, "Text", place.status .. (place.queue
+        and string.format("\nProgress: %d / %d placed", place.completed, place.queue.quantity) or ""))
+    set(v.placeStartButton, "Text", place.queue and "PLACEMENT RUNNING" or "START PLACEMENT")
+    set(v.placeStartButton, "Active", place.queue == nil and place.type ~= nil)
+    set(v.placeStopButton, "Visible", place.queue ~= nil)
+    if UIS:GetFocusedTextBox() ~= v.placeQuantityBox then set(v.placeQuantityBox, "Text", tostring(place.quantity)) end
+    if UIS:GetFocusedTextBox() ~= v.placePathBox then set(v.placePathBox, "Text", string.format("%d-%d", place.path1, place.path2)) end
+    set(v.placeQuantityBox, "TextEditable", place.queue == nil)
+    set(v.placePathBox, "TextEditable", place.queue == nil)
     set(v.timeline, "Visible", X.timelineOpen)
 
     set(v.simNote, "Text", X.sim.enabled
@@ -4482,7 +4126,6 @@ local function renderView(v)
     set(v.footer, "TextColor3", (S.bad or S.faulted) and C.danger or C.muted)
 
     X.renderExtension(v)
-    X.renderPlacement(v)
 
     -- Keep simulation unmistakable even when diagnostics are off-screen.
     if X.sim.enabled then
@@ -6405,6 +6048,8 @@ end
 cleanup = function(destroyGui)
     if not S.alive then return end
     X.bootDestroy()
+    if X.placement.queue then X.placement.queue.stopRequested=true; X.placement.queue.stopReason="Panel closed; no further placement will be attempted." end
+    pcall(API.Placement.HideTowerPreview)
     S.alive, S.auto, S.targetAuto = false, false, false
     T.automatic = false
     dragInput = nil
@@ -6440,10 +6085,6 @@ cleanup = function(destroyGui)
     X.sim.pathOverride = nil
 
     X.recoveryRecord = nil
-    table.clear(X.placement.fixed)
-    table.clear(X.placement.candidates)
-    X.placement.origin = nil
-    X.placement.fixedCapture = nil
     X.compactVisibility = nil
     X.restoreButton, X.restoreOutline = nil, nil
 
@@ -6521,8 +6162,294 @@ function X.recheck()
     end
 end
 
+-- Serialized real placement queue. TDX's own placement preview and validation
+-- remain authoritative; one remote call at a time, with no blind retries.
+function X.placementStop(reason)
+    local p = X.placement
+    if not p.queue then return end
+    p.queue.stopRequested = true
+    p.queue.stopReason = reason or "Stopped by user."
+    if not p.queue.outstanding and not p.queue.upgradePending then
+        local stopped = p.queue.stopReason
+        p.queue = nil
+        pcall(API.Placement.HideTowerPreview)
+        p.status = stopped
+    else
+        p.status = "Stopping after the outstanding server action is reconciled."
+    end
+end
+
+local function placementRootPosition()
+    local character = player.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    return root and root.Position or nil
+end
+
+local function placementCandidates(origin, mode, config, quantity)
+    local result, seen = {}, {}
+    local spacing = math.max((tonumber(config.Radius) or 2) * 2.25, 5)
+    local function add(dx, dz)
+        local x, z = origin.X + dx, origin.Z + dz
+        local point = Vector3.new(x, origin.Y, z)
+        local key = string.format("%.1f:%.1f:%.1f", point.X, point.Y, point.Z)
+        if not seen[key] then seen[key] = true; result[#result + 1] = point end
+    end
+    if mode == "FIXED" then
+        local side, half = math.ceil(math.sqrt(quantity)), (math.ceil(math.sqrt(quantity)) - 1) / 2
+        for i = 0, side * side - 1 do add((i % side - half) * spacing, (math.floor(i / side) - half) * spacing) end
+    else
+        add(0, 0)
+        local golden = math.pi * (3 - math.sqrt(5))
+        for i = 1, math.max(80, quantity * 35) do
+            local radius = spacing * math.sqrt(i)
+            if radius > 110 then break end
+            local angle = i * golden
+            add(math.cos(angle) * radius, math.sin(angle) * radius)
+        end
+    end
+    return result
+end
+
+local function placementSnapshot()
+    local seen = {}
+    local ok, towers = pcall(API.Towers.GetTowers)
+    if ok and type(towers) == "table" then for hash in pairs(towers) do seen[tostring(hash)] = true end end
+    return seen
+end
+
+local function placementFindSpawned(q)
+    local ok, towers = pcall(API.Towers.GetTowers)
+    if not ok or type(towers) ~= "table" then return nil end
+    local best, bestDistance
+    for hash, tower in pairs(towers) do
+        if tower and not q.before[tostring(hash)] and tower.OwnedByLocalPlayer == true
+            and tostring(tower.Type) == q.towerType and typeof(tower.Position) == "Vector3" then
+            local distance = (tower.Position - q.position).Magnitude
+            if distance <= 8 and (not bestDistance or distance < bestDistance) then best, bestDistance = tower, distance end
+        end
+    end
+    return best
+end
+
+local function placementValidateUpgrade(config, a, b)
+    local data = config.UpgradePathData
+    if type(data) ~= "table" then return false, "Tower has no upgrade-path data." end
+    local maxA = data.Path1Data and #data.Path1Data or 5
+    local maxB = data.Path2Data and #data.Path2Data or 5
+    if a > maxA or b > maxB then return false, "Requested level exceeds this tower's upgrade path." end
+    if data.OnePathOnly and b > 0 then return false, "This tower supports only one upgrade path." end
+    local lock = tonumber(data.PathLockLevel) or 3
+    if a > 0 and b > 0 and math.min(a, b) >= lock then return false, "That combination violates the path-lock level." end
+    return true
+end
+
+function X.scanPlacementLoadout()
+    local bar = playerGui:FindFirstChild("Interface")
+    bar = bar and bar:FindFirstChild("BottomBar")
+    bar = bar and bar:FindFirstChild("TowersBar")
+    local found, seen = {}, {}
+    if bar then
+        for _, frame in ipairs(bar:GetChildren()) do
+            if frame:IsA("GuiObject") then
+                local name = frame.Name
+                if not seen[name] then
+                    local ok, config = pcall(API.Resource.GetTowerConfig, name)
+                    if ok and config then
+                        seen[name] = true
+                        found[#found + 1] = {name=name, order=frame.LayoutOrder or 0}
+                    end
+                end
+            end
+        end
+    end
+    table.sort(found, function(a,b)
+        if a.order ~= b.order then return a.order < b.order end
+        return a.name < b.name
+    end)
+    local types = {}
+    for _, entry in ipairs(found) do types[#types + 1] = entry.name end
+    X.placement.types = types
+    return types
+end
+
+function X.startPlacement()
+    local p = X.placement
+    if p.queue then return false end
+    if X.sim.enabled then return false, "Turn Simulation Mode off before real placement." end
+    if S.job or S.uncertain or X.targeting.job or X.targeting.uncertain then
+        return false, "Finish or resolve the current upgrade/targeting task first."
+    end
+    if not p.type then return false, "Select a tower from your equipped loadout first." end
+    local equipped = X.scanPlacementLoadout()
+    if not table.find(equipped, p.type) then return false, "Selected tower is no longer in your equipped loadout." end
+    if API.Input.GetState() ~= "Normal" then return false, "Finish your current in-game placement/aiming action first." end
+    local ok, config = pcall(API.Resource.GetTowerConfig, p.type)
+    if not ok or type(config) ~= "table" then return false, "Tower configuration could not be loaded." end
+    local valid, why = placementValidateUpgrade(config, p.path1, p.path2)
+    if not valid then return false, why end
+    local wrapper = API.Players.GetLocalPlayerWrapper()
+    local baseCost = config.UpgradePathData.BaseLevelData.Cost * API.Game.GetTowerCostMultiplier(p.type)
+    if not wrapper.Stats:HasCash(baseCost) then return false, "Not enough cash for the base tower cost." end
+    if wrapper.Stats:MaxTowersReached() then return false, "Your tower limit has been reached." end
+    if wrapper:TowerTypeLimitReached(p.type) then return false, "This tower type has reached its placement limit." end
+    if config.PlacementType == API.Enums.PlacementTypes.Air and not config.IgnoreAirPlacementLimit
+        and API.Towers.AirTowerLimitReached() then return false, "Your air-tower limit has been reached." end
+    local root = placementRootPosition()
+    if not root then return false, "Your character is not ready." end
+    local candidates = placementCandidates(root, p.mode, config, p.quantity)
+    p.completed, p.attempted = 0, 0
+    p.queue = {towerType=p.type, quantity=p.quantity, remaining=p.quantity, candidates=candidates,
+        candidateIndex=1, config=config, path1=p.path1, path2=p.path2, stage="scan",
+        outstanding=false, upgradePending=false, stopRequested=false}
+    p.status = string.format("Searching %d candidate positions around your character…", #candidates)
+    return true
+end
+
+function X.tickPlacement(_dt)
+    local p, q = X.placement, X.placement.queue
+    if not q then return end
+    if API.Input.GetState() ~= "Normal" and not q.stopRequested then
+        q.stopRequested = true
+        q.stopReason = "In-game placement state changed; automation halted safely."
+    end
+    if q.stopRequested and not q.outstanding and not q.upgradePending then
+        local stopped=q.stopReason; pcall(API.Placement.HideTowerPreview); p.queue=nil; p.status=stopped or "Stopped."; return
+    end
+    if q.stage == "scan" then
+        local position=q.candidates[q.candidateIndex]
+        if not position then
+            pcall(API.Placement.HideTowerPreview)
+            p.status=string.format("Finished: %d / %d towers placed. No more valid positions.",p.completed,q.quantity)
+            p.queue=nil; return
+        end
+        local ok, failure = pcall(function()
+            if q.config.PlacementType ~= API.Enums.PlacementTypes.Air then
+                position = API.PlacementHandler.GetGroundHeight(position)
+            end
+            API.Placement.Run(0,position,q.towerType)
+            local valid,name,pos,rotation=API.Placement.GetCurrentPlacementData()
+            if not valid or name~=q.towerType or typeof(pos)~="Vector3" then q.candidateIndex+=1; return end
+            local aim
+            if API.Placement.PlacementRequiresManualAim() then
+                API.Placement.RunAiming(0,pos)
+                local aimValid; aimValid,aim=API.Placement.GetCurrentAimPosition()
+                if not aimValid or typeof(aim)~="Vector3" then q.candidateIndex+=1; return end
+            end
+            local wrapper = API.Players.GetLocalPlayerWrapper()
+            local baseCost = q.config.UpgradePathData.BaseLevelData.Cost * API.Game.GetTowerCostMultiplier(q.towerType)
+            if not wrapper.Stats:HasCash(baseCost) then
+                q.stopRequested=true; q.stopReason="Not enough cash for the next tower. No request was sent."; return
+            end
+            if wrapper.Stats:MaxTowersReached() or wrapper:TowerTypeLimitReached(q.towerType) then
+                q.stopRequested=true; q.stopReason="A tower-count limit was reached. No further request was sent."; return
+            end
+            if q.config.PlacementType == API.Enums.PlacementTypes.Air and not q.config.IgnoreAirPlacementLimit
+                and API.Towers.AirTowerLimitReached() then
+                q.stopRequested=true; q.stopReason="The air-tower limit was reached. No further request was sent."; return
+            end
+            q.position,q.rotation,q.aimPosition=pos,rotation,aim
+            q.timestamp=os.clock(); q.before=placementSnapshot()
+            API.Placement.CacheCurrentCharacterModel(q.timestamp)
+            q.outstanding=true; q.stage="place-wait"; p.attempted+=1
+            p.status=string.format("Requesting placement %d / %d…",p.completed+1,q.quantity)
+            task.spawn(function()
+                local callOK,result=pcall(function()
+                    if q.aimPosition then return API.PlaceTower:InvokeServer(q.timestamp,q.towerType,q.position,q.rotation,q.aimPosition) end
+                    return API.PlaceTower:InvokeServer(q.timestamp,q.towerType,q.position,q.rotation)
+                end)
+                q.placeCallOK,q.placeResult,q.placeFinished=callOK,result,true
+            end)
+        end)
+        if not ok then
+            p.status="Placement preview failed; automation halted."
+            warn("[TDX] Placement preview error: "..tostring(failure))
+            X.placementStop(p.status)
+        end
+    elseif q.stage == "place-wait" then
+        if not q.placeFinished then return end
+        q.outstanding=false
+        if not q.placeCallOK then
+            pcall(API.Placement.RemoveCachedCharacterModel,q.timestamp,q.towerType)
+            q.stopRequested=true; q.stopReason="Placement outcome is unknown after a remote error. No retry was sent."; p.status=q.stopReason; return
+        end
+        if q.placeResult~=true then
+            pcall(API.Placement.RemoveCachedCharacterModel,q.timestamp,q.towerType)
+            q.candidateIndex+=1; q.stage="scan"; p.status="Server rejected that candidate; checking the next position."; return
+        end
+        q.spawnDeadline=os.clock()+8; q.stage="spawn-wait"; p.status="Server accepted placement; waiting for tower replication…"
+    elseif q.stage == "spawn-wait" then
+        local tower=placementFindSpawned(q)
+        if tower then
+            q.tower=tower; q.upgradeOrder={}
+            if q.path1>0 and q.path2>0 then
+                if q.path1<=q.path2 then q.upgradeOrder={{1,q.path1},{2,q.path2}} else q.upgradeOrder={{2,q.path2},{1,q.path1}} end
+            elseif q.path1>0 then q.upgradeOrder={{1,q.path1}} elseif q.path2>0 then q.upgradeOrder={{2,q.path2}} end
+            q.upgradeIndex=1; q.stage="upgrade-next"
+        elseif os.clock()>q.spawnDeadline then
+            q.stopRequested=true; q.stopReason="Placement was accepted but the new tower could not be identified. No retry was sent."; p.status=q.stopReason
+        end
+    elseif q.stage == "upgrade-next" then
+        if q.stopRequested then return end
+        local step=q.upgradeOrder[q.upgradeIndex]
+        if not step then
+            p.completed+=1; q.remaining-=1
+            p.status=string.format("Placed and upgraded %d / %d towers.",p.completed,q.quantity)
+            if q.remaining<=0 then pcall(API.Placement.HideTowerPreview); p.queue=nil; return end
+            q.candidateIndex+=1; q.stage="scan"; return
+        end
+        local path,target=step[1],step[2]
+        local current=q.tower.LevelHandler:GetLevelOnPath(path)
+        if current>=target then q.upgradeIndex+=1; return end
+        local wrapper=API.Players.GetLocalPlayerWrapper()
+        local discount=q.tower.BuffHandler:GetDiscount()
+        local multiplier=API.Game.GetTowerCostMultiplier(q.tower.Type)
+        local dynamic=q.tower:GetDynamicPriceScalingData()
+        local upgradeCost=q.tower.LevelHandler:GetLevelUpgradeCost(path,target-current,discount,multiplier,dynamic)
+        if not wrapper.Stats:HasCash(upgradeCost) then
+            q.stopRequested=true; q.stopReason="Tower placed, but available cash cannot cover its requested upgrades. No upgrade request was sent."; p.status=q.stopReason; return
+        end
+        local sent,err=pcall(function() API.TowerUpgradeRequest:FireServer(q.tower.Hash,path,target-current) end)
+        if not sent then q.stopRequested=true; q.stopReason="Upgrade dispatch failed; no retry was sent. "..tostring(err); p.status=q.stopReason; return end
+        q.upgradePending=true; q.expectedPath=path; q.expectedLevel=target; q.upgradeDeadline=os.clock()+6
+        q.stage="upgrade-wait"; p.status=string.format("Upgrading new tower: Path %d to level %d…",path,target)
+    elseif q.stage == "upgrade-wait" then
+        local readOK,tower=pcall(API.Towers.GetTower,q.tower.Hash)
+        if not readOK then
+            q.upgradePending=false; q.stopRequested=true
+            q.stopReason="Could not read the tower after an upgrade request. Outcome unresolved; no retry was sent."
+            p.status=q.stopReason; return
+        end
+        if not tower or tower.Destroyed or not tower.LevelHandler then
+            q.upgradePending=false; q.stopRequested=true
+            q.stopReason="Tower disappeared or lost its level handler during upgrade. No retry was sent."
+            p.status=q.stopReason; return
+        end
+        local levelOK,current=pcall(function() return tower.LevelHandler:GetLevelOnPath(q.expectedPath) end)
+        if not levelOK then
+            q.upgradePending=false; q.stopRequested=true
+            q.stopReason="Could not verify the upgrade level. Outcome unresolved; no retry was sent."
+            p.status=q.stopReason; return
+        end
+        if current>=q.expectedLevel then q.upgradePending=false; q.tower=tower; q.upgradeIndex+=1; q.stage="upgrade-next"
+        elseif os.clock()>q.upgradeDeadline then q.upgradePending=false; q.stopRequested=true; q.stopReason="Upgrade outcome is unresolved. Verify in-game; no retry was sent."; p.status=q.stopReason end
+    end
+end
+
 function X.handleCommand(command)
-    if command == "targetType" then
+    if command == "placeType" then
+        if X.placement.queue then return true end
+        local types=X.scanPlacementLoadout()
+        if #types==0 then X.placement.status="No towers found in your equipped tower loadout."
+        else local index=table.find(types,X.placement.type) or 0; X.placement.type=types[index%#types+1]; X.placement.status="Selected "..X.placement.type.."." end
+        return true
+    elseif command == "placeMode" then
+        if not X.placement.queue then X.placement.mode=X.placement.mode=="SMART" and "FIXED" or "SMART" end
+        return true
+    elseif command == "placeStart" then
+        local ok,why=X.startPlacement(); if not ok then X.placement.status=why or "Placement could not start." end
+        return true
+    elseif command == "placeStop" then X.placementStop("Stopped by user."); return true
+    elseif command == "targetType" then
         if X.targeting.job or X.targeting.uncertain then return true end
         X.scanTargetingInventory(true)
         local target = X.targeting
@@ -6698,84 +6625,6 @@ dispatch = function(command, argument)
         return
     end
 
-    if command == "featureTab" then
-        X.setPlacementTab(argument)
-        render()
-        return
-    elseif command == "placementMode" then
-        if argument == "FIXED" or argument == "SMART" then
-            X.placement.mode = argument
-            X.placement.status = argument == "SMART"
-                and "Smart mode selected. Scan creates local ground candidates only."
-                or "Fixed mode selected. Saved coordinates are stored locally only."
-            render()
-        end
-        return
-    elseif command == "placementCapture" then
-        local ok, position, note = pcall(X.captureCharacterFeet)
-        if not ok then
-            X.placement.status = "Character-foot capture failed: " .. tostring(position)
-            render()
-            return
-        end
-        if position then
-            X.placement.fixedCapture = position
-            local y = position
-            for _, view in pairs(views) do
-                if view.fixedBoxes then
-                    view.fixedBoxes.X.Text = string.format("%.2f", y.X)
-                    view.fixedBoxes.Y.Text = string.format("%.2f", y.Y)
-                    view.fixedBoxes.Z.Text = string.format("%.2f", y.Z)
-                end
-            end
-            X.placement.status = note
-        else
-            X.placement.status = note
-        end
-        render()
-        return
-    elseif command == "placementSaveFixed" then
-        local boxes = views[T.current].fixedBoxes
-        if not boxes then return end
-        local x, xOK = X.placementReadNumber(boxes.X, -100000, 100000, 0)
-        local y, yOK = X.placementReadNumber(boxes.Y, -100000, 100000, 0)
-        local z, zOK = X.placementReadNumber(boxes.Z, -100000, 100000, 0)
-        if xOK and yOK and zOK then
-            X.saveFixedPoint(Vector3.new(x, y, z))
-        else
-            X.placement.status = "Invalid coordinates. Enter finite X, Y and Z values."
-        end
-        render()
-        return
-    elseif command == "placementScan" then
-        local ok, result = pcall(X.scanPlacementCandidates)
-        if not ok then
-            X.placement.candidates = {}
-            X.placement.status = "Smart scan failed safely: " .. tostring(result)
-        end
-        render()
-        return
-    elseif command == "placementClearFixed" then
-        table.clear(X.placement.fixed)
-        X.placement.status = "All saved fixed points cleared."
-        render()
-        return
-    elseif command == "placementCandidate" then
-        local count = #X.placement.candidates
-        if count > 0 then
-            X.placement.selectedCandidate = ((X.placement.selectedCandidate - 1 + argument) % count) + 1
-        end
-        render()
-        return
-    elseif command == "placementSaveCandidate" then
-        local candidate = X.placement.candidates[X.placement.selectedCandidate]
-        if candidate then
-            X.saveFixedPoint(candidate.position)
-        end
-        render()
-        return
-    end
-
     if command == "cancel" then
         if S.job then
             S.job.cancelReason = S.job.cancelReason or "Canceled."
@@ -6806,6 +6655,10 @@ dispatch = function(command, argument)
             start(false)
 
         elseif command == "auto" then
+            if X.placement.queue then
+                message("Stop automated placement before enabling Auto.", true)
+                return
+            end
             if S.uncertain then
                 message("Resolve the previous outcome before enabling Auto.", true)
                 return
@@ -6972,6 +6825,11 @@ connect(RunService.Heartbeat, function(dt)
             if not batchOK then
                 X.stopTargetBatch("Client error; remaining towers were not processed.")
                 warn("[TDX] Bulk targeting failed: " .. tostring(batchFailure))
+            end
+            local placementOK, placementFailure = pcall(X.tickPlacement, dt)
+            if not placementOK then
+                X.placementStop("Placement worker error; no automatic retry.")
+                warn("[TDX] Automated placement failed: " .. tostring(placementFailure))
             end
         end)
     elseif S.uncertain and not uncertainReadFailed and not S.busy then
