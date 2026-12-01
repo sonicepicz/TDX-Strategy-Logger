@@ -1,23 +1,53 @@
+-- =============================================================================
 -- TDX / MIDNIGHT + IVORY
--- One application, one gameplay worker, two independently constructed views.
--- Uses the exact TDX client contracts supplied in the original scripts.
--- Reviewed statically; not runtime-tested inside Roblox/TDX.
--- Placement fix (2026-12-01):
---   * Manual-aim towers now receive a path-snapped aim point (native contract).
---   * Spawn identification uses GetPosition / GoalPosition and flattened distance
---     so air units are found; falls back to newest local tower of the same type.
---   * Spawn wait extended to 12s. Safety: still no blind retry on unknown outcome.
---   * Candidates pack tightly around the character (footprint-based spacing) and
---     are sorted nearest-first so towers cluster on the player.
+-- =============================================================================
+-- Single LocalScript application for Tower Defense X client automation + UI.
 --
--- The reveal uses temporary, pruned horizontal GUI slices. Each slice clips
--- an incoming-view copy at a calculated diagonal boundary. These copies have
--- no callbacks, workers, or event connections. Shared display updates are
--- mirrored into them while the transition runs.
+-- Architecture
+--   • One gameplay worker (RunService.Heartbeat) owns upgrades, bulk targeting,
+--     automated placement, simulation, and telemetry. Theme animation never
+--     starts a second worker.
+--   • Two independently built theme views (MIDNIGHT / IVORY) share the same
+--     dispatch callbacks. Theme reveals use temporary horizontal GUI slices —
+--     clipped copies with no workers or connections; display updates are
+--     mirrored into them for the transition only.
+--   • Manual theme switches can reverse an in-progress reveal without resetting
+--     gameplay or rebuilding views.
 --
--- Manual theme requests can reverse an in-progress reveal without resetting
--- gameplay, rebuilding the views, or starting another worker.
+-- TDX contracts (required; load fails closed if missing)
+--   UserInputHandler, Placement, PlacementHandler, TowerClass, PlayerClass,
+--   ResourceManager, Enums, PlaceTower RemoteFunction, TowerUpgradeRequest,
+--   HotkeyUpgradeTower / HotkeyChangeQueryModeLeft bindables.
+--   PathHandler / PathUtilities / TeamUtilities / MapHandler are used for
+--   manual-aim path snapping.
+--
+-- Safety rules (do not relax without intent)
+--   • Never re-send a PlaceTower / upgrade / targeting request whose outcome is
+--     unknown. Uncertain states require explicit user acknowledgment.
+--   • Placement and targeting stop cleanly if Input state leaves Normal, cash
+--     runs out, or tower limits are hit.
+--   • Simulation mode never fires real purchase remotes.
+--
+-- Placement notes (2026-12-01)
+--   • Manual-aim towers: path-snapped aim point (native 5-arg PlaceTower).
+--   • Spawn match: GetPosition / GoalPosition / FPSPosition, flattened XZ
+--     distance (air units), fallback to newest local tower of the same type.
+--   • Spawn wait 12s. Candidates pack near the character (footprint spacing),
+--     nearest-first.
+--
+-- Bulk targeting
+--   • Each mode has editable absolute count (#) and percentage (%).
+--   • Typing a count converts to % of the current requested total so the
+--     existing largest-remainder quota path still runs; for a fixed total the
+--     count you typed is what Apply aims for.
+--   • Percentages must still sum to 100% before Apply is enabled.
+--
+-- Reviewed statically; not runtime-tested inside every TDX build.
+-- =============================================================================
 
+-- -----------------------------------------------------------------------------
+-- Theme timing (seconds). Automatic alternates MIDNIGHT <-> IVORY.
+-- -----------------------------------------------------------------------------
 local THEME_SETTINGS = {
     Enabled = true,
     InitialTheme = "MIDNIGHT",
@@ -27,6 +57,9 @@ local THEME_SETTINGS = {
     TransitionDuration = 2.2,
 }
 
+-- -----------------------------------------------------------------------------
+-- Services and bootstrap guards
+-- -----------------------------------------------------------------------------
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local UIS = game:GetService("UserInputService")
@@ -75,6 +108,9 @@ local function child(parent, name)
     return item
 end
 
+-- -----------------------------------------------------------------------------
+-- Bind to live TDX client modules. Asserts the contracts we call later.
+-- -----------------------------------------------------------------------------
 local API
 local loaded, loadError = pcall(function()
     local client = child(child(player, "PlayerScripts"), "Client")
@@ -138,6 +174,9 @@ for _, old in ipairs(playerGui:GetChildren()) do
     end
 end
 
+-- -----------------------------------------------------------------------------
+-- Upgrade path presets shown in the panel (top/bottom max vs value).
+-- -----------------------------------------------------------------------------
 local PATHS = {
     {name = "TOP MAX", detail = "Maximum top", a = 5, b = 2},
     {name = "TOP VALUE", detail = "Efficient top", a = 4, b = 2},
@@ -145,6 +184,9 @@ local PATHS = {
     {name = "BOTTOM MAX", detail = "Maximum bottom", a = 2, b = 5},
 }
 
+-- -----------------------------------------------------------------------------
+-- Shared runtime state (S) — jobs, auto modes, display snapshot, connections.
+-- -----------------------------------------------------------------------------
 local S = {
     alive = true,
     busy = false,
@@ -173,7 +215,10 @@ local S = {
     },
 }
 
--- Keep extension helpers in one namespace to avoid adding many chunk locals.
+-- -----------------------------------------------------------------------------
+-- Extension namespace (X): placement, bulk targeting, simulation, telemetry,
+-- boot sequence, quality scaling. Kept in one table to limit chunk locals.
+-- -----------------------------------------------------------------------------
 local X = {
     historyLimit = 20,
     sampleLimit = 50,
@@ -233,6 +278,10 @@ local X = {
         mode = "SMART", type = nil, types = {}, quantity = 1, path1 = 2, path2 = 5,
         queue = nil, status = "Choose a tower from your equipped loadout, quantity, and upgrade path.",
         completed = 0, attempted = 0,
+        -- Flattened XZ keys of known tower positions so candidates skip occupied ground.
+        occupied = {},
+        -- key -> placement Radius of the tower that claimed the pad
+        occupiedMeta = {},
     },
 
     scenarios = {
@@ -310,6 +359,7 @@ S.upgradeTelemetry = {
     maximumTickPasses = 0,
 }
 
+-- Record a telemetry / activity-timeline entry (capped history).
 function X.event(kind, text, tower, pending)
     local t = S.upgradeTelemetry
     local simulated = pending and pending.simulated
@@ -432,6 +482,9 @@ THEME_SETTINGS.IvoryDuration =
 THEME_SETTINGS.TransitionDuration =
     positive(THEME_SETTINGS.TransitionDuration, 2.2, 0.25)
 
+-- -----------------------------------------------------------------------------
+-- Live theme controller (current palette, automatic deadline, transition).
+-- -----------------------------------------------------------------------------
 local T = {
     current = THEME_SETTINGS.InitialTheme == "IVORY" and "IVORY" or "MIDNIGHT",
     automatic = THEME_SETTINGS.Enabled and THEME_SETTINGS.Automatic == true,
@@ -443,6 +496,7 @@ local T = {
     scale = 1,
 }
 
+-- Color tokens per theme. Views read v.C after palette apply.
 local palettes = {
     MIDNIGHT = {
         bg = Color3.fromRGB(7, 12, 24),
@@ -490,6 +544,9 @@ local feedbackRecords = {}
 local dragInput, dragStart, panelStart
 local fit, cleanup, requestClose, requestTheme, dispatch
 
+-- -----------------------------------------------------------------------------
+-- UI primitive helpers (tracked connections, mirrored property sets, tweens)
+-- -----------------------------------------------------------------------------
 local function connect(signal, callback)
     local connection = signal:Connect(callback)
     S.connections[#S.connections + 1] = connection
@@ -596,6 +653,9 @@ local function rule(parent, position, size, color, transparency)
     return object
 end
 
+-- -----------------------------------------------------------------------------
+-- Ivory-only decorative materials (tracked opacity; Heartbeat applies envelope)
+-- -----------------------------------------------------------------------------
 -- Ivory decorations share one opacity envelope.
 -- Existing Heartbeat applies it; existing cleanup owns every tween.
 local function ivoryState(v)
@@ -2662,6 +2722,12 @@ function X.towers()
     return API.Towers.GetTowers()
 end
 
+-- -----------------------------------------------------------------------------
+-- Bulk targeting
+-- Resolves each tower's query-mode option index, builds % → integer quotas
+-- (largest remainder), and applies via the same path as the in-game query
+-- hotkey. # and % inputs both write allocations[]; Apply requires 100% total.
+-- -----------------------------------------------------------------------------
 function X.targetingModeIndex(tower, mode)
     if not tower or not tower.LevelHandler
         or type(tower.LevelHandler.GetLevelStats) ~= "function" then
@@ -3155,7 +3221,7 @@ function X.tickTargetBatch(_dt)
         job.failed = job.failed + 1
         job.processed = job.processed + 1
         job.nextIndex = job.nextIndex + 1
-        job.nextAt = now + 0.20
+        job.nextAt = now + 0.006
         job.lastError = tostring(preflightFailure)
         target.status = string.format(
             "%d / %d  |  %s skipped  |  %d submitted  |  %d failed",
@@ -3169,7 +3235,7 @@ function X.tickTargetBatch(_dt)
         job.already = job.already + 1
         job.processed = job.processed + 1
         job.nextIndex = job.nextIndex + 1
-        job.nextAt = now + 0.20
+        job.nextAt = now + 0.006
         target.status = string.format(
             "%d / %d  |  %s already set  |  %d submitted  |  %d failed",
             job.processed, job.total, item.mode, job.submitted, job.failed)
@@ -3188,7 +3254,7 @@ function X.tickTargetBatch(_dt)
         job.failed = job.failed + 1
         job.processed = job.processed + 1
         job.nextIndex = job.nextIndex + 1
-        job.nextAt = now + 0.20
+        job.nextAt = now + 0.006
         job.lastError = tostring(assignFailure)
         target.status = "Local assignment failed before notification; tower skipped. "
             .. tostring(assignFailure)
@@ -3234,7 +3300,7 @@ function X.tickTargetBatch(_dt)
     job.submitted = job.submitted + 1
     job.processed = job.processed + 1
     job.nextIndex = job.nextIndex + 1
-    job.nextAt = now + 0.20
+    job.nextAt = now + 0.006
     target.status = string.format(
         "%d / %d  |  %s request submitted  |  %d submitted  |  %d failed",
         job.processed, job.total, item.mode, job.submitted, job.failed)
@@ -3888,6 +3954,8 @@ local function sampleDisplay()
     }
 end
 
+-- Refresh extension widgets (targeting mix, counts, placement status, telemetry)
+-- for one theme view. Safe to call every UI tick; respects focused TextBoxes.
 function X.renderExtension(v)
     X.scanTargetingInventory(false)
     local target = X.targeting
@@ -6274,35 +6342,119 @@ function X.placementStop(reason)
     end
 end
 
+-- -----------------------------------------------------------------------------
+-- Automated placement
+-- Origin = character HumanoidRootPart. Candidates are footprint-spaced and
+-- sorted nearest-first. Manual-aim uses path snap; spawn match is robust for
+-- air units. Stages: scan → place-wait → spawn-wait → upgrade-*.
+-- -----------------------------------------------------------------------------
 local function placementRootPosition()
     local character = player.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
     return root and root.Position or nil
 end
 
+local function placementKey(pos)
+    if typeof(pos) ~= "Vector3" then return nil end
+    return string.format("%.1f:%.1f", pos.X, pos.Z)
+end
+
+local function placementRememberOccupied(pos, footprint)
+    if typeof(pos) ~= "Vector3" then return end
+    local key = placementKey(pos)
+    if key then
+        X.placement.occupied[key] = true
+    end
+    -- Store radius so later separation tests can use Radius_a + Radius_b.
+    X.placement.occupiedMeta = X.placement.occupiedMeta or {}
+    local r = math.max(tonumber(footprint) or 2, 0.5)
+    X.placement.occupiedMeta[key] = r
+end
+
+local function placementIsOccupied(pos, candidateRadius)
+    if typeof(pos) ~= "Vector3" then return false end
+    local key = placementKey(pos)
+    if key and X.placement.occupied[key] then return true end
+    local candR = math.max(tonumber(candidateRadius) or 2, 0.5)
+    local meta = X.placement.occupiedMeta or {}
+    for occupiedKey in pairs(X.placement.occupied) do
+        local x, z = string.match(occupiedKey, "^([%-%d%.]+):([%-%d%.]+)$")
+        x, z = tonumber(x), tonumber(z)
+        if x and z then
+            local otherR = meta[occupiedKey] or candR
+            local need = candR + otherR
+            local dx, dz = pos.X - x, pos.Z - z
+            if dx * dx + dz * dz < (need * need) - 1e-4 then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- Rebuild occupied pads from towers that still exist (sold/dead free their slots).
+local function placementSyncOccupiedFromLive(defaultFootprint)
+    local fresh = {}
+    local ok, towers = pcall(API.Towers.GetTowers)
+    if not ok or type(towers) ~= "table" then
+        X.placement.occupied = fresh
+        return
+    end
+    for _, tower in pairs(towers) do
+        if tower and tower.OwnedByLocalPlayer == true and tower.Destroyed ~= true then
+            local alive = true
+            if type(tower.Alive) == "function" then
+                local aok, a = pcall(tower.Alive, tower)
+                if aok then alive = a == true end
+            end
+            if alive then
+                local pos = placementTowerPosition(tower)
+                if typeof(pos) == "Vector3" then
+                    local fp = tonumber(defaultFootprint) or 2
+                    pcall(function()
+                        local cfg = API.Resource.GetTowerConfig(tower.Type)
+                        if cfg and cfg.Radius then fp = tonumber(cfg.Radius) or fp end
+                    end)
+                    local key = placementKey(pos)
+                    if key then
+                        fresh[key] = true
+                        X.placement.occupiedMeta = X.placement.occupiedMeta or {}
+                        X.placement.occupiedMeta[key] = math.max(fp, 0.5)
+                    end
+                end
+            end
+        end
+    end
+    local meta = X.placement.occupiedMeta or {}
+    local newMeta = {}
+    for k in pairs(fresh) do
+        newMeta[k] = meta[k] or math.max(tonumber(defaultFootprint) or 2, 0.5)
+    end
+    X.placement.occupiedMeta = newMeta
+    X.placement.occupied = fresh
+end
+
 local function placementCandidates(origin, mode, config, quantity)
-    -- Pack as tightly as the tower footprint allows, ordered closest-to-character first.
-    -- config.Radius is the placement footprint; native checks still reject true overlaps.
+    -- Footprint = TDX config.Radius (same value PlacementHandler uses for probes).
+    -- Probe horizontal extent is Radius; centers need >= Radius_a + Radius_b apart.
     local footprint = tonumber(config.Radius) or 2
-    -- Slightly above 2*R so neighbouring bases rarely clip; still much denser than before.
-    local spacing = math.max(footprint * 2.05, 3.25)
+    if footprint < 0.5 then footprint = 0.5 end
+    local spacing = footprint * 2
+    local minSep = footprint * 2
 
     local result, seen = {}, {}
     local function add(dx, dz)
-        local x, z = origin.X + dx, origin.Z + dz
-        local point = Vector3.new(x, origin.Y, z)
-        local key = string.format("%.1f:%.1f", point.X, point.Z)
-        if not seen[key] then
-            seen[key] = true
-            result[#result + 1] = point
-        end
+        local point = Vector3.new(origin.X + dx, origin.Y, origin.Z + dz)
+        local key = placementKey(point)
+        if not key or seen[key] then return end
+        if placementIsOccupied(point, footprint) then return end
+        seen[key] = true
+        result[#result + 1] = point
     end
 
     if mode == "FIXED" then
-        -- Compact square grid centred on the character.
-        local side = math.ceil(math.sqrt(math.max(quantity, 1)))
-        -- Extra ring so rejected slots still leave enough valid candidates.
-        side = math.max(side + 1, 3)
+        local side = math.ceil(math.sqrt(math.max(quantity * 2, 4)))
+        side = math.max(side + 2, 5)
         local half = (side - 1) / 2
         for iz = 0, side - 1 do
             for ix = 0, side - 1 do
@@ -6310,10 +6462,9 @@ local function placementCandidates(origin, mode, config, quantity)
             end
         end
     else
-        -- SMART: dense sunflower spiral, always starting at the character.
         add(0, 0)
         local golden = math.pi * (3 - math.sqrt(5))
-        local maxRadius = math.min(90, spacing * math.sqrt(math.max(120, quantity * 40)))
+        local maxRadius = math.min(100, spacing * math.sqrt(math.max(200, quantity * 55)))
         local i = 1
         while true do
             local radius = spacing * math.sqrt(i)
@@ -6321,10 +6472,10 @@ local function placementCandidates(origin, mode, config, quantity)
             local angle = i * golden
             add(math.cos(angle) * radius, math.sin(angle) * radius)
             i += 1
+            if #result >= math.max(quantity * 8, 80) then break end
         end
     end
 
-    -- Prefer positions nearest the character so the cluster grows outward from the player.
     table.sort(result, function(a, b)
         local da = (a - origin).Magnitude
         local db = (b - origin).Magnitude
@@ -6332,7 +6483,6 @@ local function placementCandidates(origin, mode, config, quantity)
         if a.X ~= b.X then return a.X < b.X end
         return a.Z < b.Z
     end)
-
     return result
 end
 
@@ -6445,15 +6595,39 @@ function X.startPlacement()
         and API.Towers.AirTowerLimitReached() then return false, "Your air-tower limit has been reached." end
     local root = placementRootPosition()
     if not root then return false, "Your character is not ready." end
+    -- Refresh occupied map from every live tower so we never aim at filled pads.
+    table.clear(p.occupied)
+    do
+        local okT, towers = pcall(API.Towers.GetTowers)
+        if okT and type(towers) == "table" then
+            for _, tower in pairs(towers) do
+                local pos = placementTowerPosition(tower)
+                if pos then
+                    local fp = tonumber(config.Radius) or 2
+                    pcall(function()
+                        local cfg = API.Resource.GetTowerConfig(tower.Type)
+                        if cfg and cfg.Radius then fp = tonumber(cfg.Radius) or fp end
+                    end)
+                    placementRememberOccupied(pos, fp)
+                end
+            end
+        end
+    end
     local candidates = placementCandidates(root, p.mode, config, p.quantity)
+    if #candidates == 0 then
+        return false, "No free placement spots near your character (all nearby pads occupied)."
+    end
     p.completed, p.attempted = 0, 0
     p.queue = {towerType=p.type, quantity=p.quantity, remaining=p.quantity, candidates=candidates,
         candidateIndex=1, config=config, path1=p.path1, path2=p.path2, stage="scan",
-        outstanding=false, upgradePending=false, stopRequested=false}
+        outstanding=false, upgradePending=false, stopRequested=false,
+        cashWaitSince=nil}
     p.status = string.format("Searching %d candidate positions around your character…", #candidates)
     return true
 end
 
+-- Advance one placement-queue step per Heartbeat. Never retries an unknown
+-- PlaceTower outcome; stops on input-state change, cash, or limits.
 function X.tickPlacement(_dt)
     local p, q = X.placement, X.placement.queue
     if not q then return end
@@ -6465,19 +6639,53 @@ function X.tickPlacement(_dt)
         local stopped=q.stopReason; pcall(API.Placement.HideTowerPreview); p.queue=nil; p.status=stopped or "Stopped."; return
     end
     if q.stage == "scan" then
+        local fp = tonumber(q.config.Radius) or 2
+        if not q._lastOccSync or os.clock() - q._lastOccSync > 0.6 then
+            placementSyncOccupiedFromLive(fp)
+            q._lastOccSync = os.clock()
+        end
         local position=q.candidates[q.candidateIndex]
         if not position then
-            pcall(API.Placement.HideTowerPreview)
-            p.status=string.format("Finished: %d / %d towers placed. No more valid positions.",p.completed,q.quantity)
-            p.queue=nil; return
+            local root = placementRootPosition()
+            if root and q.remaining > 0 then
+                placementSyncOccupiedFromLive(fp)
+                q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
+                q.candidateIndex = 1
+                position = q.candidates[1]
+            end
+            if not position then
+                pcall(API.Placement.HideTowerPreview)
+                p.status=string.format("Finished: %d / %d towers placed. No more valid positions.",p.completed,q.quantity)
+                p.queue=nil; return
+            end
+        end
+        if placementIsOccupied(position, fp) then
+            q.candidateIndex += 1
+            return
         end
         local ok, failure = pcall(function()
             if q.config.PlacementType ~= API.Enums.PlacementTypes.Air then
                 position = API.PlacementHandler.GetGroundHeight(position)
             end
+            if placementIsOccupied(position, fp) then
+                q.candidateIndex += 1
+                return
+            end
+            -- Authoritative client check (same Radius / path / bounds rules as the game).
+            if type(API.PlacementHandler.Check) == "function" then
+                local okCheck, allowed = pcall(API.PlacementHandler.Check, position, q.config)
+                if okCheck and allowed == false then
+                    q.candidateIndex += 1
+                    return
+                end
+            end
             API.Placement.Run(0, position, q.towerType)
             local valid, name, pos, rotation = API.Placement.GetCurrentPlacementData()
             if not valid or name ~= q.towerType or typeof(pos) ~= "Vector3" then
+                q.candidateIndex += 1
+                return
+            end
+            if placementIsOccupied(pos, tonumber(q.config.Radius) or fp) then
                 q.candidateIndex += 1
                 return
             end
@@ -6586,42 +6794,64 @@ function X.tickPlacement(_dt)
             pcall(API.Placement.RemoveCachedCharacterModel,q.timestamp,q.towerType)
             q.candidateIndex+=1; q.stage="scan"; p.status="Server rejected that candidate; checking the next position."; return
         end
-        q.spawnDeadline=os.clock()+12; q.stage="spawn-wait"; p.status="Server accepted placement; waiting for tower replication…"
+        placementRememberOccupied(q.position, q.config and q.config.Radius)
+        q.spawnDeadline=os.clock()+7; q.stage="spawn-wait"; p.status="Server accepted placement; waiting for tower replication..."
     elseif q.stage == "spawn-wait" then
         local tower=placementFindSpawned(q)
         if tower then
-            q.tower=tower; q.upgradeOrder={}
+            q.tower=tower
+            local spawnedPos = placementTowerPosition(tower) or q.position
+            placementRememberOccupied(spawnedPos, q.config and q.config.Radius)
+            q.upgradeOrder={}
             if q.path1>0 and q.path2>0 then
                 if q.path1<=q.path2 then q.upgradeOrder={{1,q.path1},{2,q.path2}} else q.upgradeOrder={{2,q.path2},{1,q.path1}} end
             elseif q.path1>0 then q.upgradeOrder={{1,q.path1}} elseif q.path2>0 then q.upgradeOrder={{2,q.path2}} end
-            q.upgradeIndex=1; q.stage="upgrade-next"
+            q.upgradeIndex=1; q.stage="upgrade-next"; q.cashWaitSince=nil
         elseif os.clock()>q.spawnDeadline then
             q.stopRequested=true; q.stopReason="Placement was accepted but the new tower could not be identified. No retry was sent."; p.status=q.stopReason
         end
-    elseif q.stage == "upgrade-next" then
+    elseif q.stage == "upgrade-next" or q.stage == "upgrade-wait-cash" then
         if q.stopRequested then return end
         local step=q.upgradeOrder[q.upgradeIndex]
         if not step then
+            -- This tower is fully upgraded to the requested paths; move on.
             p.completed+=1; q.remaining-=1
             p.status=string.format("Placed and upgraded %d / %d towers.",p.completed,q.quantity)
             if q.remaining<=0 then pcall(API.Placement.HideTowerPreview); p.queue=nil; return end
-            q.candidateIndex+=1; q.stage="scan"; return
+            q.candidateIndex+=1; q.stage="scan"; q.cashWaitSince=nil; return
         end
-        local path,target=step[1],step[2]
+        local path,targetLevel=step[1],step[2]
         local current=q.tower.LevelHandler:GetLevelOnPath(path)
-        if current>=target then q.upgradeIndex+=1; return end
+        if current>=targetLevel then q.upgradeIndex+=1; q.stage="upgrade-next"; return end
         local wrapper=API.Players.GetLocalPlayerWrapper()
         local discount=q.tower.BuffHandler:GetDiscount()
         local multiplier=API.Game.GetTowerCostMultiplier(q.tower.Type)
         local dynamic=q.tower:GetDynamicPriceScalingData()
-        local upgradeCost=q.tower.LevelHandler:GetLevelUpgradeCost(path,target-current,discount,multiplier,dynamic)
+        -- Buy one level at a time when possible for faster feedback; fall back to bulk remainder.
+        local levelsWanted = math.max(1, targetLevel - current)
+        local upgradeCost=q.tower.LevelHandler:GetLevelUpgradeCost(path, levelsWanted, discount, multiplier, dynamic)
+        local singleCost=q.tower.LevelHandler:GetLevelUpgradeCost(path, 1, discount, multiplier, dynamic)
+        local levelsToBuy = levelsWanted
         if not wrapper.Stats:HasCash(upgradeCost) then
-            q.stopRequested=true; q.stopReason="Tower placed, but available cash cannot cover its requested upgrades. No upgrade request was sent."; p.status=q.stopReason; return
+            if singleCost and wrapper.Stats:HasCash(singleCost) then
+                levelsToBuy = 1
+                upgradeCost = singleCost
+            else
+                -- Keep the tower; wait for cash. Only stop when maxed (handled above).
+                q.stage = "upgrade-wait-cash"
+                q.cashWaitSince = q.cashWaitSince or os.clock()
+                p.status = string.format(
+                    "Waiting for cash to upgrade Path %d (%d→%d). Tower kept; will resume automatically…",
+                    path, current, targetLevel)
+                return
+            end
         end
-        local sent,err=pcall(function() API.TowerUpgradeRequest:FireServer(q.tower.Hash,path,target-current) end)
+        q.cashWaitSince = nil
+        local expectedLevel = current + levelsToBuy
+        local sent,err=pcall(function() API.TowerUpgradeRequest:FireServer(q.tower.Hash, path, levelsToBuy) end)
         if not sent then q.stopRequested=true; q.stopReason="Upgrade dispatch failed; no retry was sent. "..tostring(err); p.status=q.stopReason; return end
-        q.upgradePending=true; q.expectedPath=path; q.expectedLevel=target; q.upgradeDeadline=os.clock()+6
-        q.stage="upgrade-wait"; p.status=string.format("Upgrading new tower: Path %d to level %d…",path,target)
+        q.upgradePending=true; q.expectedPath=path; q.expectedLevel=expectedLevel; q.upgradeDeadline=os.clock()+2.25
+        q.stage="upgrade-wait"; p.status=string.format("Upgrading new tower: Path %d to level %d…", path, expectedLevel)
     elseif q.stage == "upgrade-wait" then
         local readOK,tower=pcall(API.Towers.GetTower,q.tower.Hash)
         if not readOK then
@@ -6640,11 +6870,20 @@ function X.tickPlacement(_dt)
             q.stopReason="Could not verify the upgrade level. Outcome unresolved; no retry was sent."
             p.status=q.stopReason; return
         end
-        if current>=q.expectedLevel then q.upgradePending=false; q.tower=tower; q.upgradeIndex+=1; q.stage="upgrade-next"
-        elseif os.clock()>q.upgradeDeadline then q.upgradePending=false; q.stopRequested=true; q.stopReason="Upgrade outcome is unresolved. Verify in-game; no retry was sent."; p.status=q.stopReason end
+        if current>=q.expectedLevel then
+            q.upgradePending=false; q.tower=tower; q.stage="upgrade-next"
+            -- If this path is done, advance index; otherwise buy the next level immediately.
+            local step=q.upgradeOrder[q.upgradeIndex]
+            if step and current>=step[2] then q.upgradeIndex+=1 end
+        elseif os.clock()>q.upgradeDeadline then
+            q.upgradePending=false; q.stopRequested=true
+            q.stopReason="Upgrade outcome is unresolved. Verify in-game; no retry was sent."; p.status=q.stopReason
+        end
     end
 end
 
+-- Panel command router for placement / targeting / recovery / simulation.
+-- Returns true when the command was consumed (dispatch should not continue).
 function X.handleCommand(command)
     if command == "placeType" then
         if X.placement.queue then return true end
@@ -7004,6 +7243,7 @@ end
 
 -- One heartbeat owns gameplay progression, display sampling, and the reveal.
 -- Theme animation never starts another gameplay worker.
+-- Single worker: gameplay progression, then UI sample/render, then theme.
 connect(RunService.Heartbeat, function(dt)
     if not S.alive then return end
 
@@ -7031,15 +7271,27 @@ connect(RunService.Heartbeat, function(dt)
                 warn("[TDX] " .. tostring(failure))
             end
 
-            local batchOK, batchFailure = pcall(X.tickTargetBatch, dt)
-            if not batchOK then
-                X.stopTargetBatch("Client error; remaining towers were not processed.")
-                warn("[TDX] Bulk targeting failed: " .. tostring(batchFailure))
+            for _ = 1, 10 do
+                if not X.targeting.job then break end
+                local batchOK, batchFailure = pcall(X.tickTargetBatch, dt)
+                if not batchOK then
+                    X.stopTargetBatch("Client error; remaining towers were not processed.")
+                    warn("[TDX] Bulk targeting failed: " .. tostring(batchFailure))
+                    break
+                end
             end
-            local placementOK, placementFailure = pcall(X.tickPlacement, dt)
-            if not placementOK then
-                X.placementStop("Placement worker error; no automatic retry.")
-                warn("[TDX] Automated placement failed: " .. tostring(placementFailure))
+            for _ = 1, 6 do
+                if not X.placement.queue then break end
+                local placementOK, placementFailure = pcall(X.tickPlacement, dt)
+                if not placementOK then
+                    X.placementStop("Placement worker error; no automatic retry.")
+                    warn("[TDX] Automated placement failed: " .. tostring(placementFailure))
+                    break
+                end
+                local st = X.placement.queue and X.placement.queue.stage
+                if st == "place-wait" or st == "spawn-wait" or st == "upgrade-wait" or st == "upgrade-wait-cash" then
+                    break
+                end
             end
         end)
     elseif S.uncertain and not uncertainReadFailed and not S.busy then
