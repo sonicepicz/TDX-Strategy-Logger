@@ -7,6 +7,8 @@
 --   * Spawn identification uses GetPosition / GoalPosition and flattened distance
 --     so air units are found; falls back to newest local tower of the same type.
 --   * Spawn wait extended to 12s. Safety: still no blind retry on unknown outcome.
+--   * Candidates pack tightly around the character (footprint-based spacing) and
+--     are sorted nearest-first so towers cluster on the player.
 --
 -- The reveal uses temporary, pruned horizontal GUI slices. Each slice clips
 -- an incoming-view copy at a calculated diagonal boundary. These copies have
@@ -2209,19 +2211,20 @@ function X.buildExtensionUI(v)
     v.targetSplitHeader = label(panel, "TARGETING MIX  /  100% TOTAL",
         UDim2.fromOffset(12, 600), UDim2.new(1, -24, 0, 20),
         10, v.C.accent, Enum.Font.GothamBold)
-    label(panel, "Set the share assigned to each mode.",
+    label(panel, "Edit # (towers) or % — either updates the mix. Counts are exact for the current total.",
         UDim2.fromOffset(12, 620), UDim2.new(1, -24, 0, 16),
         8, v.C.muted, Enum.Font.GothamMedium)
 
     v.targetSplitBoxes = {}
+    v.targetSplitCountBoxes = {}
     local distributionOrder = {"Strongest", "Random", "First", "Last", "Weakest"}
     for index, mode in ipairs(distributionOrder) do
         local row = math.floor((index - 1) / 2)
         local column = (index - 1) % 2
         local cell = make("Frame", panel, {
             Position = UDim2.new(column == 0 and 0 or 0.5, column == 0 and 12 or 4,
-                0, 642 + row * 43),
-            Size = UDim2.new(0.5, -18, 0, 36),
+                0, 642 + row * 48),
+            Size = UDim2.new(0.5, -18, 0, 42),
             BackgroundColor3 = v.C.surface,
             BackgroundTransparency = v.name == "MIDNIGHT" and 0.22 or 0.28,
             BorderSizePixel = 0,
@@ -2230,11 +2233,35 @@ function X.buildExtensionUI(v)
         corner(cell, 8)
         stroke(cell, v.C.border, 0.38)
         label(cell, string.upper(mode),
-            UDim2.fromOffset(9, 0), UDim2.new(1, -64, 1, 0),
+            UDim2.fromOffset(8, 0), UDim2.new(0.40, -6, 1, 0),
             8, v.C.text, Enum.Font.GothamBold)
-        local box = make("TextBox", cell, {
-            Position = UDim2.new(1, -52, 0, 5),
-            Size = UDim2.fromOffset(34, 26),
+
+        -- Editable absolute tower count. Converts to % of the current total so
+        -- Apply still uses the existing percentage → quota path, but the count
+        -- you typed is exact for that total (e.g. 24 of 140).
+        local countBox = make("TextBox", cell, {
+            Position = UDim2.new(0.40, 0, 0, 7),
+            Size = UDim2.new(0.28, -4, 0, 28),
+            BackgroundColor3 = v.C.surface,
+            BackgroundTransparency = v.name == "MIDNIGHT" and 0.02 or 0.10,
+            BorderSizePixel = 0,
+            Text = "0",
+            PlaceholderText = "#",
+            ClearTextOnFocus = false,
+            TextColor3 = v.C.green,
+            PlaceholderColor3 = v.C.muted,
+            TextSize = 12,
+            Font = Enum.Font.GothamBold,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            ZIndex = 5,
+        })
+        corner(countBox, 6)
+        stroke(countBox, v.C.border, 0.25)
+
+        local pctBox = make("TextBox", cell, {
+            Position = UDim2.new(0.68, 0, 0, 7),
+            Size = UDim2.new(0.24, -2, 0, 28),
             BackgroundColor3 = v.C.surface,
             BackgroundTransparency = v.name == "MIDNIGHT" and 0.02 or 0.10,
             BorderSizePixel = 0,
@@ -2249,36 +2276,84 @@ function X.buildExtensionUI(v)
             TextYAlignment = Enum.TextYAlignment.Center,
             ZIndex = 5,
         })
-        corner(box, 6)
-        stroke(box, v.C.border, 0.25)
-        label(cell, "%", UDim2.new(1, -16, 0, 0),
-            UDim2.fromOffset(12, 36), 8, v.C.muted, Enum.Font.Code)
-        v.targetSplitBoxes[mode] = box
+        corner(pctBox, 6)
+        stroke(pctBox, v.C.border, 0.25)
+        label(cell, "%", UDim2.new(0.92, 0, 0, 0),
+            UDim2.new(0.08, -2, 1, 0), 8, v.C.muted, Enum.Font.Code)
 
-        connect(box.FocusLost, function()
+        v.targetSplitBoxes[mode] = pctBox
+        v.targetSplitCountBoxes[mode] = countBox
+
+        local function requestedTotal()
+            local t = X.targeting
+            if t.amountMode == "AUTO" then
+                local selected = t.type and t.groups[t.type] or {}
+                local values, _, active = X.readTargetAllocation()
+                if values and active then
+                    return #X.getCompatibleTargetTowers(selected, active)
+                end
+                return #selected
+            end
+            return math.max(1, math.floor(tonumber(t.amount) or 1))
+        end
+
+        connect(pctBox.FocusLost, function()
             if X.targeting.job or X.targeting.uncertain then
                 local stored = X.targeting.allocations[mode] or 0
-                box.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
+                pctBox.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
                 return
             end
-            local value = tonumber(box.Text)
+            local value = tonumber(pctBox.Text)
             if value and value == value and math.abs(value) < math.huge
                 and value >= 0 and value <= 100 then
                 X.targeting.allocations[mode] = math.floor(value * 100 + 0.5) / 100
-                X.targeting.status = string.upper(mode)
-                    .. " share set to " .. tostring(X.targeting.allocations[mode]) .. "%."
+                X.targeting.status = string.upper(mode) .. " set to "
+                    .. tostring(X.targeting.allocations[mode]) .. "%."
             else
-                X.targeting.status = "Invalid " .. mode
-                    .. " share. Enter a value from 0 to 100."
+                X.targeting.status = "Invalid " .. mode .. " %. Enter 0–100."
             end
             local stored = X.targeting.allocations[mode] or 0
-            box.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
+            pctBox.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
+            X.scanTargetingInventory(true)
+        end)
+
+        connect(countBox.FocusLost, function()
+            if X.targeting.job or X.targeting.uncertain then
+                return
+            end
+            local count = tonumber(countBox.Text)
+            local total = requestedTotal()
+            if not count or count ~= count or math.abs(count) == math.huge
+                or count % 1 ~= 0 or count < 0 then
+                X.targeting.status = "Invalid " .. mode
+                    .. " count. Enter a whole number ≥ 0."
+                X.scanTargetingInventory(true)
+                return
+            end
+            count = math.floor(count)
+            if total < 1 then
+                X.targeting.status = "No towers available to convert that count into a share."
+                X.scanTargetingInventory(true)
+                return
+            end
+            if count > total then
+                X.targeting.status = string.format(
+                    "%s count %d exceeds the %d towers being updated.",
+                    string.upper(mode), count, total)
+                X.scanTargetingInventory(true)
+                return
+            end
+            local pct = (count / total) * 100
+            X.targeting.allocations[mode] = math.floor(pct * 100 + 0.5) / 100
+            X.targeting.status = string.format(
+                "%s set to %d towers (%.2f%% of %d). Adjust other modes so the total is 100%%.",
+                string.upper(mode), count, X.targeting.allocations[mode], total)
             X.scanTargetingInventory(true)
         end)
     end
 
     v.targetMixBar = make("Frame", panel, {
-        Position = UDim2.fromOffset(12, 778),
+        Position = UDim2.fromOffset(12, 792),
         Size = UDim2.new(1, -24, 0, 8),
         BackgroundColor3 = v.C.border,
         BackgroundTransparency = 0.55,
@@ -2302,25 +2377,25 @@ function X.buildExtensionUI(v)
     end
 
     v.targetPreview = label(panel, "PREVIEW  /  Waiting for inventory...",
-        UDim2.fromOffset(12, 792), UDim2.new(1, -24, 0, 30),
+        UDim2.fromOffset(12, 806), UDim2.new(1, -24, 0, 30),
         8, v.C.muted, Enum.Font.Code)
     v.targetPreview.TextWrapped = true
     v.targetPreview.TextYAlignment = Enum.TextYAlignment.Center
 
     v.targetApplyButton = button(v, panel, "APPLY TO SELECTED TYPE",
-        UDim2.fromOffset(12, 828), UDim2.new(1, -24, 0, 42),
+        UDim2.fromOffset(12, 842), UDim2.new(1, -24, 0, 42),
         "targetBatch")
     v.targetStopButton = button(v, panel, "STOP BATCH",
-        UDim2.fromOffset(12, 876), UDim2.new(1, -24, 0, 34),
+        UDim2.fromOffset(12, 890), UDim2.new(1, -24, 0, 34),
         "targetBatchCancel")
     v.targetStopButton.Visible = false
     v.targetStatus = label(panel, X.targeting.status,
-        UDim2.fromOffset(12, 916), UDim2.new(1, -24, 0, 48),
+        UDim2.fromOffset(12, 930), UDim2.new(1, -24, 0, 48),
         8, v.C.muted, Enum.Font.Code)
     v.targetStatus.TextYAlignment = Enum.TextYAlignment.Top
     v.targetStatus.TextWrapped = true
 
-    label(panel, "AUTO USES ALL COMPATIBLE TOWERS. CUSTOM USES THE ENTERED COUNT.",
+    label(panel, "AUTO = all compatible. CUSTOM = entered total.  # boxes set exact tower counts.",
         UDim2.fromOffset(12, 968), UDim2.new(1, -24, 0, 22),
         7, v.C.muted, Enum.Font.Code)
 
@@ -2341,11 +2416,11 @@ function X.buildExtensionUI(v)
         v.targetAmountBox.Text = tostring(X.targeting.amount)
     end)
 
-    rule(panel, UDim2.fromOffset(12, 996), UDim2.new(1, -24, 0, 1), v.C.border, 0.2)
-    label(panel, "AUTOMATED PLACEMENT", UDim2.fromOffset(12, 1004), UDim2.new(1, -24, 0, 22), 12, v.C.accent, Enum.Font.GothamBold)
-    label(panel, "Uses TDX placement validation. Smart scans outward from your character.", UDim2.fromOffset(12, 1028), UDim2.new(1, -24, 0, 30), 8, v.C.muted, Enum.Font.GothamMedium)
-    v.placeTypeButton = button(v, panel, "SELECT LOADOUT TOWER", UDim2.fromOffset(12, 1060), UDim2.new(1, -24, 0, 40), "placeType")
-    v.placeModeButton = button(v, panel, "MODE / SMART", UDim2.fromOffset(12, 1106), UDim2.new(1, -24, 0, 38), "placeMode")
+    rule(panel, UDim2.fromOffset(12, 1010), UDim2.new(1, -24, 0, 1), v.C.border, 0.2)
+    label(panel, "AUTOMATED PLACEMENT", UDim2.fromOffset(12, 1018), UDim2.new(1, -24, 0, 22), 12, v.C.accent, Enum.Font.GothamBold)
+    label(panel, "Uses TDX placement validation. Smart scans outward from your character.", UDim2.fromOffset(12, 1042), UDim2.new(1, -24, 0, 30), 8, v.C.muted, Enum.Font.GothamMedium)
+    v.placeTypeButton = button(v, panel, "SELECT LOADOUT TOWER", UDim2.fromOffset(12, 1074), UDim2.new(1, -24, 0, 40), "placeType")
+    v.placeModeButton = button(v, panel, "MODE / SMART", UDim2.fromOffset(12, 1120), UDim2.new(1, -24, 0, 38), "placeMode")
     v.placeQuantityBox = make("TextBox", panel, {
         Position = UDim2.fromOffset(12, 1150), Size = UDim2.new(0.5, -18, 0, 38),
         BackgroundColor3 = v.C.surface, BackgroundTransparency = 0.18, BorderSizePixel = 0,
@@ -3833,8 +3908,9 @@ function X.renderExtension(v)
         rawTotal = rawTotal + (target.allocations[mode] or 0)
     end
 
-    set(v.targetSplitHeader, "Text", string.format(
-        "TARGETING MIX / TOTAL %.2f%%", rawTotal))
+    set(v.targetSplitHeader, "Text", values
+        and string.format("TARGETING MIX / TOTAL %.2f%%  ·  %d TOWERS", rawTotal, requested)
+        or string.format("TARGETING MIX / TOTAL %.2f%%", rawTotal))
     if values then
         local quotas = X.targetingQuotas(requested, values, percentTotal)
         local preview = {}
@@ -3889,12 +3965,22 @@ function X.renderExtension(v)
         set(segment, "Visible", share > 0 and values ~= nil)
         cumulative = cumulative + share
     end
+    local liveQuotas = values and X.targetingQuotas(requested, values, percentTotal) or nil
+    local locked = target.job ~= nil or target.uncertain ~= nil
     for mode, box in pairs(v.targetSplitBoxes) do
-        set(box, "TextEditable", target.job == nil and target.uncertain == nil)
+        set(box, "TextEditable", not locked)
         if UIS:GetFocusedTextBox() ~= box then
             local value = target.allocations[mode] or 0
             local shown = string.format("%.2f", value):gsub("0+$", ""):gsub("%.$", "")
             set(box, "Text", shown)
+        end
+        local countBox = v.targetSplitCountBoxes and v.targetSplitCountBoxes[mode]
+        if countBox then
+            set(countBox, "TextEditable", not locked)
+            if UIS:GetFocusedTextBox() ~= countBox then
+                local count = liveQuotas and (liveQuotas[mode] or 0) or 0
+                set(countBox, "Text", tostring(count))
+            end
         end
     end
     set(v.targetStopButton, "Visible", target.job ~= nil or target.uncertain ~= nil)
@@ -6195,27 +6281,58 @@ local function placementRootPosition()
 end
 
 local function placementCandidates(origin, mode, config, quantity)
+    -- Pack as tightly as the tower footprint allows, ordered closest-to-character first.
+    -- config.Radius is the placement footprint; native checks still reject true overlaps.
+    local footprint = tonumber(config.Radius) or 2
+    -- Slightly above 2*R so neighbouring bases rarely clip; still much denser than before.
+    local spacing = math.max(footprint * 2.05, 3.25)
+
     local result, seen = {}, {}
-    local spacing = math.max((tonumber(config.Radius) or 2) * 2.25, 5)
     local function add(dx, dz)
         local x, z = origin.X + dx, origin.Z + dz
         local point = Vector3.new(x, origin.Y, z)
-        local key = string.format("%.1f:%.1f:%.1f", point.X, point.Y, point.Z)
-        if not seen[key] then seen[key] = true; result[#result + 1] = point end
-    end
-    if mode == "FIXED" then
-        local side, half = math.ceil(math.sqrt(quantity)), (math.ceil(math.sqrt(quantity)) - 1) / 2
-        for i = 0, side * side - 1 do add((i % side - half) * spacing, (math.floor(i / side) - half) * spacing) end
-    else
-        add(0, 0)
-        local golden = math.pi * (3 - math.sqrt(5))
-        for i = 1, math.max(80, quantity * 35) do
-            local radius = spacing * math.sqrt(i)
-            if radius > 110 then break end
-            local angle = i * golden
-            add(math.cos(angle) * radius, math.sin(angle) * radius)
+        local key = string.format("%.1f:%.1f", point.X, point.Z)
+        if not seen[key] then
+            seen[key] = true
+            result[#result + 1] = point
         end
     end
+
+    if mode == "FIXED" then
+        -- Compact square grid centred on the character.
+        local side = math.ceil(math.sqrt(math.max(quantity, 1)))
+        -- Extra ring so rejected slots still leave enough valid candidates.
+        side = math.max(side + 1, 3)
+        local half = (side - 1) / 2
+        for iz = 0, side - 1 do
+            for ix = 0, side - 1 do
+                add((ix - half) * spacing, (iz - half) * spacing)
+            end
+        end
+    else
+        -- SMART: dense sunflower spiral, always starting at the character.
+        add(0, 0)
+        local golden = math.pi * (3 - math.sqrt(5))
+        local maxRadius = math.min(90, spacing * math.sqrt(math.max(120, quantity * 40)))
+        local i = 1
+        while true do
+            local radius = spacing * math.sqrt(i)
+            if radius > maxRadius then break end
+            local angle = i * golden
+            add(math.cos(angle) * radius, math.sin(angle) * radius)
+            i += 1
+        end
+    end
+
+    -- Prefer positions nearest the character so the cluster grows outward from the player.
+    table.sort(result, function(a, b)
+        local da = (a - origin).Magnitude
+        local db = (b - origin).Magnitude
+        if da ~= db then return da < db end
+        if a.X ~= b.X then return a.X < b.X end
+        return a.Z < b.Z
+    end)
+
     return result
 end
 
