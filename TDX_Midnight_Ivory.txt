@@ -170,6 +170,29 @@ local X = {
     compactVisibility = nil,
     compactMoved = false,
 
+    -- Bulk targeting is deliberately independent of the selected-tower hotkey.
+    targeting = {
+        modes = {"Random", "First", "Last", "Strongest", "Weakest"},
+        baseModes = {"First", "Last", "Strongest", "Weakest", "Random"},
+        type = nil,
+        types = {},
+        groups = {},
+        modeCounts = {},
+        amount = 50,
+        allocations = {
+            Random = 50,
+            First = 0,
+            Last = 0,
+            Strongest = 50,
+            Weakest = 0,
+        },
+        allocationOrder = {"Strongest", "Random", "First", "Last", "Weakest"},
+        scannedAt = 0,
+        nextScanAt = 0,
+        job = nil,
+        status = "Set the mode percentages to 100% total, then apply.",
+    },
+
     scenarios = {
         "Normal", "Instant", "Delayed", "Slow", "Timeout",
         "Late confirmation", "Insufficient cash", "Selection change",
@@ -2086,8 +2109,123 @@ function X.buildExtensionUI(v)
     v.simNote = label(panel, "", UDim2.fromOffset(12, 360),
         UDim2.new(1, -24, 0, 34), 9, v.C.muted)
 
+    rule(panel, UDim2.fromOffset(12, 402),
+        UDim2.new(1, -24, 0, 1), v.C.border, 0.2)
+    label(panel, "BULK TARGET ASSIGNMENT",
+        UDim2.fromOffset(12, 410), UDim2.new(1, -24, 0, 20),
+        10, v.C.accent, Enum.Font.GothamBold)
+
+    v.targetTypeButton = button(v, panel, "TOWER / SCANNING",
+        UDim2.fromOffset(12, 436), UDim2.new(1, -24, 0, 42),
+        "targetType")
+
+    label(panel, "TOTAL TOWERS", UDim2.fromOffset(12, 486),
+        UDim2.fromOffset(102, 30), 10, v.C.muted, Enum.Font.GothamBold)
+    v.targetAmountBox = make("TextBox", panel, {
+        Position = UDim2.fromOffset(116, 480),
+        Size = UDim2.fromOffset(78, 42),
+        BackgroundColor3 = v.C.surface,
+        BackgroundTransparency = v.name == "MIDNIGHT" and 0.12 or 0.18,
+        BorderSizePixel = 0,
+        Text = tostring(X.targeting.amount),
+        PlaceholderText = "150",
+        ClearTextOnFocus = false,
+        TextColor3 = v.C.text,
+        PlaceholderColor3 = v.C.muted,
+        TextSize = 16,
+        Font = Enum.Font.GothamBold,
+        TextXAlignment = Enum.TextXAlignment.Center,
+        TextYAlignment = Enum.TextYAlignment.Center,
+        ZIndex = 4,
+    })
+    corner(v.targetAmountBox, 9)
+    stroke(v.targetAmountBox, v.C.border, 0.25)
+    v.targetInventory = label(panel, "Owned / split-compatible: scanning...",
+        UDim2.fromOffset(204, 484), UDim2.new(1, -216, 0, 38),
+        9, v.C.muted, Enum.Font.Code)
+    v.targetInventory.TextWrapped = true
+
+    v.targetSplitHeader = label(panel, "TARGETING DISTRIBUTION / TOTAL 100.00%",
+        UDim2.fromOffset(12, 530), UDim2.new(1, -24, 0, 18),
+        9, v.C.accent, Enum.Font.GothamBold)
+    v.targetSplitBoxes = {}
+    for index, mode in ipairs(X.targeting.modes) do
+        local y = 552 + (index - 1) * 25
+        label(panel, string.upper(mode),
+            UDim2.fromOffset(14, y + 3), UDim2.new(1, -120, 0, 19),
+            9, v.C.text, Enum.Font.GothamBold)
+        local box = make("TextBox", panel, {
+            Position = UDim2.new(1, -91, 0, y),
+            Size = UDim2.fromOffset(62, 22),
+            BackgroundColor3 = v.C.surface,
+            BackgroundTransparency = v.name == "MIDNIGHT" and 0.12 or 0.18,
+            BorderSizePixel = 0,
+            Text = tostring(X.targeting.allocations[mode] or 0),
+            PlaceholderText = "0",
+            ClearTextOnFocus = false,
+            TextColor3 = v.C.text,
+            PlaceholderColor3 = v.C.muted,
+            TextSize = 12,
+            Font = Enum.Font.GothamBold,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            ZIndex = 4,
+        })
+        corner(box, 6)
+        stroke(box, v.C.border, 0.25)
+        label(panel, "%", UDim2.new(1, -24, 0, y + 2),
+            UDim2.fromOffset(16, 18), 10, v.C.muted, Enum.Font.Code)
+        v.targetSplitBoxes[mode] = box
+
+        connect(box.FocusLost, function()
+            local value = tonumber(box.Text)
+            if value and value == value and math.abs(value) < math.huge
+                and value >= 0 and value <= 100 then
+                X.targeting.allocations[mode] = math.floor(value * 100 + 0.5) / 100
+                X.targeting.status = string.upper(mode)
+                    .. " allocation set to " .. tostring(X.targeting.allocations[mode]) .. "%."
+            else
+                X.targeting.status = "Invalid " .. mode
+                    .. " percentage. Enter a value from 0 to 100."
+            end
+            local stored = X.targeting.allocations[mode] or 0
+            box.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
+            X.scanTargetingInventory(true)
+        end)
+    end
+
+    v.targetPreview = label(panel, "PREVIEW / Strongest 25 · Random 25",
+        UDim2.fromOffset(12, 661), UDim2.new(1, -24, 0, 18),
+        8, v.C.muted, Enum.Font.Code)
+    v.targetPreview.TextWrapped = false
+    v.targetPreview.TextTruncate = Enum.TextTruncate.AtEnd
+
+    v.targetApplyButton = button(v, panel, "APPLY DISTRIBUTION",
+        UDim2.fromOffset(12, 684), UDim2.new(1, -24, 0, 42),
+        "targetBatch")
+    v.targetStopButton = button(v, panel, "STOP BATCH",
+        UDim2.fromOffset(12, 732), UDim2.new(1, -24, 0, 36),
+        "targetBatchCancel")
+    v.targetStopButton.Visible = false
+    v.targetStatus = label(panel, X.targeting.status,
+        UDim2.fromOffset(12, 774), UDim2.new(1, -24, 0, 52),
+        9, v.C.muted, Enum.Font.Code)
+    v.targetStatus.TextYAlignment = Enum.TextYAlignment.Top
+
+    connect(v.targetAmountBox.FocusLost, function()
+        local value = tonumber(v.targetAmountBox.Text)
+        if value and value == value and math.abs(value) < math.huge then
+            X.targeting.amount = math.clamp(math.floor(value), 1, 1000)
+        end
+        v.targetAmountBox.Text = tostring(X.targeting.amount)
+    end)
+
+    label(panel, "FIRST N BY STABLE TOWER HASH ORDER; REMAINDER TIES FAVOR STRONGEST, THEN RANDOM",
+        UDim2.fromOffset(12, 834), UDim2.new(1, -24, 0, 24),
+        8, v.C.muted, Enum.Font.Code)
+
     v.timeline = make("ScrollingFrame", panel, {
-        Position = UDim2.fromOffset(12, 402),
+        Position = UDim2.fromOffset(12, 862),
         Size = UDim2.new(1, -24, 0, 180),
         CanvasSize = UDim2.fromOffset(0, 600),
         BackgroundTransparency = 1,
@@ -2135,7 +2273,7 @@ function X.buildExtensionUI(v)
         v.body.CanvasSize = UDim2.fromOffset(0, fixedBase)
         originalReflow(width)
         local base = v.body.CanvasSize.Y.Offset
-        local height = X.timelineOpen and 594 or 402
+        local height = X.timelineOpen and 1060 or 850
         v.extensionBase = base
         set(panel, "Position", UDim2.fromOffset(18, base + 8))
         set(panel, "Size", UDim2.new(1, -36, 0, height))
@@ -2289,6 +2427,413 @@ function X.towers()
         return {}
     end
     return API.Towers.GetTowers()
+end
+
+function X.targetingModeIndex(tower, mode)
+    if not tower or not tower.LevelHandler then return nil end
+
+    local stats = tower.LevelHandler:GetLevelStats()
+    -- These tower classes intentionally hide the normal query-mode controls.
+    if stats.HealAmount or stats.TargetRandomLocationOnPath then
+        return nil
+    end
+
+    local options = type(tower.CustomQueryOptions) == "table"
+        and tower.CustomQueryOptions or X.targeting.baseModes
+    for index, option in ipairs(options) do
+        if option == mode then
+            return index - 1, #options
+        end
+    end
+    return nil
+end
+
+function X.readTargetAllocation()
+    local target = X.targeting
+    local values = {}
+    local active = {}
+    local total = 0
+
+    for _, mode in ipairs(target.modes) do
+        local value = target.allocations[mode]
+        if type(value) ~= "number" or value ~= value
+            or math.abs(value) == math.huge or value < 0 or value > 100 then
+            return nil, "Every mode percentage must be between 0 and 100."
+        end
+        values[mode] = value
+        total = total + value
+        if value > 0 then active[#active + 1] = mode end
+    end
+
+    if math.abs(total - 100) > 0.01 then
+        return nil, string.format(
+            "Mode percentages currently total %.2f%%; they must equal 100%%.", total)
+    end
+    if #active == 0 then
+        return nil, "Assign at least one non-zero targeting percentage."
+    end
+    return values, nil, active, total
+end
+
+function X.targetingQuotas(totalTowers, values, percentTotal)
+    local target = X.targeting
+    local quotas = {}
+    local remainders = {}
+    local assigned = 0
+    percentTotal = percentTotal or 100
+
+    for priority, mode in ipairs(target.allocationOrder) do
+        local raw = totalTowers * (values[mode] / percentTotal)
+        local whole = math.floor(raw)
+        quotas[mode] = whole
+        assigned = assigned + whole
+        remainders[#remainders + 1] = {
+            mode = mode,
+            fraction = raw - whole,
+            priority = priority,
+        }
+    end
+
+    table.sort(remainders, function(a, b)
+        if math.abs(a.fraction - b.fraction) > 0.0000001 then
+            return a.fraction > b.fraction
+        end
+        return a.priority < b.priority
+    end)
+
+    local remaining = totalTowers - assigned
+    for index = 1, remaining do
+        local entry = remainders[index]
+        if entry then
+            quotas[entry.mode] = quotas[entry.mode] + 1
+        end
+    end
+    return quotas
+end
+
+function X.compatibleTargetTowers(towers, activeModes)
+    local result = {}
+    for _, tower in ipairs(towers or {}) do
+        local indices = {}
+        local optionCount
+        local compatible = true
+
+        for _, mode in ipairs(activeModes) do
+            local ok, index, count = pcall(X.targetingModeIndex, tower, mode)
+            if not ok or index == nil or not count then
+                compatible = false
+                break
+            end
+            if optionCount and optionCount ~= count then
+                compatible = false
+                break
+            end
+            optionCount = count
+            indices[mode] = index
+        end
+
+        if compatible then
+            result[#result + 1] = {
+                tower = tower,
+                indices = indices,
+                optionCount = optionCount,
+            }
+        end
+    end
+    return result
+end
+
+function X.scanTargetingInventory(force)
+    local target = X.targeting
+    local now = os.clock()
+    if not force and now < target.nextScanAt then return end
+    target.nextScanAt = now + 1.0
+
+    local groups = {}
+    if not X.sim.enabled then
+        for _, tower in pairs(X.towers()) do
+            local ok, eligible = pcall(function()
+                return tower ~= nil
+                    and tower.OwnedByLocalPlayer == true
+                    and X.exists(tower)
+            end)
+            if ok and eligible then
+                local name = tostring(tower.Type)
+                groups[name] = groups[name] or {}
+                table.insert(groups[name], tower)
+            end
+        end
+    end
+
+    local names = {}
+    local modeCounts = {}
+    for name, towers in pairs(groups) do
+        table.sort(towers, function(a, b)
+            return tostring(a.Hash) < tostring(b.Hash)
+        end)
+        names[#names + 1] = name
+
+        local counts = {}
+        for _, mode in ipairs(target.modes) do
+            local count = 0
+            for _, tower in ipairs(towers) do
+                local ok, index = pcall(X.targetingModeIndex, tower, mode)
+                if ok and index ~= nil then count = count + 1 end
+            end
+            counts[mode] = count
+        end
+        modeCounts[name] = counts
+    end
+    table.sort(names)
+
+    target.groups = groups
+    target.types = names
+    target.modeCounts = modeCounts
+    target.scannedAt = now
+    if not target.type or not groups[target.type] then
+        target.type = names[1]
+    end
+end
+
+function X.targetBatchSummary(job)
+    local parts = {}
+    for _, mode in ipairs(X.targeting.allocationOrder) do
+        local counts = job.modeStats and job.modeStats[mode]
+        if counts and counts.total > 0 then
+            parts[#parts + 1] = string.format(
+                "%s %d/%d changed; %d already; %d failed",
+                mode, counts.changed, counts.total, counts.already, counts.failed)
+        end
+    end
+    return table.concat(parts, " | ")
+end
+
+function X.startTargetBatch()
+    local target = X.targeting
+    if target.job then return end
+    if X.sim.enabled then
+        target.status = "Bulk targeting is disabled in Simulation Mode."
+        message(target.status, true)
+        return
+    end
+    if S.busy or S.job or S.uncertain or S.outstanding or S.closing or S.faulted then
+        target.status = "Resolve the active upgrade or client lock first."
+        message(target.status, true)
+        return
+    end
+
+    X.scanTargetingInventory(true)
+    local towers = target.type and target.groups[target.type]
+    if not towers or #towers == 0 then
+        target.status = "No owned towers of this type are currently available."
+        message(target.status, true)
+        return
+    end
+
+    local requested = tonumber(target.amount)
+    if not requested or requested ~= requested or math.abs(requested) == math.huge then
+        target.status = "Enter a valid whole-number quantity."
+        message(target.status, true)
+        return
+    end
+    requested = math.floor(requested)
+    if requested < 1 then
+        target.status = "Quantity must be at least 1."
+        message(target.status, true)
+        return
+    end
+
+    local values, allocationError, activeModes, percentTotal = X.readTargetAllocation()
+    if not values then
+        target.status = allocationError
+        message(target.status, true)
+        return
+    end
+
+    local candidates = X.compatibleTargetTowers(towers, activeModes)
+    if #candidates < requested then
+        target.status = string.format(
+            "No changes made: %d %s towers support every active mode in this split; %d requested.",
+            #candidates, target.type, requested)
+        message(target.status, true)
+        return
+    end
+
+    local quotas = X.targetingQuotas(requested, values, percentTotal)
+    local chosen = {}
+    for index = 1, requested do
+        chosen[index] = candidates[index]
+    end
+
+    local queue = {}
+    local modeStats = {}
+    local summaryParts = {}
+    local cursor = 1
+
+    -- Deterministic priority order: Strongest receives fractional tie-breaks,
+    -- then Random, followed by First, Last, and Weakest.
+    for _, mode in ipairs(target.allocationOrder) do
+        local count = quotas[mode] or 0
+        if count > 0 then
+            modeStats[mode] = {
+                total = count,
+                processed = 0,
+                changed = 0,
+                already = 0,
+                failed = 0,
+            }
+            summaryParts[#summaryParts + 1] = string.format(
+                "%s %d (%.2f%%)", mode, count, values[mode])
+
+            for _ = 1, count do
+                local candidate = chosen[cursor]
+                assert(candidate and candidate.indices[mode] ~= nil,
+                    "Allocation exceeds the compatible tower selection.")
+                queue[#queue + 1] = {
+                    tower = candidate.tower,
+                    mode = mode,
+                    index = candidate.indices[mode],
+                    optionCount = candidate.optionCount,
+                }
+                cursor = cursor + 1
+            end
+        end
+    end
+
+    assert(#queue == requested, "Target allocation did not cover the requested count.")
+
+    -- A batch owns the targeting channel until it finishes or is stopped.
+    S.auto, S.targetAuto = false, false
+    table.clear(S.fresh)
+    local job = {
+        queue = queue,
+        total = #queue,
+        processed = 0,
+        changed = 0,
+        already = 0,
+        failed = 0,
+        elapsed = 0,
+        nextIndex = 1,
+        modeStats = modeStats,
+        allocationSummary = table.concat(summaryParts, " | "),
+        towerType = target.type,
+    }
+    target.job = job
+    target.status = string.format(
+        "Queued %d / %d %s towers: %s. Stable Hash order; largest-remainder rounding.",
+        job.total, #towers, job.towerType, job.allocationSummary)
+    message(target.status)
+    X.event("Targeting batch queued", target.status)
+end
+
+function X.stopTargetBatch(reason)
+    local target = X.targeting
+    if not target.job then
+        if reason then target.status = reason end
+        return
+    end
+
+    local job = target.job
+    target.job = nil
+    target.status = string.format(
+        "Stopped at %d / %d. Submitted %d, already set %d, failed %d. %s",
+        job.processed, job.total, job.changed, job.already, job.failed,
+        X.targetBatchSummary(job))
+    if reason then target.status = target.status .. " " .. reason end
+    message(target.status, true)
+    X.event("Targeting batch stopped", target.status)
+end
+
+function X.tickTargetBatch(dt)
+    local target = X.targeting
+    local job = target.job
+    if not job then return end
+    if S.closing or S.faulted or S.uncertain or S.job or S.outstanding then
+        X.stopTargetBatch("The client entered a protected state.")
+        return
+    end
+
+    job.elapsed = job.elapsed + dt
+    if job.elapsed < 0.10 then return end
+    job.elapsed = job.elapsed - 0.10
+
+    local item = job.queue[job.nextIndex]
+    if not item then
+        target.job = nil
+        target.status = string.format(
+            "Finished %d: submitted %d, already set %d, failed %d. %s. Server acceptance is not separately acknowledged here.",
+            job.total, job.changed, job.already, job.failed,
+            X.targetBatchSummary(job))
+        message(target.status, job.failed > 0)
+        X.event("Targeting batch complete", target.status)
+        return
+    end
+
+    local tower = item.tower
+    local outcome = "changed"
+    local ok, failure = pcall(function()
+        assert(X.exists(tower) and tower.OwnedByLocalPlayer == true,
+            "Tower removed or ownership changed.")
+        -- Re-read the live option table in case the tower changed since queueing.
+        local desiredIndex, liveOptionCount =
+            X.targetingModeIndex(tower, item.mode)
+        assert(desiredIndex ~= nil and liveOptionCount == item.optionCount,
+            "Tower no longer supports the queued target mode.")
+
+        local currentIndex = math.floor(tower.QueryTypeIndex)
+            % liveOptionCount
+        if currentIndex == desiredIndex then
+            outcome = "already"
+            return
+        end
+
+        -- Mirror the game's own _QueryTypeChanged path: one server request
+        -- per tower, including its manual-aim retarget-state update.
+        tower.QueryTypeIndex = desiredIndex
+        tower:_QueryTypeChanged()
+
+        assert(math.floor(tower.QueryTypeIndex) % liveOptionCount == desiredIndex,
+            "Local query index did not reach the requested mode.")
+    end)
+
+    local stats = job.modeStats[item.mode]
+    stats.processed = stats.processed + 1
+    if ok then
+        if outcome == "already" then
+            stats.already = stats.already + 1
+            job.already = job.already + 1
+        else
+            stats.changed = stats.changed + 1
+            job.changed = job.changed + 1
+        end
+    else
+        stats.failed = stats.failed + 1
+        job.failed = job.failed + 1
+        job.lastError = tostring(failure)
+    end
+
+    job.processed = job.processed + 1
+    job.nextIndex = job.nextIndex + 1
+    target.status = string.format(
+        "%s / %s  |  %s  |  %d changed  |  %d already  |  %d failed",
+        job.processed, job.total, item.mode,
+        job.changed, job.already, job.failed)
+
+    if job.processed % 10 == 0 then
+        X.event("Targeting batch progress", target.status)
+    end
+    if job.processed >= job.total then
+        target.job = nil
+        target.status = string.format(
+            "Finished %d: submitted %d, already set %d, failed %d. %s. Server acceptance is not separately acknowledged here.",
+            job.total, job.changed, job.already, job.failed,
+            X.targetBatchSummary(job))
+        if job.lastError then
+            target.status = target.status .. " Last error: " .. job.lastError
+        end
+        message(target.status, job.failed > 0)
+        X.event("Targeting batch complete", target.status)
+    end
 end
 
 function X.resetSimulation()
@@ -2807,6 +3352,7 @@ local function guarded(callback)
     if S.job and S.job.pending then
         S.uncertain = {tower = S.job.tower, pending = S.job.pending}
     end
+    X.stopTargetBatch("Client worker faulted.")
     S.job, S.auto, S.targetAuto, S.faulted = nil, false, false, true
     table.clear(S.fresh)
 
@@ -2825,6 +3371,12 @@ end
 
 local function start(fromAuto)
     if S.job or S.uncertain or S.closing then return end
+    if X.targeting.job then
+        if not fromAuto then
+            message("Finish or stop the bulk-targeting batch first.", true)
+        end
+        return
+    end
 
     local tower = current()
     local why = upgradeProblem(tower)
@@ -2929,6 +3481,60 @@ local function sampleDisplay()
 end
 
 function X.renderExtension(v)
+    X.scanTargetingInventory(false)
+    local target = X.targeting
+    local selectedTowers = target.type and target.groups[target.type] or {}
+    local values, allocationError, activeModes, percentTotal = X.readTargetAllocation()
+    local compatibleTowers = values
+        and X.compatibleTargetTowers(selectedTowers, activeModes) or {}
+    local compatible = #compatibleTowers
+    local requested = math.max(1, math.floor(tonumber(target.amount) or 1))
+    local rawTotal = 0
+    for _, mode in ipairs(target.modes) do
+        rawTotal = rawTotal + (target.allocations[mode] or 0)
+    end
+
+    set(v.targetSplitHeader, "Text", string.format(
+        "TARGETING DISTRIBUTION / TOTAL %.2f%%", rawTotal))
+    if values then
+        local quotas = X.targetingQuotas(requested, values, percentTotal)
+        local preview = {}
+        for _, mode in ipairs(target.allocationOrder) do
+            local count = quotas[mode] or 0
+            if count > 0 then
+                preview[#preview + 1] = string.format("%s %d", mode, count)
+            end
+        end
+        set(v.targetPreview, "Text", "PREVIEW / " .. table.concat(preview, "  |  "))
+    else
+        set(v.targetPreview, "Text", "PREVIEW / Fix percentages to total 100%")
+    end
+
+    set(v.targetTypeButton, "Text", target.type
+        and ("TOWER / " .. string.upper(target.type)) or "TOWER / NONE AVAILABLE")
+    set(v.targetTypeButton, "Active", target.job == nil and #target.types > 0)
+    set(v.targetInventory, "Text", allocationError
+        and string.format("%d owned  |  split invalid", #selectedTowers)
+        or string.format("%d owned  |  %d compatible", #selectedTowers, compatible))
+    set(v.targetApplyButton, "Text", target.job
+        and "BATCH RUNNING" or "APPLY DISTRIBUTION")
+    set(v.targetApplyButton, "Active",
+        target.job == nil and values ~= nil and compatible >= requested)
+    set(v.targetAmountBox, "TextEditable", target.job == nil)
+    if UIS:GetFocusedTextBox() ~= v.targetAmountBox then
+        set(v.targetAmountBox, "Text", tostring(target.amount))
+    end
+    for mode, box in pairs(v.targetSplitBoxes) do
+        set(box, "TextEditable", target.job == nil)
+        if UIS:GetFocusedTextBox() ~= box then
+            local value = target.allocations[mode] or 0
+            local shown = string.format("%.2f", value):gsub("0+$", ""):gsub("%.$", "")
+            set(box, "Text", shown)
+        end
+    end
+    set(v.targetStopButton, "Visible", target.job ~= nil)
+    set(v.targetStatus, "Text", target.status)
+
     local t = S.upgradeTelemetry
     local prefix = X.sim.enabled and "[SIMULATION - NO REAL PURCHASES]\n" or ""
     local progress = t.total ~= nil
@@ -5124,6 +5730,7 @@ end
 
 requestClose = function(reason)
     if not S.alive then return end
+    X.stopTargetBatch("Panel closing.")
     S.auto, S.targetAuto = false, false
     T.automatic = false
     table.clear(S.fresh)
@@ -5180,7 +5787,30 @@ function X.recheck()
 end
 
 function X.handleCommand(command)
-    if command == "timeline" then
+    if command == "targetType" then
+        if X.targeting.job then return true end
+        X.scanTargetingInventory(true)
+        local target = X.targeting
+        if #target.types == 0 then
+            target.status = "No owned towers are available for targeting."
+        else
+            local currentIndex = table.find(target.types, target.type) or 0
+            target.type = target.types[currentIndex % #target.types + 1]
+            target.status = "Selected " .. target.type .. "."
+        end
+        return true
+    elseif command == "targetBatch" then
+        local ok, failure = xpcall(X.startTargetBatch, debug.traceback)
+        if not ok then
+            X.targeting.status = "Batch could not start. No automatic retry."
+            message(X.targeting.status, true)
+            warn("[TDX] Target batch start failed: " .. tostring(failure))
+        end
+        return true
+    elseif command == "targetBatchCancel" then
+        X.stopTargetBatch("Canceled by user.")
+        return true
+    elseif command == "timeline" then
         X.timelineOpen = not X.timelineOpen
         fit()
         return true
@@ -5226,8 +5856,8 @@ function X.handleCommand(command)
         end
 
         outstanding()
-        if S.job or S.uncertain or S.outstanding then
-            message("Stop and resolve the current job before changing the fixture or mode.", true)
+        if S.job or S.uncertain or S.outstanding or X.targeting.job then
+            message("Stop and resolve the current job or targeting batch before changing the fixture or mode.", true)
             return
         end
 
@@ -5491,6 +6121,12 @@ connect(RunService.Heartbeat, function(dt)
                 S.targetAuto = false
                 message("Automatic targeting stopped; see console.", true)
                 warn("[TDX] " .. tostring(failure))
+            end
+
+            local batchOK, batchFailure = pcall(X.tickTargetBatch, dt)
+            if not batchOK then
+                X.stopTargetBatch("Client error; remaining towers were not processed.")
+                warn("[TDX] Bulk targeting failed: " .. tostring(batchFailure))
             end
         end)
     elseif S.uncertain and not uncertainReadFailed and not S.busy then
