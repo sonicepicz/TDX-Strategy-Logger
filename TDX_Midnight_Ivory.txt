@@ -6671,9 +6671,14 @@ function X.tickPlacement(_dt)
                 q.candidateIndex += 1
                 return
             end
-            -- Authoritative client check (same Radius / path / bounds rules as the game).
+            -- PlacementHandler.Check(pos, config, teamIndex) — matches native 3-arg contract.
             if type(API.PlacementHandler.Check) == "function" then
-                local okCheck, allowed = pcall(API.PlacementHandler.Check, position, q.config)
+                local teamIndex = 1
+                pcall(function()
+                    teamIndex = API.TeamUtilities.GetLocalPlayerTeamIndex() or 1
+                end)
+                local okCheck, allowed = pcall(API.PlacementHandler.Check, position, q.config, teamIndex)
+                -- Only skip when the game explicitly returns false; ignore Check errors.
                 if okCheck and allowed == false then
                     q.candidateIndex += 1
                     return
@@ -6806,7 +6811,22 @@ function X.tickPlacement(_dt)
             if q.path1>0 and q.path2>0 then
                 if q.path1<=q.path2 then q.upgradeOrder={{1,q.path1},{2,q.path2}} else q.upgradeOrder={{2,q.path2},{1,q.path1}} end
             elseif q.path1>0 then q.upgradeOrder={{1,q.path1}} elseif q.path2>0 then q.upgradeOrder={{2,q.path2}} end
-            q.upgradeIndex=1; q.stage="upgrade-next"; q.cashWaitSince=nil
+            -- No upgrade paths requested, or tower cannot upgrade yet → count as placed and continue.
+            if #q.upgradeOrder == 0 or not tower.LevelHandler then
+                p.completed += 1
+                q.remaining -= 1
+                p.status = string.format("Placed %d / %d towers.", p.completed, q.quantity)
+                if q.remaining <= 0 then
+                    pcall(API.Placement.HideTowerPreview)
+                    p.queue = nil
+                    return
+                end
+                q.candidateIndex += 1
+                q.stage = "scan"
+                q.cashWaitSince = nil
+            else
+                q.upgradeIndex=1; q.stage="upgrade-next"; q.cashWaitSince=nil
+            end
         elseif os.clock()>q.spawnDeadline then
             q.stopRequested=true; q.stopReason="Placement was accepted but the new tower could not be identified. No retry was sent."; p.status=q.stopReason
         end
@@ -6814,44 +6834,95 @@ function X.tickPlacement(_dt)
         if q.stopRequested then return end
         local step=q.upgradeOrder[q.upgradeIndex]
         if not step then
-            -- This tower is fully upgraded to the requested paths; move on.
             p.completed+=1; q.remaining-=1
             p.status=string.format("Placed and upgraded %d / %d towers.",p.completed,q.quantity)
             if q.remaining<=0 then pcall(API.Placement.HideTowerPreview); p.queue=nil; return end
             q.candidateIndex+=1; q.stage="scan"; q.cashWaitSince=nil; return
         end
         local path,targetLevel=step[1],step[2]
-        local current=q.tower.LevelHandler:GetLevelOnPath(path)
-        if current>=targetLevel then q.upgradeIndex+=1; q.stage="upgrade-next"; return end
-        local wrapper=API.Players.GetLocalPlayerWrapper()
-        local discount=q.tower.BuffHandler:GetDiscount()
-        local multiplier=API.Game.GetTowerCostMultiplier(q.tower.Type)
-        local dynamic=q.tower:GetDynamicPriceScalingData()
-        -- Buy one level at a time when possible for faster feedback; fall back to bulk remainder.
-        local levelsWanted = math.max(1, targetLevel - current)
-        local upgradeCost=q.tower.LevelHandler:GetLevelUpgradeCost(path, levelsWanted, discount, multiplier, dynamic)
-        local singleCost=q.tower.LevelHandler:GetLevelUpgradeCost(path, 1, discount, multiplier, dynamic)
-        local levelsToBuy = levelsWanted
-        if not wrapper.Stats:HasCash(upgradeCost) then
-            if singleCost and wrapper.Stats:HasCash(singleCost) then
-                levelsToBuy = 1
-                upgradeCost = singleCost
-            else
-                -- Keep the tower; wait for cash. Only stop when maxed (handled above).
-                q.stage = "upgrade-wait-cash"
-                q.cashWaitSince = q.cashWaitSince or os.clock()
-                p.status = string.format(
-                    "Waiting for cash to upgrade Path %d (%d→%d). Tower kept; will resume automatically…",
-                    path, current, targetLevel)
+        local upOK, upErr = pcall(function()
+            if not q.tower or not q.tower.LevelHandler then
+                error("Tower or LevelHandler missing during upgrade")
+            end
+            local current = q.tower.LevelHandler:GetLevelOnPath(path)
+            if type(current) ~= "number" then
+                error("GetLevelOnPath returned non-number")
+            end
+            if current >= targetLevel then
+                q.upgradeIndex += 1
+                q.stage = "upgrade-next"
                 return
             end
+            local wrapper = API.Players.GetLocalPlayerWrapper()
+            if not wrapper or not wrapper.Stats then
+                error("Local player wrapper unavailable")
+            end
+            local discount = 0
+            if q.tower.BuffHandler and type(q.tower.BuffHandler.GetDiscount) == "function" then
+                local dok, d = pcall(function() return q.tower.BuffHandler:GetDiscount() end)
+                if dok and type(d) == "number" then discount = d end
+            end
+            local multiplier = 1
+            pcall(function()
+                multiplier = API.Game.GetTowerCostMultiplier(q.tower.Type) or 1
+            end)
+            local dynamic = nil
+            if type(q.tower.GetDynamicPriceScalingData) == "function" then
+                local dok, d = pcall(function() return q.tower:GetDynamicPriceScalingData() end)
+                if dok then dynamic = d end
+            end
+            local levelsWanted = math.max(1, targetLevel - current)
+            local upgradeCost = q.tower.LevelHandler:GetLevelUpgradeCost(path, levelsWanted, discount, multiplier, dynamic)
+            local singleCost = q.tower.LevelHandler:GetLevelUpgradeCost(path, 1, discount, multiplier, dynamic)
+            local levelsToBuy = levelsWanted
+            if not wrapper.Stats:HasCash(upgradeCost) then
+                if singleCost and wrapper.Stats:HasCash(singleCost) then
+                    levelsToBuy = 1
+                    upgradeCost = singleCost
+                else
+                    q.stage = "upgrade-wait-cash"
+                    q.cashWaitSince = q.cashWaitSince or os.clock()
+                    p.status = string.format(
+                        "Waiting for cash to upgrade Path %d (%d→%d). Tower kept; will resume automatically…",
+                        path, current, targetLevel)
+                    return
+                end
+            end
+            q.cashWaitSince = nil
+            local expectedLevel = current + levelsToBuy
+            local sent, err = pcall(function()
+                API.TowerUpgradeRequest:FireServer(q.tower.Hash, path, levelsToBuy)
+            end)
+            if not sent then
+                q.stopRequested = true
+                q.stopReason = "Upgrade dispatch failed; no retry was sent. " .. tostring(err)
+                p.status = q.stopReason
+                return
+            end
+            q.upgradePending = true
+            q.expectedPath = path
+            q.expectedLevel = expectedLevel
+            q.upgradeDeadline = os.clock() + 2.25
+            q.stage = "upgrade-wait"
+            p.status = string.format("Upgrading new tower: Path %d to level %d…", path, expectedLevel)
+        end)
+        if not upOK then
+            -- Soft-fail: skip further upgrades on this tower, keep placing the rest.
+            warn("[TDX] Upgrade step error: " .. tostring(upErr))
+            p.completed += 1
+            q.remaining -= 1
+            p.status = string.format(
+                "Placed %d / %d (upgrade skipped on one tower: %s)",
+                p.completed, q.quantity, tostring(upErr))
+            if q.remaining <= 0 then
+                pcall(API.Placement.HideTowerPreview)
+                p.queue = nil
+                return
+            end
+            q.candidateIndex += 1
+            q.stage = "scan"
+            q.cashWaitSince = nil
         end
-        q.cashWaitSince = nil
-        local expectedLevel = current + levelsToBuy
-        local sent,err=pcall(function() API.TowerUpgradeRequest:FireServer(q.tower.Hash, path, levelsToBuy) end)
-        if not sent then q.stopRequested=true; q.stopReason="Upgrade dispatch failed; no retry was sent. "..tostring(err); p.status=q.stopReason; return end
-        q.upgradePending=true; q.expectedPath=path; q.expectedLevel=expectedLevel; q.upgradeDeadline=os.clock()+2.25
-        q.stage="upgrade-wait"; p.status=string.format("Upgrading new tower: Path %d to level %d…", path, expectedLevel)
     elseif q.stage == "upgrade-wait" then
         local readOK,tower=pcall(API.Towers.GetTower,q.tower.Hash)
         if not readOK then
@@ -7284,8 +7355,9 @@ connect(RunService.Heartbeat, function(dt)
                 if not X.placement.queue then break end
                 local placementOK, placementFailure = pcall(X.tickPlacement, dt)
                 if not placementOK then
-                    X.placementStop("Placement worker error; no automatic retry.")
-                    warn("[TDX] Automated placement failed: " .. tostring(placementFailure))
+                    local detail = tostring(placementFailure)
+                    X.placementStop("Placement worker error; no automatic retry. " .. detail)
+                    warn("[TDX] Automated placement failed: " .. detail)
                     break
                 end
                 local st = X.placement.queue and X.placement.queue.stage
