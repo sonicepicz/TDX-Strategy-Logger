@@ -282,6 +282,8 @@ local X = {
         occupied = {},
         -- key -> placement Radius of the tower that claimed the pad
         occupiedMeta = {},
+        -- tower identity -> {pos, radius, kind} contact anchors for packing
+        contactPads = {},
     },
 
     scenarios = {
@@ -6371,86 +6373,119 @@ local function placementRememberOccupied(pos, footprint)
     X.placement.occupiedMeta[key] = r
 end
 
+-- Returns raw XZ seeds, not approved placements.
+-- SMART Ground/Water uses contact/hole seeds; FIXED and Air keep denser local grids.
+local function placementSmartContactCandidates(origin, config, quantity)
+    local r = tonumber(config.Radius) or 2
+    if r < 0.5 then r = 0.5 end
+
+    local reach = r * (4 + 2 * math.sqrt(math.max(1, quantity)))
+    local reach2 = reach * reach
+    local pads, seeds, seen = {}, {}, {}
+
+    local function add(x, z)
+        local dx, dz = x - origin.X, z - origin.Z
+        local d2 = dx * dx + dz * dz
+        if d2 > reach2 then return end
+        -- Deduplicate generated seeds only; never infer occupancy from this key.
+        local key = string.format("%.4f:%.4f", dx / r, dz / r)
+        if seen[key] then return end
+        seen[key] = true
+        seeds[#seeds + 1] = {pos = Vector3.new(x, origin.Y, z), d2 = d2}
+    end
+
+    add(origin.X, origin.Z)
+    for _, pad in pairs(X.placement.contactPads or {}) do
+        if pad and pad.kind == config.PlacementType and typeof(pad.pos) == "Vector3" then
+            local dx, dz = pad.pos.X - origin.X, pad.pos.Z - origin.Z
+            local limit = reach + pad.radius + r
+            if dx * dx + dz * dz <= limit * limit then
+                pads[#pads + 1] = pad
+            end
+        end
+    end
+
+    for i, a in ipairs(pads) do
+        local ax, az = a.pos.X, a.pos.Z
+        local ra = a.radius + r
+
+        -- 15° steps include both 60° (hex) and 90° (square) contact families.
+        for k = 0, 23 do
+            local angle = k * math.pi / 12
+            local ux, uz = math.cos(angle), math.sin(angle)
+            for _, factor in ipairs({0.85, 1.0, 1.005}) do
+                add(ax + ux * ra * factor, az + uz * ra * factor)
+            end
+        end
+
+        for j = 1, i - 1 do
+            local b = pads[j]
+            local dx, dz = b.pos.X - ax, b.pos.Z - az
+            local d2 = dx * dx + dz * dz
+            local rb = b.radius + r
+            for _, factor in ipairs({1.0, 1.005}) do
+                local ar, br = ra * factor, rb * factor
+                if d2 > 0 and d2 <= (ar + br) * (ar + br) and d2 >= (ar - br) * (ar - br) then
+                    local d = math.sqrt(d2)
+                    local along = (d2 + ar * ar - br * br) / (2 * d)
+                    local h = math.sqrt(math.max(0, ar * ar - along * along))
+                    local ux, uz = dx / d, dz / d
+                    local x, z = ax + along * ux, az + along * uz
+                    add(x - h * uz, z + h * ux)
+                    add(x + h * uz, z - h * ux)
+                end
+            end
+        end
+    end
+
+    -- Staggered hex fill for open ground the contact model missed.
+    local pitch = 0.75 * r
+    local rowPitch = pitch * math.sqrt(3) / 2
+    local rows = math.ceil(reach / rowPitch)
+    local cols = math.ceil(reach / pitch)
+    for row = -rows, rows do
+        for col = -cols, cols do
+            add(origin.X + (col + 0.5 * (row % 2)) * pitch,
+                origin.Z + row * rowPitch)
+        end
+    end
+
+    table.sort(seeds, function(a, b)
+        if a.d2 ~= b.d2 then return a.d2 < b.d2 end
+        if a.pos.X ~= b.pos.X then return a.pos.X < b.pos.X end
+        return a.pos.Z < b.pos.Z
+    end)
+    local result = table.create(#seeds)
+    for i, seed in ipairs(seeds) do
+        result[i] = seed.pos
+    end
+    return result
+end
+
+-- Radial exclusion removed: Check is the authority on legality.
+-- Keep only exact-key dedupe for already-submitted pads this session.
 local function placementIsOccupied(pos, candidateRadius)
     if typeof(pos) ~= "Vector3" then return false end
     local key = placementKey(pos)
     if key and X.placement.occupied[key] then return true end
-    local candR = math.max(tonumber(candidateRadius) or 2, 0.5)
-    local meta = X.placement.occupiedMeta or {}
-    for occupiedKey in pairs(X.placement.occupied) do
-        local x, z = string.match(occupiedKey, "^([%-%d%.]+):([%-%d%.]+)$")
-        x, z = tonumber(x), tonumber(z)
-        if x and z then
-            local otherR = meta[occupiedKey] or candR
-            local need = candR + otherR
-            local dx, dz = pos.X - x, pos.Z - z
-            if dx * dx + dz * dz < (need * need) - 1e-4 then
-                return true
-            end
-        end
-    end
     return false
 end
 
--- Rebuild occupied pads from towers that still exist (sold/dead free their slots).
-local function placementSyncOccupiedFromLive(defaultFootprint)
-    local fresh = {}
-    local ok, towers = pcall(API.Towers.GetTowers)
-    if not ok or type(towers) ~= "table" then
-        X.placement.occupied = fresh
-        return
-    end
-    for _, tower in pairs(towers) do
-        if tower and tower.OwnedByLocalPlayer == true and tower.Destroyed ~= true then
-            local alive = true
-            if type(tower.Alive) == "function" then
-                local aok, a = pcall(tower.Alive, tower)
-                if aok then alive = a == true end
-            end
-            if alive then
-                -- Resolve position inline: placementTowerPosition is a later local and
-                -- is not visible here under Luau/Lua local rules (would be a nil global).
-                local pos = nil
-                if type(tower.GetPosition) == "function" then
-                    local pok, p = pcall(tower.GetPosition, tower)
-                    if pok and typeof(p) == "Vector3" then pos = p end
-                end
-                if not pos and typeof(tower.Position) == "Vector3" then pos = tower.Position end
-                if not pos and typeof(tower.GoalPosition) == "Vector3" then pos = tower.GoalPosition end
-                if not pos and typeof(tower.FPSPosition) == "Vector3" then pos = tower.FPSPosition end
-                if typeof(pos) == "Vector3" then
-                    local fp = tonumber(defaultFootprint) or 2
-                    pcall(function()
-                        local cfg = API.Resource.GetTowerConfig(tower.Type)
-                        if cfg and cfg.Radius then fp = tonumber(cfg.Radius) or fp end
-                    end)
-                    local key = placementKey(pos)
-                    if key then
-                        fresh[key] = true
-                        X.placement.occupiedMeta = X.placement.occupiedMeta or {}
-                        X.placement.occupiedMeta[key] = math.max(fp, 0.5)
-                    end
-                end
-            end
-        end
-    end
-    local meta = X.placement.occupiedMeta or {}
-    local newMeta = {}
-    for k in pairs(fresh) do
-        newMeta[k] = meta[k] or math.max(tonumber(defaultFootprint) or 2, 0.5)
-    end
-    X.placement.occupiedMeta = newMeta
-    X.placement.occupied = fresh
-end
-
 local function placementCandidates(origin, mode, config, quantity)
-    -- Footprint = TDX config.Radius (same value PlacementHandler uses for probes).
-    -- Probe horizontal extent is Radius; centers need >= Radius_a + Radius_b apart.
     local footprint = tonumber(config.Radius) or 2
     if footprint < 0.5 then footprint = 0.5 end
-    local spacing = footprint * 2
-    local minSep = footprint * 2
 
+    -- SMART Ground/Water: contact + hole seeds (Astra planner).
+    local isAir = false
+    pcall(function()
+        isAir = config.PlacementType == API.Enums.PlacementTypes.Air
+    end)
+    if mode == "SMART" and not isAir then
+        return placementSmartContactCandidates(origin, config, quantity)
+    end
+
+    -- FIXED or Air: dense local grid/spiral (no radial occupancy law).
+    local spacing = math.max(footprint * 0.95, 1.25)
     local result, seen = {}, {}
     local function add(dx, dz)
         local point = Vector3.new(origin.X + dx, origin.Y, origin.Z + dz)
@@ -6462,8 +6497,8 @@ local function placementCandidates(origin, mode, config, quantity)
     end
 
     if mode == "FIXED" then
-        local side = math.ceil(math.sqrt(math.max(quantity * 2, 4)))
-        side = math.max(side + 2, 5)
+        local side = math.ceil(math.sqrt(math.max(quantity * 3, 9)))
+        side = math.max(side + 3, 7)
         local half = (side - 1) / 2
         for iz = 0, side - 1 do
             for ix = 0, side - 1 do
@@ -6473,7 +6508,7 @@ local function placementCandidates(origin, mode, config, quantity)
     else
         add(0, 0)
         local golden = math.pi * (3 - math.sqrt(5))
-        local maxRadius = math.min(100, spacing * math.sqrt(math.max(200, quantity * 55)))
+        local maxRadius = math.min(110, spacing * math.sqrt(math.max(400, quantity * 80)))
         local i = 1
         while true do
             local radius = spacing * math.sqrt(i)
@@ -6481,7 +6516,7 @@ local function placementCandidates(origin, mode, config, quantity)
             local angle = i * golden
             add(math.cos(angle) * radius, math.sin(angle) * radius)
             i += 1
-            if #result >= math.max(quantity * 8, 80) then break end
+            if #result >= math.max(quantity * 14, 160) then break end
         end
     end
 
@@ -6658,6 +6693,7 @@ function X.tickPlacement(_dt)
             local root = placementRootPosition()
             if root and q.remaining > 0 then
                 pcall(placementSyncOccupiedFromLive, fp)
+                -- Rebuild against updated contact pads so holes between towers are tried next.
                 q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
                 q.candidateIndex = 1
                 position = q.candidates[1]
@@ -6816,6 +6852,14 @@ function X.tickPlacement(_dt)
             q.tower=tower
             local spawnedPos = placementTowerPosition(tower) or q.position
             placementRememberOccupied(spawnedPos, q.config and q.config.Radius)
+            if q.tower then
+                X.placement.contactPads = X.placement.contactPads or {}
+                X.placement.contactPads[q.tower] = {
+                    pos = spawnedPos,
+                    radius = math.max(tonumber(q.config and q.config.Radius) or 2, 0.5),
+                    kind = q.config and q.config.PlacementType,
+                }
+            end
             q.upgradeOrder={}
             if q.path1>0 and q.path2>0 then
                 if q.path1<=q.path2 then q.upgradeOrder={{1,q.path1},{2,q.path2}} else q.upgradeOrder={{2,q.path2},{1,q.path1}} end
@@ -6846,7 +6890,16 @@ function X.tickPlacement(_dt)
             p.completed+=1; q.remaining-=1
             p.status=string.format("Placed and upgraded %d / %d towers.",p.completed,q.quantity)
             if q.remaining<=0 then pcall(API.Placement.HideTowerPreview); p.queue=nil; return end
-            q.candidateIndex+=1; q.stage="scan"; q.cashWaitSince=nil; return
+            -- Refresh seeds from confirmed pads so the next tower fills holes.
+            local root = placementRootPosition()
+            if root then
+                pcall(placementSyncOccupiedFromLive, tonumber(q.config.Radius) or 2)
+                q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
+                q.candidateIndex = 1
+            else
+                q.candidateIndex += 1
+            end
+            q.stage="scan"; q.cashWaitSince=nil; return
         end
         local path,targetLevel=step[1],step[2]
         local upOK, upErr = pcall(function()
