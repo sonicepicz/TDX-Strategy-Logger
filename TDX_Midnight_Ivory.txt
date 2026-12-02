@@ -6408,7 +6408,16 @@ local function placementSyncOccupiedFromLive(defaultFootprint)
                 if aok then alive = a == true end
             end
             if alive then
-                local pos = placementTowerPosition(tower)
+                -- Resolve position inline: placementTowerPosition is a later local and
+                -- is not visible here under Luau/Lua local rules (would be a nil global).
+                local pos = nil
+                if type(tower.GetPosition) == "function" then
+                    local pok, p = pcall(tower.GetPosition, tower)
+                    if pok and typeof(p) == "Vector3" then pos = p end
+                end
+                if not pos and typeof(tower.Position) == "Vector3" then pos = tower.Position end
+                if not pos and typeof(tower.GoalPosition) == "Vector3" then pos = tower.GoalPosition end
+                if not pos and typeof(tower.FPSPosition) == "Vector3" then pos = tower.FPSPosition end
                 if typeof(pos) == "Vector3" then
                     local fp = tonumber(defaultFootprint) or 2
                     pcall(function()
@@ -6641,14 +6650,14 @@ function X.tickPlacement(_dt)
     if q.stage == "scan" then
         local fp = tonumber(q.config.Radius) or 2
         if not q._lastOccSync or os.clock() - q._lastOccSync > 0.6 then
-            placementSyncOccupiedFromLive(fp)
+            pcall(placementSyncOccupiedFromLive, fp)
             q._lastOccSync = os.clock()
         end
         local position=q.candidates[q.candidateIndex]
         if not position then
             local root = placementRootPosition()
             if root and q.remaining > 0 then
-                placementSyncOccupiedFromLive(fp)
+                pcall(placementSyncOccupiedFromLive, fp)
                 q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
                 q.candidateIndex = 1
                 position = q.candidates[1]
