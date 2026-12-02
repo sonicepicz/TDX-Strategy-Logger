@@ -887,6 +887,11 @@ local function tickIvoryPresentation(dt)
         end
     end
 
+    -- Skip work once Ivory is fully faded out (still allows the last fade frame).
+    if target == 0 and state.gain == 0 then
+        return
+    end
+
     -- Faster withdrawal; slower, sunrise-like arrival.
     local response = target > state.gain and 5.5 or 9
     local blend = 1 - math.exp(-math.min(dt, 0.1) * response)
@@ -6373,6 +6378,19 @@ local function placementRememberOccupied(pos, footprint)
     X.placement.occupiedMeta[key] = r
 end
 
+-- Rebuild occupied + contactPads from live towers only.
+-- Drops sold / destroyed / moved towers so gaps become usable again.
+-- Precomputed once:-- Precomputed once: 24 unit directions (15°) and radial factors for contact packing.
+X.contactDirections = {}
+X.contactFactors = {0.85, 1.0, 1.005}
+for k = 0, 23 do
+    local angle = k * math.pi / 12
+    X.contactDirections[k + 1] = {
+        x = math.cos(angle),
+        z = math.sin(angle),
+    }
+end
+
 -- Returns raw XZ seeds, not approved placements.
 -- SMART Ground/Water uses contact/hole seeds; FIXED and Air keep denser local grids.
 local function placementSmartContactCandidates(origin, config, quantity)
@@ -6410,10 +6428,9 @@ local function placementSmartContactCandidates(origin, config, quantity)
         local ra = a.radius + r
 
         -- 15° steps include both 60° (hex) and 90° (square) contact families.
-        for k = 0, 23 do
-            local angle = k * math.pi / 12
-            local ux, uz = math.cos(angle), math.sin(angle)
-            for _, factor in ipairs({0.85, 1.0, 1.005}) do
+        for _, direction in ipairs(X.contactDirections) do
+            local ux, uz = direction.x, direction.z
+            for _, factor in ipairs(X.contactFactors) do
                 add(ax + ux * ra * factor, az + uz * ra * factor)
             end
         end
@@ -6549,6 +6566,115 @@ local function placementTowerPosition(tower)
     return nil
 end
 
+function placementSyncOccupiedFromLive(defaultRadius)
+    local p = X.placement
+    table.clear(p.occupied)
+    p.occupiedMeta = {}
+    local livePads = {}
+    local ok, towers = pcall(API.Towers.GetTowers)
+    if not ok or type(towers) ~= "table" then
+        p.contactPads = livePads
+        return
+    end
+    local defaultR = math.max(tonumber(defaultRadius) or 2, 0.5)
+    for _, tower in pairs(towers) do
+        if tower and not tower.Destroyed then
+            local pos = placementTowerPosition(tower)
+            if pos then
+                local fp = defaultR
+                pcall(function()
+                    local cfg = API.Resource.GetTowerConfig(tower.Type)
+                    if cfg and cfg.Radius then
+                        fp = math.max(tonumber(cfg.Radius) or defaultR, 0.5)
+                    end
+                end)
+                placementRememberOccupied(pos, fp)
+                local kind = nil
+                pcall(function()
+                    local cfg = API.Resource.GetTowerConfig(tower.Type)
+                    if cfg then kind = cfg.PlacementType end
+                end)
+                livePads[tower] = {
+                    pos = pos,
+                    radius = fp,
+                    kind = kind,
+                }
+            end
+        end
+    end
+    p.contactPads = livePads
+end
+
+-- After a confirmed footprint, drop remaining candidates that collide with it
+-- and inject a small set of fresh contact seeds around the new pad.
+-- Avoids full candidate rebuild on every successful placement.
+local function placementPruneAndSeedAfterConfirm(q, confirmedPos, confirmedRadius)
+    if not q or type(q.candidates) ~= "table" or typeof(confirmedPos) ~= "Vector3" then
+        return
+    end
+    local r = math.max(tonumber(confirmedRadius) or 2, 0.5)
+    local keep = {}
+    local idx = q.candidateIndex or 1
+    -- Retain untried candidates that still clear the new footprint (XZ).
+    for i = idx, #q.candidates do
+        local c = q.candidates[i]
+        if typeof(c) == "Vector3" then
+            local dx = c.X - confirmedPos.X
+            local dz = c.Z - confirmedPos.Z
+            local minSep = r + r  -- same-type packing; Check remains authority
+            if dx * dx + dz * dz >= (minSep * 0.92) * (minSep * 0.92) then
+                keep[#keep + 1] = c
+            end
+        end
+    end
+
+    -- Local contact ring around the new tower (uses precomputed directions).
+    local originY = confirmedPos.Y
+    local seen = {}
+    local function tryAdd(x, z)
+        local key = string.format("%.2f:%.2f", x, z)
+        if seen[key] then return end
+        seen[key] = true
+        local pos = Vector3.new(x, originY, z)
+        if placementIsOccupied(pos, r) then return end
+        keep[#keep + 1] = pos
+    end
+    if X.contactDirections then
+        for _, direction in ipairs(X.contactDirections) do
+            for _, factor in ipairs(X.contactFactors or {1.0}) do
+                tryAdd(
+                    confirmedPos.X + direction.x * r * 2 * factor,
+                    confirmedPos.Z + direction.z * r * 2 * factor
+                )
+            end
+        end
+    end
+
+    -- Nearest-first relative to character when possible.
+    local root = placementRootPosition()
+    if root then
+        table.sort(keep, function(a, b)
+            local da = (a - root).Magnitude
+            local db = (b - root).Magnitude
+            if da ~= db then return da < db end
+            if a.X ~= b.X then return a.X < b.X end
+            return a.Z < b.Z
+        end)
+    end
+    q.candidates = keep
+    q.candidateIndex = 1
+end
+
+-- Lightweight placement timing (optional diagnostics in status).
+X.placementMetrics = X.placementMetrics or {
+    genMs = 0,
+    probes = 0,
+    spawnWait = 0,
+    idleAfterConfirm = 0,
+    lastGenAt = 0,
+}
+
+
 local function placementFindSpawned(q)
     local ok, towers = pcall(API.Towers.GetTowers)
     if not ok or type(towers) ~= "table" then return nil end
@@ -6657,7 +6783,12 @@ function X.startPlacement()
             end
         end
     end
+    local genT0 = os.clock()
     local candidates = placementCandidates(root, p.mode, config, p.quantity)
+    local genMs = (os.clock() - genT0) * 1000
+    X.placementMetrics.genMs = genMs
+    X.placementMetrics.lastGenAt = os.clock()
+    X.placementMetrics.probes = 0
     if #candidates == 0 then
         return false, "No free placement spots near your character (all nearby pads occupied)."
     end
@@ -6665,8 +6796,10 @@ function X.startPlacement()
     p.queue = {towerType=p.type, quantity=p.quantity, remaining=p.quantity, candidates=candidates,
         candidateIndex=1, config=config, path1=p.path1, path2=p.path2, stage="scan",
         outstanding=false, upgradePending=false, stopRequested=false,
-        cashWaitSince=nil}
-    p.status = string.format("Searching %d candidate positions around your character…", #candidates)
+        cashWaitSince=nil, probesThisTower=0, spawnWaitStarted=nil}
+    p.status = string.format(
+        "Searching %d candidate positions around your character (gen %.1f ms)…",
+        #candidates, genMs)
     return true
 end
 
@@ -6693,8 +6826,11 @@ function X.tickPlacement(_dt)
             local root = placementRootPosition()
             if root and q.remaining > 0 then
                 pcall(placementSyncOccupiedFromLive, fp)
-                -- Rebuild against updated contact pads so holes between towers are tried next.
+                -- Full rebuild only when the retained list is empty.
+                local genT0 = os.clock()
                 q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
+                X.placementMetrics.genMs = (os.clock() - genT0) * 1000
+                X.placementMetrics.lastGenAt = os.clock()
                 q.candidateIndex = 1
                 position = q.candidates[1]
             end
@@ -6704,6 +6840,8 @@ function X.tickPlacement(_dt)
                 p.queue=nil; return
             end
         end
+        q.probesThisTower = (q.probesThisTower or 0) + 1
+        X.placementMetrics.probes = (X.placementMetrics.probes or 0) + 1
         if placementIsOccupied(position, fp) then
             q.candidateIndex += 1
             return
@@ -6845,21 +6983,31 @@ function X.tickPlacement(_dt)
             q.candidateIndex+=1; q.stage="scan"; p.status="Server rejected that candidate; checking the next position."; return
         end
         placementRememberOccupied(q.position, q.config and q.config.Radius)
-        q.spawnDeadline=os.clock()+7; q.stage="spawn-wait"; p.status="Server accepted placement; waiting for tower replication..."
+        q.spawnDeadline=os.clock()+7
+        q.spawnWaitStarted=os.clock()
+        q.stage="spawn-wait"
+        p.status="Server accepted placement; waiting for tower replication..."
     elseif q.stage == "spawn-wait" then
         local tower=placementFindSpawned(q)
         if tower then
             q.tower=tower
             local spawnedPos = placementTowerPosition(tower) or q.position
-            placementRememberOccupied(spawnedPos, q.config and q.config.Radius)
+            local confR = math.max(tonumber(q.config and q.config.Radius) or 2, 0.5)
+            placementRememberOccupied(spawnedPos, confR)
             if q.tower then
                 X.placement.contactPads = X.placement.contactPads or {}
                 X.placement.contactPads[q.tower] = {
                     pos = spawnedPos,
-                    radius = math.max(tonumber(q.config and q.config.Radius) or 2, 0.5),
+                    radius = confR,
                     kind = q.config and q.config.PlacementType,
                 }
             end
+            if q.spawnWaitStarted then
+                X.placementMetrics.spawnWait = os.clock() - q.spawnWaitStarted
+            end
+            -- Retain untried candidates and seed neighborhood of the new footprint.
+            placementPruneAndSeedAfterConfirm(q, spawnedPos, confR)
+            q.probesThisTower = 0
             q.upgradeOrder={}
             if q.path1>0 and q.path2>0 then
                 if q.path1<=q.path2 then q.upgradeOrder={{1,q.path1},{2,q.path2}} else q.upgradeOrder={{2,q.path2},{1,q.path1}} end
@@ -6868,17 +7016,21 @@ function X.tickPlacement(_dt)
             if #q.upgradeOrder == 0 or not tower.LevelHandler then
                 p.completed += 1
                 q.remaining -= 1
-                p.status = string.format("Placed %d / %d towers.", p.completed, q.quantity)
+                p.status = string.format(
+                    "Placed %d / %d towers. (probes/tower ~%d, spawn %.2fs)",
+                    p.completed, q.quantity,
+                    X.placementMetrics.probes > 0 and math.floor(X.placementMetrics.probes / math.max(1, p.completed)) or 0,
+                    X.placementMetrics.spawnWait or 0)
                 if q.remaining <= 0 then
                     pcall(API.Placement.HideTowerPreview)
                     p.queue = nil
                     return
                 end
-                q.candidateIndex += 1
                 q.stage = "scan"
                 q.cashWaitSince = nil
             else
                 q.upgradeIndex=1; q.stage="upgrade-next"; q.cashWaitSince=nil
+                q.upgradeConfirmedAt = nil
             end
         elseif os.clock()>q.spawnDeadline then
             q.stopRequested=true; q.stopReason="Placement was accepted but the new tower could not be identified. No retry was sent."; p.status=q.stopReason
@@ -6888,18 +7040,28 @@ function X.tickPlacement(_dt)
         local step=q.upgradeOrder[q.upgradeIndex]
         if not step then
             p.completed+=1; q.remaining-=1
-            p.status=string.format("Placed and upgraded %d / %d towers.",p.completed,q.quantity)
-            if q.remaining<=0 then pcall(API.Placement.HideTowerPreview); p.queue=nil; return end
-            -- Refresh seeds from confirmed pads so the next tower fills holes.
-            local root = placementRootPosition()
-            if root then
-                pcall(placementSyncOccupiedFromLive, tonumber(q.config.Radius) or 2)
-                q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
-                q.candidateIndex = 1
-            else
-                q.candidateIndex += 1
+            if q.upgradeConfirmedAt then
+                X.placementMetrics.idleAfterConfirm = os.clock() - q.upgradeConfirmedAt
             end
-            q.stage="scan"; q.cashWaitSince=nil; return
+            p.status=string.format(
+                "Placed and upgraded %d / %d towers. (gen %.0fms, probes %d, spawn %.2fs)",
+                p.completed, q.quantity,
+                X.placementMetrics.genMs or 0,
+                X.placementMetrics.probes or 0,
+                X.placementMetrics.spawnWait or 0)
+            if q.remaining<=0 then pcall(API.Placement.HideTowerPreview); p.queue=nil; return end
+            -- Candidates already pruned/seeded on spawn; only full rebuild if empty.
+            if not q.candidates or #q.candidates == 0 or (q.candidateIndex or 1) > #q.candidates then
+                local root = placementRootPosition()
+                if root then
+                    pcall(placementSyncOccupiedFromLive, tonumber(q.config.Radius) or 2)
+                    local genT0 = os.clock()
+                    q.candidates = placementCandidates(root, X.placement.mode, q.config, math.max(q.remaining * 3, 12))
+                    X.placementMetrics.genMs = (os.clock() - genT0) * 1000
+                    q.candidateIndex = 1
+                end
+            end
+            q.stage="scan"; q.cashWaitSince=nil; q.upgradeConfirmedAt=nil; return
         end
         local path,targetLevel=step[1],step[2]
         local upOK, upErr = pcall(function()
@@ -7004,8 +7166,11 @@ function X.tickPlacement(_dt)
             p.status=q.stopReason; return
         end
         if current>=q.expectedLevel then
-            q.upgradePending=false; q.tower=tower; q.stage="upgrade-next"
-            -- If this path is done, advance index; otherwise buy the next level immediately.
+            q.upgradePending=false
+            q.tower=tower
+            q.upgradeConfirmedAt = os.clock()
+            q.stage="upgrade-next"
+            -- Continue immediately on observed level change (no artificial idle).
             local step=q.upgradeOrder[q.upgradeIndex]
             if step and current>=step[2] then q.upgradeIndex+=1 end
         elseif os.clock()>q.upgradeDeadline then
