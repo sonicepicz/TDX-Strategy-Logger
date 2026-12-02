@@ -1297,6 +1297,7 @@ local function addMidnightAurora(v)
         animate(ribbon, spec.duration, spec.delay, {
             Position = UDim2.fromScale(spec.x + spec.drift, 0.5),
             BackgroundTransparency = spec.peak,
+            BackgroundColor3 = spec.color:Lerp(Color3.fromRGB(60, 255, 214), 0.45),
         })
     end
 
@@ -1380,6 +1381,132 @@ local function addMidnightAurora(v)
         animate(outer, spec.duration, spec.delay, {
             BackgroundTransparency = 0.82,
         })
+    end
+end
+
+
+function X.addMidnightDepth(v)
+    if v.name ~= "MIDNIGHT" then return end
+    local sky = v.root:FindFirstChild("MidnightAurora")
+    if not sky or sky:FindFirstChild("DeepSky") then return end
+
+    local function passive(parent, properties)
+        properties.BorderSizePixel = 0
+        properties.Active = false
+        properties.Interactable = false
+        properties.Selectable = false
+        return make("Frame", parent, properties)
+    end
+
+    local function loop(object, duration, delayTime, goals, minimum)
+        local tween = TweenService:Create(object, TweenInfo.new(
+            duration, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut,
+            -1, true, delayTime or 0), goals)
+        visualTweens[object] = tween
+        v.lights[#v.lights + 1] = tween
+        if minimum then X.qualityTweens[tween] = minimum end
+    end
+
+    local function gate(object, minimum)
+        X.qualityObjects[#X.qualityObjects + 1] = {
+            object = object, originalVisible = true, minimum = minimum,
+        }
+    end
+
+    local deep = passive(sky, {
+        Name = "DeepSky",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        ZIndex = 1,
+    })
+
+    -- Horizon: slow blue-to-violet breathing glow rising from the bottom.
+    local horizon = passive(deep, {
+        Name = "HorizonGlow",
+        AnchorPoint = Vector2.new(0.5, 1),
+        Position = UDim2.fromScale(0.5, 1),
+        Size = UDim2.fromScale(1.2, 0.5),
+        BackgroundColor3 = Color3.fromRGB(48, 96, 255),
+        BackgroundTransparency = 0.80,
+        ZIndex = 1,
+    })
+    make("UIGradient", horizon, {
+        Rotation = 90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 1),
+            NumberSequenceKeypoint.new(0.55, 0.72),
+            NumberSequenceKeypoint.new(1, 0.10),
+        }),
+    })
+    loop(horizon, 11, 0, {
+        BackgroundTransparency = 0.62,
+        BackgroundColor3 = Color3.fromRGB(120, 72, 255),
+    })
+
+    -- Nebula orbs: three soft layered discs that drift very slowly.
+    for index, spec in ipairs({
+        {0.18, 0.22, 260, Color3.fromRGB(60, 120, 255), 0.10, 0.06, 26},
+        {0.84, 0.52, 300, Color3.fromRGB(140, 80, 255), -0.12, -0.08, 33},
+        {0.30, 0.86, 240, Color3.fromRGB(40, 190, 230), 0.14, -0.05, 29},
+    }) do
+        local orb = passive(deep, {
+            Name = "NebulaOrb" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(spec[1], spec[2]),
+            Size = UDim2.fromOffset(spec[3], spec[3]),
+            BackgroundTransparency = 1,
+            ZIndex = 1,
+        })
+        for layer, alpha in ipairs({0.955, 0.94, 0.92}) do
+            local size = 1 - (layer - 1) * 0.27
+            local disc = passive(orb, {
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromScale(size, size),
+                BackgroundColor3 = spec[4],
+                BackgroundTransparency = alpha,
+                ZIndex = 1,
+            })
+            make("UICorner", disc, {CornerRadius = UDim.new(1, 0)})
+        end
+        loop(orb, spec[7], index * 0.6, {
+            Position = UDim2.fromScale(spec[1] + spec[5], spec[2] + spec[6]),
+        })
+        gate(orb, 2)
+    end
+
+    -- Star field: deterministic, each star twinkles on its own rhythm.
+    local rng = Random.new(20261202)
+    for index = 1, 18 do
+        local size = index % 4 == 0 and 2 or 1
+        local star = passive(deep, {
+            Name = "Star" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(
+                rng:NextNumber(0.03, 0.97), rng:NextNumber(0.03, 0.97)),
+            Size = UDim2.fromOffset(size, size),
+            BackgroundColor3 = index % 3 == 0
+                and Color3.fromRGB(205, 190, 255)
+                or Color3.fromRGB(230, 242, 255),
+            BackgroundTransparency = 0.86,
+            ZIndex = 2,
+        })
+        make("UICorner", star, {CornerRadius = UDim.new(1, 0)})
+        loop(star, rng:NextNumber(2.4, 6.5), rng:NextNumber(0, 3), {
+            BackgroundTransparency = rng:NextNumber(0.08, 0.30),
+        }, index % 2 == 1 and 3 or nil)
+        if index % 2 == 1 then gate(star, 2) end
+    end
+
+    -- Curtain shimmer: the light band inside each aurora ribbon sways.
+    for index = 1, 4 do
+        local ribbon = sky:FindFirstChild("AuroraRibbon" .. index)
+        local band = ribbon and ribbon:FindFirstChildOfClass("UIGradient")
+        if band then
+            loop(band, 7 + index * 2, index * 0.4, {
+                Offset = Vector2.new(index % 2 == 0 and -0.16 or 0.16, 0),
+            }, 3)
+        end
     end
 end
 
@@ -1730,6 +1857,7 @@ local function constructMidnight()
     local C = v.C
     addLighting(v)
     addMidnightAurora(v)
+    X.addMidnightDepth(v)
     addHeader(v, 80)
 
     local glow = rule(v.root, UDim2.fromOffset(16, 0),
@@ -1996,6 +2124,100 @@ local function ivorySectionDetail(v, y)
     })
 end
 
+
+function X.addIvoryDepth(v)
+    if v.name ~= "IVORY" then return end
+    local air = v.root:FindFirstChild("IvoryAtmosphere")
+    if not air or air:FindFirstChild("IvorySunShaft1") then return end
+
+    local function gate(object, minimum)
+        if not object then return end
+        X.qualityObjects[#X.qualityObjects + 1] = {
+            object = object, originalVisible = true, minimum = minimum,
+        }
+    end
+
+    -- Sun shafts: narrow diagonal light that breathes and drifts.
+    for index, spec in ipairs({
+        {angle = 64, from = -0.30, to = -0.18, alpha = 0.80},
+        {angle = 68, from = 0.04, to = 0.14, alpha = 0.84},
+        {angle = 61, from = 0.34, to = 0.24, alpha = 0.82},
+    }) do
+        local breath = ivoryValue(v, "ShaftBreath" .. index, 0.35)
+        local shaft = ivoryFrame(v, air, {
+            Name = "IvorySunShaft" .. index,
+            Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = Color3.fromRGB(255, 244, 214),
+            BackgroundTransparency = spec.alpha,
+            ZIndex = 1,
+        }, nil, breath)
+        local band = ivoryMake("UIGradient", shaft, {
+            Rotation = spec.angle,
+            Offset = Vector2.new(spec.from, 0),
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.38, 1),
+                NumberSequenceKeypoint.new(0.46, 0.55),
+                NumberSequenceKeypoint.new(0.50, 0.15),
+                NumberSequenceKeypoint.new(0.54, 0.55),
+                NumberSequenceKeypoint.new(0.62, 1),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        })
+        ivoryAnimate(v, breath, 9 + index * 3, index * 1.5, true, {Value = 1})
+        local drift = ivoryAnimate(v, band, 26 + index * 4, index * 2, true, {
+            Offset = Vector2.new(spec.to, 0),
+        })
+        X.qualityTweens[drift] = 3
+        gate(shaft, 2)
+    end
+
+    -- Light pools: soft layered champagne discs wandering behind the cards.
+    for index, spec in ipairs({
+        {0.20, 0.30, 280, Color3.fromRGB(228, 192, 120), 0.12, 0.07, 30},
+        {0.82, 0.58, 320, Color3.fromRGB(255, 232, 206), -0.13, -0.06, 38},
+        {0.38, 0.90, 260, Color3.fromRGB(214, 183, 124), 0.15, -0.05, 34},
+    }) do
+        local breath = ivoryValue(v, "PoolBreath" .. index, 0.6)
+        local pool = ivoryFrame(v, air, {
+            Name = "IvoryLightPool" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(spec[1], spec[2]),
+            Size = UDim2.fromOffset(spec[3], spec[3]),
+            BackgroundTransparency = 1,
+            ZIndex = 1,
+        })
+        for layer, alpha in ipairs({0.975, 0.965, 0.95}) do
+            local size = 1 - (layer - 1) * 0.27
+            local disc = ivoryFrame(v, pool, {
+                Name = "PoolLayer" .. layer,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromScale(size, size),
+                BackgroundColor3 = spec[4],
+                BackgroundTransparency = alpha,
+                ZIndex = 1,
+            }, nil, breath)
+            ivoryRound(disc, 999)
+        end
+        ivoryAnimate(v, pool, spec[7], index, true, {
+            Position = UDim2.fromScale(spec[1] + spec[5], spec[2] + spec[6]),
+        })
+        ivoryAnimate(v, breath, 12 + index * 2, index * 2, true, {Value = 1})
+        gate(pool, 2)
+    end
+
+    -- Pearl glints in the side gutters, clear of every label.
+    for index, spec in ipairs({
+        {0.04, 0.30}, {0.96, 0.41}, {0.045, 0.71}, {0.955, 0.85},
+    }) do
+        local name = "IvoryGlintSparkle" .. index
+        ivorySparkle(v, air, name, UDim2.fromScale(spec[1], spec[2]),
+            3 + index * 0.7, index * 6)
+        gate(air:FindFirstChild(name), 3)
+    end
+end
+
 local function constructIvory()
     local v = newView("IVORY")
     local C = v.C
@@ -2004,6 +2226,7 @@ local function constructIvory()
         Color3.fromRGB(246, 244, 240), 78)
     addLighting(v)
     addIvoryAtmosphere(v)
+    X.addIvoryDepth(v)
     addHeader(v, 96)
 
     rule(v.root, UDim2.fromOffset(22, 0),
@@ -2987,6 +3210,167 @@ function X.targetBatchSummary(job)
     return table.concat(parts, " | ")
 end
 
+-- -----------------------------------------------------------------------------
+-- Targeting marks: purely visual, client-side, never fires a remote.
+-- Ring + mode label always; Highlight outlines capped (~28) for Roblox limits.
+-- -----------------------------------------------------------------------------
+X.targetColors = {
+    Strongest = Color3.fromRGB(235, 70, 70),   -- red
+    First     = Color3.fromRGB(80, 200, 120),
+    Last      = Color3.fromRGB(80, 150, 255),
+    Weakest   = Color3.fromRGB(245, 200, 70),
+    Random    = Color3.fromRGB(180, 110, 255),
+    Cycled    = Color3.fromRGB(235, 240, 250), -- hotkey cycle, mode unknown
+}
+X.targetMarks = {}
+X.targetOutlineCount = 0
+X.targetMarkSweepAt = 0
+X.targetRingOffset = 0 -- raise/lower the ring if it sits wrong on the tower
+X.targetFolder = nil
+
+function X.towerModel(tower)
+    local ok, model = pcall(function()
+        local c = tower.Character
+        if typeof(c) == "Instance" then return c end
+        if type(c) == "table" then
+            if type(c.GetCharacterModel) == "function" then
+                return c:GetCharacterModel()
+            end
+            return c.CharacterModel or c.Model
+        end
+        return tower.Model
+    end)
+    if ok and typeof(model) == "Instance" and model:IsDescendantOf(workspace) then
+        return model
+    end
+end
+
+function X.towerPoint(tower)
+    local ok, point = pcall(function()
+        if type(tower.GetPosition) == "function" then
+            return tower:GetPosition()
+        end
+        return tower.Position
+    end)
+    if ok and typeof(point) == "CFrame" then
+        point = point.Position
+    end
+    if ok and typeof(point) == "Vector3" then return point end
+end
+
+function X.unmarkTargeted(tower)
+    local mark = X.targetMarks[tower]
+    if not mark then return end
+    X.targetMarks[tower] = nil
+    if mark.outline then
+        X.targetOutlineCount = math.max(0, X.targetOutlineCount - 1)
+        mark.outline:Destroy()
+    end
+    if mark.ring then mark.ring:Destroy() end
+end
+
+function X.clearTargetMarks()
+    for tower in pairs(X.targetMarks) do
+        X.unmarkTargeted(tower)
+    end
+    if X.targetFolder then
+        X.targetFolder:Destroy()
+        X.targetFolder = nil
+    end
+end
+
+function X.markTargeted(tower, mode)
+    if not S.alive or not tower then return end
+    local color = X.targetColors[mode] or X.targetColors.Cycled
+    local mark = X.targetMarks[tower]
+    if not mark then
+        mark = {}
+        X.targetMarks[tower] = mark
+    end
+
+    if not X.targetFolder or not X.targetFolder.Parent then
+        X.targetFolder = Instance.new("Folder")
+        X.targetFolder.Name = "TDXTargetMarks"
+        X.targetFolder.Parent = workspace
+    end
+
+    local point = X.towerPoint(tower)
+    if point and not mark.ring then
+        local ring = Instance.new("Part")
+        ring.Name = "TargetRing"
+        ring.Shape = Enum.PartType.Cylinder
+        ring.Size = Vector3.new(0.15, 5, 5)
+        ring.Material = Enum.Material.Neon
+        ring.Transparency = 0.35
+        ring.Anchored = true
+        ring.CanCollide = false
+        ring.CanQuery = false
+        ring.CanTouch = false
+        ring.CastShadow = false
+
+        local board = Instance.new("BillboardGui")
+        board.Size = UDim2.fromOffset(84, 18)
+        board.StudsOffset = Vector3.new(0, 4.5, 0)
+        board.AlwaysOnTop = true
+        board.Parent = ring
+
+        local text = Instance.new("TextLabel")
+        text.Size = UDim2.fromScale(1, 1)
+        text.BackgroundTransparency = 1
+        text.Font = Enum.Font.GothamBold
+        text.TextSize = 11
+        text.TextStrokeTransparency = 0.4
+        text.Parent = board
+
+        mark.ring, mark.text = ring, text
+        ring.Parent = X.targetFolder
+    end
+    if mark.ring then
+        if point then
+            mark.ring.CFrame = CFrame.new(point + Vector3.new(0, X.targetRingOffset, 0))
+                * CFrame.Angles(0, 0, math.rad(90))
+        end
+        mark.ring.Color = color
+        mark.text.Text = string.upper(tostring(mode or "Cycled"))
+        mark.text.TextColor3 = color
+    end
+
+    if not mark.outline and X.targetOutlineCount < 28 then
+        local model = X.towerModel(tower)
+        if model then
+            local outline = Instance.new("Highlight")
+            outline.Name = "TDXTargetOutline"
+            outline.Adornee = model
+            outline.FillTransparency = 0.72
+            outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            outline.Parent = model
+            mark.outline = outline
+            X.targetOutlineCount = X.targetOutlineCount + 1
+        end
+    end
+    if mark.outline then
+        mark.outline.FillColor = color
+        mark.outline.OutlineColor = color
+    end
+end
+
+function X.pruneTargetMarks()
+    local now = os.clock()
+    if now < X.targetMarkSweepAt then return end
+    X.targetMarkSweepAt = now + 0.5
+    for tower, mark in pairs(X.targetMarks) do
+        if not X.exists(tower) then
+            X.unmarkTargeted(tower)
+        elseif mark.ring then
+            local point = X.towerPoint(tower)
+            if point then
+                mark.ring.CFrame = CFrame.new(point + Vector3.new(0, X.targetRingOffset, 0))
+                    * CFrame.Angles(0, 0, math.rad(90))
+            end
+        end
+    end
+end
+
 function X.startTargetBatch()
     local target = X.targeting
     if target.job then return end
@@ -3237,6 +3621,7 @@ function X.tickTargetBatch(_dt)
     end
 
     if item.currentIndex == item.index then
+        pcall(X.markTargeted, tower, item.mode)
         stats.processed = stats.processed + 1
         stats.already = stats.already + 1
         job.already = job.already + 1
@@ -3302,6 +3687,7 @@ function X.tickTargetBatch(_dt)
         return
     end
 
+    pcall(X.markTargeted, tower, item.mode)
     stats.processed = stats.processed + 1
     stats.submitted = stats.submitted + 1
     job.submitted = job.submitted + 1
@@ -3933,6 +4319,7 @@ local function tickTargeting()
     end
 
     API.Target:Fire()
+    pcall(X.markTargeted, tower, "Cycled")
 end
 
 local function money(value)
@@ -3964,6 +4351,7 @@ end
 -- Refresh extension widgets (targeting mix, counts, placement status, telemetry)
 -- for one theme view. Safe to call every UI tick; respects focused TextBoxes.
 function X.renderExtension(v)
+    pcall(X.pruneTargetMarks)
     X.scanTargetingInventory(false)
     local target = X.targeting
     local selectedTowers = target.type and target.groups[target.type] or {}
@@ -6220,6 +6608,7 @@ cleanup = function(destroyGui)
     X.bootDestroy()
     if X.placement.queue then X.placement.queue.stopRequested=true; X.placement.queue.stopReason="Panel closed; no further placement will be attempted." end
     pcall(API.Placement.HideTowerPreview)
+    pcall(X.clearTargetMarks)
     S.alive, S.auto, S.targetAuto = false, false, false
     T.automatic = false
     dragInput = nil
