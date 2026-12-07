@@ -314,8 +314,8 @@ X.boot = {
     startedAt = 0,
     -- Storyboard seconds. Every cue in the boot (0.40 seed ... 5.30 handoff)
     -- is written in storyboard time; real time = storyboard time * pace.
-    duration = 5.30,
-    pace = 1.50,
+    duration = 5.80,
+    pace = 1.45,
     skipAt = nil,
     skipDuration = 0.40,
     fade = 0,
@@ -326,6 +326,9 @@ X.boot = {
         ribbons = {},
         motes = {},
         blooms = {},
+        stars = {},
+        streaks = {},
+        nebulae = {},
     },
     checkpoints = {
         contracts = true,
@@ -5530,6 +5533,9 @@ function X.bootDestroy()
     b.objects.ribbons = {}
     b.objects.motes = {}
     b.objects.blooms = {}
+    b.objects.stars = {}
+    b.objects.streaks = {}
+    b.objects.nebulae = {}
     table.clear(b.checkpoints)
 
     b.fade = 0
@@ -5853,39 +5859,244 @@ function X.bootBuild()
         }
     end
 
-    local moteSpecs = {
-        {0.05, 0.18, 4, 0.0}, {0.95, 0.25, 3, 0.6},
-        {0.07, 0.44, 3, 1.1}, {0.93, 0.58, 4, 1.7},
-        {0.06, 0.83, 3, 2.1}, {0.20, 0.12, 4, 2.7},
-        {0.43, 0.31, 3, 0.9}, {0.72, 0.43, 4, 1.4},
-        {0.30, 0.68, 3, 2.5}, {0.64, 0.86, 4, 3.0},
-        {0.84, 0.73, 3, 1.9}, {0.15, 0.55, 3, 0.4},
-    }
-
-    for index, spec in ipairs(moteSpecs) do
-        local point = X.bootMake("Frame", o.base, {
-            Name = "AuroraPoint" .. index,
+    -- ------------------------------------------------------------------
+    -- Starfield: multi-point stars (not plain circles), depth layers,
+    -- nebula soft discs, and a few shooting-star streaks.
+    -- Pure GUI Frames; no external assets. Cleanup is still overlay:Destroy.
+    -- ------------------------------------------------------------------
+    local function bootStar(parent, name, sizePx, color, z)
+        -- Holder is transparent; arms form a pointed 4+ diagonal sparkle.
+        local holder = X.bootMake("Frame", parent, {
+            Name = name,
             AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(spec[1], spec[2]),
-            Size = UDim2.fromOffset(spec[3], spec[3]),
-            BackgroundColor3 = index % 2 == 0
-                and Color3.fromRGB(225, 242, 255)
-                or Color3.fromRGB(110, 190, 255),
+            Size = UDim2.fromOffset(sizePx, sizePx),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
             Active = false,
-            ZIndex = 3,
+            Interactable = false,
+            Selectable = false,
+            ZIndex = z or 3,
         })
-        X.bootMake("UICorner", point, {
-            CornerRadius = UDim.new(1, 0),
+        local arms = {}
+        local armSpecs = {
+            -- vertical / horizontal
+            {UDim2.fromOffset(math.max(1, math.floor(sizePx * 0.14)), sizePx), 0},
+            {UDim2.fromOffset(sizePx, math.max(1, math.floor(sizePx * 0.14))), 0},
+            -- diagonals (square rotated via thin overlapping arms)
+            {UDim2.fromOffset(math.max(1, math.floor(sizePx * 0.10)), math.floor(sizePx * 0.72)), 0},
+            {UDim2.fromOffset(math.floor(sizePx * 0.72), math.max(1, math.floor(sizePx * 0.10))), 0},
+        }
+        for ai, aspec in ipairs(armSpecs) do
+            local arm = X.bootMake("Frame", holder, {
+                Name = "Arm" .. ai,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = aspec[1],
+                BackgroundColor3 = color,
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = z or 3,
+            })
+            X.bootMake("UICorner", arm, {CornerRadius = UDim.new(1, 0)})
+            X.bootMake("UIGradient", arm, {
+                Transparency = NumberSequence.new({
+                    NumberSequenceKeypoint.new(0, 1),
+                    NumberSequenceKeypoint.new(0.35, 0.15),
+                    NumberSequenceKeypoint.new(0.5, 0),
+                    NumberSequenceKeypoint.new(0.65, 0.15),
+                    NumberSequenceKeypoint.new(1, 1),
+                }),
+            })
+            arms[#arms + 1] = arm
+        end
+        -- Core pin
+        local core = X.bootMake("Frame", holder, {
+            Name = "Core",
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromOffset(
+                math.max(2, math.floor(sizePx * 0.28)),
+                math.max(2, math.floor(sizePx * 0.28))
+            ),
+            BackgroundColor3 = Color3.new(1, 1, 1),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = (z or 3) + 1,
         })
-        o.motes[#o.motes + 1] = {
+        X.bootMake("UICorner", core, {CornerRadius = UDim.new(1, 0)})
+        arms[#arms + 1] = core
+        return holder, arms
+    end
+
+    -- Far field: many tiny dim points (simple dots — distance dust).
+    local rng = Random.new(20261207)
+    for index = 1, 48 do
+        local size = index % 5 == 0 and 2 or 1
+        local x = rng:NextNumber(0.02, 0.98)
+        local y = rng:NextNumber(0.02, 0.98)
+        local point = X.bootMake("Frame", o.base, {
+            Name = "FarStar" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(x, y),
+            Size = UDim2.fromOffset(size, size),
+            BackgroundColor3 = index % 4 == 0
+                and Color3.fromRGB(190, 175, 255)
+                or Color3.fromRGB(220, 235, 255),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 2,
+        })
+        X.bootMake("UICorner", point, {CornerRadius = UDim.new(1, 0)})
+        o.stars[#o.stars + 1] = {
             object = point,
+            arms = {point},
+            x = x,
+            y = y,
+            phase = rng:NextNumber(0, 6.28),
+            depth = 0.25 + (index % 3) * 0.08,
+            twinkle = rng:NextNumber(1.6, 4.2),
+            kind = "far",
+        }
+    end
+
+    -- Mid / near field: true multi-point stars.
+    local midSpecs = {
+        {0.08, 0.16, 7, 0.0}, {0.92, 0.22, 6, 0.7},
+        {0.14, 0.38, 5, 1.2}, {0.86, 0.48, 8, 1.8},
+        {0.06, 0.72, 6, 2.2}, {0.94, 0.78, 7, 0.4},
+        {0.22, 0.10, 9, 2.9}, {0.48, 0.18, 6, 1.1},
+        {0.68, 0.14, 7, 1.6}, {0.34, 0.56, 5, 2.4},
+        {0.58, 0.62, 8, 0.9}, {0.78, 0.34, 6, 3.1},
+        {0.18, 0.84, 7, 1.5}, {0.42, 0.88, 5, 2.0},
+        {0.72, 0.90, 6, 0.3}, {0.52, 0.42, 10, 2.6},
+        {0.28, 0.28, 6, 1.9}, {0.88, 0.60, 7, 0.6},
+        {0.12, 0.52, 5, 3.3}, {0.62, 0.76, 8, 1.3},
+    }
+    for index, spec in ipairs(midSpecs) do
+        local color = index % 3 == 0
+            and Color3.fromRGB(180, 200, 255)
+            or (index % 3 == 1
+                and Color3.fromRGB(230, 240, 255)
+                or Color3.fromRGB(160, 220, 255))
+        local holder, arms = bootStar(
+            o.base, "BootStar" .. index, spec[3], color, 3
+        )
+        holder.Position = UDim2.fromScale(spec[1], spec[2])
+        o.stars[#o.stars + 1] = {
+            object = holder,
+            arms = arms,
             x = spec[1],
             y = spec[2],
             phase = spec[4],
+            depth = 0.55 + (index % 4) * 0.12,
+            twinkle = 0.9 + (index % 5) * 0.35,
+            kind = "near",
+        }
+        -- Keep a few legacy "motes" references for V2 halo companions
+        -- (bright near stars only).
+        if index <= 12 then
+            o.motes[#o.motes + 1] = {
+                object = holder,
+                x = spec[1],
+                y = spec[2],
+                phase = spec[4],
+            }
+        end
+    end
+
+    -- Soft nebula discs behind the stars.
+    for index, spec in ipairs({
+        {0.22, 0.30, 320, Color3.fromRGB(55, 100, 220), 0.11, 0.06},
+        {0.78, 0.55, 360, Color3.fromRGB(120, 70, 210), -0.10, -0.05},
+        {0.48, 0.78, 280, Color3.fromRGB(40, 160, 210), 0.08, -0.07},
+    }) do
+        local neb = X.bootMake("Frame", o.base, {
+            Name = "BootNebula" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(spec[1], spec[2]),
+            Size = UDim2.fromOffset(spec[3], spec[3]),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Active = false,
+            ZIndex = 1,
+        })
+        for layer, alpha in ipairs({0.97, 0.955, 0.94}) do
+            local s = 1 - (layer - 1) * 0.28
+            local disc = X.bootMake("Frame", neb, {
+                Name = "Layer" .. layer,
+                AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5),
+                Size = UDim2.fromScale(s, s),
+                BackgroundColor3 = spec[4],
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Active = false,
+                ZIndex = 1,
+            })
+            X.bootMake("UICorner", disc, {CornerRadius = UDim.new(1, 0)})
+            o.nebulae[#o.nebulae + 1] = {
+                object = disc,
+                baseAlpha = alpha,
+                parent = neb,
+                x = spec[1],
+                y = spec[2],
+                dx = spec[5],
+                dy = spec[6],
+                phase = index * 0.7,
+            }
+        end
+        -- store parent for position drift
+        o.nebulae[#o.nebulae + 1] = {
+            object = neb,
+            baseAlpha = 1,
+            parent = neb,
+            x = spec[1],
+            y = spec[2],
+            dx = spec[5],
+            dy = spec[6],
+            phase = index * 0.7,
+            isRoot = true,
         }
     end
+
+    -- Shooting-star streaks (thin tapered bars that travel on a schedule).
+    for index = 1, 4 do
+        local streak = X.bootMake("Frame", o.base, {
+            Name = "BootStreak" .. index,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(-0.2, 0.2),
+            Size = UDim2.fromOffset(78, 2),
+            BackgroundColor3 = Color3.fromRGB(220, 235, 255),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Rotation = -28 - index * 6,
+            Active = false,
+            ZIndex = 4,
+        })
+        X.bootMake("UICorner", streak, {CornerRadius = UDim.new(1, 0)})
+        X.bootMake("UIGradient", streak, {
+            Transparency = NumberSequence.new({
+                NumberSequenceKeypoint.new(0, 1),
+                NumberSequenceKeypoint.new(0.15, 0.55),
+                NumberSequenceKeypoint.new(0.55, 0),
+                NumberSequenceKeypoint.new(1, 1),
+            }),
+        })
+        o.streaks[#o.streaks + 1] = {
+            object = streak,
+            -- start time offsets so they fire at different moments
+            t0 = 1.1 + index * 0.85,
+            duration = 0.55 + index * 0.08,
+            x0 = -0.05 + (index % 2) * 0.15,
+            y0 = 0.08 + index * 0.14,
+            x1 = 0.75 + (index % 3) * 0.08,
+            y1 = 0.45 + index * 0.12,
+        }
+    end
+
 
     o.center = X.bootMake("Frame", o.base, {
         Name = "CinematicCenter",
@@ -6308,33 +6519,74 @@ function X.bootV2Draw(elapsed, fade)
         warm, math.clamp(titleLight + 0.15 * payoff, 0, 1)
     )
 
-    for index, entry in ipairs(o.motes) do
-        local depth = 0.45 + (index % 3) * 0.23
-        local phase = elapsed * 0.38 + entry.phase
-        local x = entry.x + math.sin(phase) * 0.009 * depth
-        local y = entry.y + math.cos(phase * 0.8) * 0.013 * depth
+    -- Starfield animation: twinkle, gentle drift, sweep response.
+    for index, entry in ipairs(o.stars) do
+        local depth = entry.depth or 0.5
+        local phase = elapsed * (0.22 + depth * 0.2) + entry.phase
+        local x = entry.x + math.sin(phase) * 0.006 * depth
+        local y = entry.y + math.cos(phase * 0.85) * 0.009 * depth
         local response = illumination(x, y)
-        local breathing = 0.72 + 0.28 * math.sin(
-            elapsed * 0.85 + entry.phase
+        local breathing = 0.55 + 0.45 * math.sin(
+            elapsed * entry.twinkle + entry.phase
         )
         local gain = night * envelope
+        local brightness
+        if entry.kind == "far" then
+            brightness = (0.18 * depth * breathing + 0.35 * response) * gain
+        else
+            brightness = (0.34 * depth * breathing + 0.72 * response) * gain
+        end
+        brightness = math.clamp(brightness, 0, 1)
 
         entry.object.Position = UDim2.fromScale(
-            x + 0.003 * response * depth,
-            y - 0.004 * response * depth
+            x + 0.002 * response * depth,
+            y - 0.003 * response * depth
         )
-        entry.object.BackgroundColor3 = cool:Lerp(warm, response)
-        entry.object.BackgroundTransparency = 1
-            - math.clamp(
-                (0.23 * depth * breathing + 0.65 * response) * gain,
-                0,
-                1
-            )
+
+        local tint = cool:Lerp(warm, response * 0.85)
+        for _, arm in ipairs(entry.arms) do
+            arm.BackgroundColor3 = tint
+            arm.BackgroundTransparency = 1 - brightness
+        end
 
         local halo = v.halos[index]
-        halo.BackgroundColor3 = cool:Lerp(warm, response)
-        halo.BackgroundTransparency = 1
-            - (0.025 + 0.13 * response) * gain
+        if halo then
+            halo.BackgroundColor3 = tint
+            halo.BackgroundTransparency = 1
+                - (0.02 + 0.14 * response) * gain
+        end
+    end
+
+    -- Nebula soft discs: slow drift + night fade-in.
+    for _, entry in ipairs(o.nebulae) do
+        local gain = night * envelope
+        if entry.isRoot then
+            local px = entry.x + entry.dx * math.sin(elapsed * 0.12 + entry.phase)
+            local py = entry.y + entry.dy * math.cos(elapsed * 0.10 + entry.phase)
+            entry.object.Position = UDim2.fromScale(px, py)
+        else
+            entry.object.BackgroundTransparency = 1
+                - (1 - entry.baseAlpha) * 0.55 * gain
+        end
+    end
+
+    -- Shooting stars: brief streaks on a fixed schedule.
+    for _, streak in ipairs(o.streaks) do
+        local localT = elapsed - streak.t0
+        local u = localT / streak.duration
+        if u >= 0 and u <= 1 then
+            local easeU = u * u * (3 - 2 * u)
+            local x = streak.x0 + (streak.x1 - streak.x0) * easeU
+            local y = streak.y0 + (streak.y1 - streak.y0) * easeU
+            -- Fade in then out within the streak window.
+            local edge = math.min(u / 0.18, (1 - u) / 0.28, 1)
+            local alpha = edge * edge * night * envelope
+            streak.object.Position = UDim2.fromScale(x, y)
+            streak.object.BackgroundTransparency = 1 - 0.92 * alpha
+            streak.object.Visible = true
+        else
+            streak.object.BackgroundTransparency = 1
+        end
     end
 
     -- Smooth each real checkpoint advance without advancing beyond it.
