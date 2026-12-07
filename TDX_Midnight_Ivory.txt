@@ -320,16 +320,10 @@ X.boot = {
     skipDuration = 0.40,
     fade = 0,
     revealing = false,
+    lastElapsed = nil,
     overlay = nil,
     connections = {},
-    objects = {
-        ribbons = {},
-        motes = {},
-        blooms = {},
-        stars = {},
-        streaks = {},
-        nebulae = {},
-    },
+    objects = {},
     checkpoints = {
         contracts = true,
     },
@@ -5498,6 +5492,27 @@ end
 -- upvalue instead of the boot code reading an undeclared global.
 local presentationFailed = false
 
+-- =============================================================================
+-- TDX Cinematic Boot V3: real-time 3D warp + crystal emblem + title effects
+-- Single draw path. Drop-in for the old boot section (X.bootStatus preserved).
+-- =============================================================================
+
+X.bootFx = X.bootFx or {}
+
+function X.bootFx.win(e, start, duration)
+    return X.bootEase((e - start) / duration)
+end
+
+function X.bootFx.outExpo(t)
+    t = math.clamp(t, 0, 1)
+    return t >= 1 and 1 or 1 - 2 ^ (-10 * t)
+end
+
+X.bootFx.WARPCOUNT = 240
+X.bootFx.WARPDEPTH = 320
+X.bootFx.GEMSCREENY = 0.36
+X.bootFx.GLYPHS = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&@$+"
+
 function X.bootConnect(signal, callback)
     local connection = signal:Connect(callback)
     X.boot.connections[#X.boot.connections + 1] = connection
@@ -5510,41 +5525,27 @@ function X.bootDestroy()
     b.running = false
     b.skipAt = nil
     b.revealing = false
+    b.lastElapsed = nil
 
     for _, connection in ipairs(b.connections) do
-        pcall(function()
-            connection:Disconnect()
-        end)
+        pcall(function() connection:Disconnect() end)
     end
     table.clear(b.connections)
 
     local overlay = b.overlay
     b.overlay = nil
     if overlay then
-        pcall(function()
-            overlay:Destroy()
-        end)
+        pcall(function() overlay:Destroy() end)
     end
 
-    -- The overlay has already been destroyed above. Release every retained
-    -- GUI reference (scalar objects and the V2 record) while keeping the
-    -- table shape X.bootBuild requires for a later boot run.
     table.clear(b.objects)
-    b.objects.ribbons = {}
-    b.objects.motes = {}
-    b.objects.blooms = {}
-    b.objects.stars = {}
-    b.objects.streaks = {}
-    b.objects.nebulae = {}
     table.clear(b.checkpoints)
-
     b.fade = 0
     b.startedAt = 0
 end
 
 function X.bootFinish(failed)
     local b = X.boot
-
     if not b.active and not b.running and not b.overlay then
         if S.alive then
             shell.Visible = true
@@ -5555,13 +5556,9 @@ function X.bootFinish(failed)
 
     b.failed = b.failed or failed == true
     b.completed = not b.failed
-
     X.bootDestroy()
 
-    if not S.alive then
-        return
-    end
-
+    if not S.alive then return end
     shell.Visible = true
     pcall(fit)
     pcall(resetThemeDeadline)
@@ -5577,9 +5574,7 @@ end
 
 function X.bootSkip()
     local b = X.boot
-    if not S.alive or not b.active or not b.running or b.skipAt then
-        return
-    end
+    if not S.alive or not b.active or not b.running or b.skipAt then return end
     b.skipAt = os.clock()
 end
 
@@ -5592,719 +5587,370 @@ function X.bootMake(className, parent, properties)
     return object
 end
 
--- Cinematic boot V2: presentation-only layers.
--- Built once inside the existing protected X.bootStart path and parented under
--- the boot overlay, so the existing boot cleanup owns every instance.
--- Static source reasoning only; not runtime-tested inside Roblox/TDX.
-
-function X.bootV2Build()
-    local b = X.boot
-    local o = b.objects
-    if o.v2 then return end
-
-    local v = {
-        progress = 0,
-        progressFrom = 0,
-        progressTarget = 0,
-        progressAt = 0,
-        halos = {},
-        shafts = {},
-    }
-    o.v2 = v
-
-    local cool = Color3.fromRGB(131, 183, 255)
-    local pearl = Color3.fromRGB(255, 247, 226)
-
-    local function field(parent, name, color, z)
-        return X.bootMake("Frame", parent, {
-            Name = name,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.fromScale(1, 1),
-            BackgroundColor3 = color,
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Active = false,
-            Interactable = false,
-            Selectable = false,
-            ZIndex = z,
-        })
-    end
-
-    local function feather(object, rotation)
-        return X.bootMake("UIGradient", object, {
-            Rotation = rotation,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.20, 0.94),
-                NumberSequenceKeypoint.new(0.40, 0.55),
-                NumberSequenceKeypoint.new(0.50, 0),
-                NumberSequenceKeypoint.new(0.60, 0.55),
-                NumberSequenceKeypoint.new(0.80, 0.94),
-                NumberSequenceKeypoint.new(1, 1),
-            }),
-        })
-    end
-
-    -- Narrow, distant illumination; not another full-screen color wash.
-    for index = 1, 3 do
-        local shaft = field(o.base, "BootV2Shaft" .. index, cool, 2)
-        shaft.Size = UDim2.fromScale(0.12, 1.6)
-        feather(shaft, 0)
-        v.shafts[index] = shaft
-    end
-
-    -- Dark edges keep the identity dominant as the atmosphere develops.
-    v.edges = field(o.base, "BootV2EdgeFalloff", Color3.new(0, 0, 0), 4)
-    X.bootMake("UIGradient", v.edges, {
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 0),
-            NumberSequenceKeypoint.new(0.18, 0.75),
-            NumberSequenceKeypoint.new(0.40, 1),
-            NumberSequenceKeypoint.new(0.60, 1),
-            NumberSequenceKeypoint.new(0.82, 0.75),
-            NumberSequenceKeypoint.new(1, 0),
-        }),
-    })
-
-    -- Local halo companions reuse the existing deterministic mote field.
-    for index, entry in ipairs(o.motes) do
-        local halo = field(entry.object, "BootV2MoteHalo", cool, 1)
-        halo.Size = UDim2.fromOffset(12, 12)
-        X.bootMake("UICorner", halo, {
-            CornerRadius = UDim.new(1, 0),
-        })
-        v.halos[index] = halo
-    end
-
-    v.vertical = field(o.center, "BootV2SeedVertical", cool, 2)
-    v.vertical.Position = UDim2.new(0.5, 0, 0, 106)
-    v.vertical.Size = UDim2.fromOffset(1, 74)
-    feather(v.vertical, 90)
-
-    -- A serif identity; the real Midnight / Ivory views are untouched.
-    o.title.Font = Enum.Font.Bodoni
-    o.title.TextSize = 98
-
-    v.titleGlow = X.bootMake("TextLabel", o.center, {
-        Name = "BootV2TitleLight",
-        Position = o.title.Position,
-        Size = o.title.Size,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Text = "TDX",
-        Font = o.title.Font,
-        TextSize = 100,
-        TextColor3 = cool,
-        TextTransparency = 1,
-        TextStrokeColor3 = cool,
-        TextStrokeTransparency = 1,
-        TextXAlignment = Enum.TextXAlignment.Center,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        Active = false,
-        Interactable = false,
-        ZIndex = 3,
-    })
-
-    -- This foreground duplicate illuminates the existing lettering.
-    v.titleLight = X.bootMake("TextLabel", o.center, {
-        Name = "BootV2TitleReflection",
-        Position = o.title.Position,
-        Size = o.title.Size,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Text = "TDX",
-        Font = o.title.Font,
-        TextSize = 98,
-        TextColor3 = pearl,
-        TextTransparency = 1,
-        TextXAlignment = Enum.TextXAlignment.Center,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        Active = false,
-        Interactable = false,
-        ZIndex = 5,
-    })
-
-    v.awakening = X.bootMake("TextLabel", o.center, {
-        Name = "BootV2Awakening",
-        Position = UDim2.fromOffset(0, 24),
-        Size = UDim2.new(1, 0, 0, 22),
-        BackgroundTransparency = 1,
-        Text = "M I D N I G H T   A W A K E N S",
-        Font = Enum.Font.GothamMedium,
-        TextSize = 11,
-        TextColor3 = cool,
-        TextTransparency = 1,
-        Active = false,
-        Interactable = false,
-        ZIndex = 4,
-    })
-
-    feather(o.track, 0)
-    feather(o.progress, 0)
-
-    v.trail = field(o.track, "BootV2ProgressTrail", cool, 5)
-    v.trail.AnchorPoint = Vector2.new(1, 0.5)
-    v.trail.Size = UDim2.fromOffset(58, 2)
-    X.bootMake("UIGradient", v.trail, {
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.75, 0.60),
-            NumberSequenceKeypoint.new(1, 0),
-        }),
-    })
-
-    v.markerLight = field(o.track, "BootV2MarkerLight", pearl, 5)
-    v.markerLight.Size = UDim2.fromOffset(38, 10)
-    feather(v.markerLight, 0)
-
-    -- Broad outer field plus the existing narrow luminous core.
-    -- Only gradients rotate; GUI rectangles remain unrotated.
-    v.sweepOuter = field(o.base, "BootV2SweepAtmosphere", pearl, 4)
-    v.sweepOuterGradient = feather(v.sweepOuter, -24)
-    v.sweepOuterGradient.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(94, 128, 233)),
-        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(180, 179, 231)),
-        ColorSequenceKeypoint.new(0.50, pearl),
-        ColorSequenceKeypoint.new(0.65, Color3.fromRGB(229, 193, 137)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(112, 129, 220)),
-    })
-    o.sweepGradient.Rotation = -24
-
-    v.skipStroke = o.skip:FindFirstChildOfClass("UIStroke")
-end
-
+-- -----------------------------------------------------------------------------
+-- BUILD
+-- -----------------------------------------------------------------------------
 function X.bootBuild()
     local b = X.boot
-    if b.overlay then
-        return
-    end
+    if b.overlay then return end
+
+    local make = X.bootMake
+    local fx = X.bootFx
+    local o = b.objects
+    table.clear(o)
+
+    local function rgb(r, g, bl) return Color3.fromRGB(r, g, bl) end
+    local function nk(t, v) return NumberSequenceKeypoint.new(t, v) end
+    local function ck(t, c) return ColorSequenceKeypoint.new(t, c) end
+
+    local cool = rgb(131, 183, 255)
+    local warm = rgb(255, 244, 219)
+    local ivory = rgb(245, 243, 238)
 
     local overlay = Instance.new("ScreenGui")
-    b.overlay = overlay
     overlay.Name = "TDXCinematicBoot"
     overlay.ResetOnSpawn = false
     overlay.IgnoreGuiInset = true
     overlay.DisplayOrder = gui.DisplayOrder + 10
     overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     overlay.Enabled = false
+    b.overlay = overlay
 
-    local o = b.objects
-    o.v2 = nil
-    table.clear(o.ribbons)
-    table.clear(o.motes)
-    table.clear(o.blooms)
-
-    o.base = X.bootMake("Frame", overlay, {
-        Name = "BlackFoundation",
+    o.root = make("CanvasGroup", overlay, {
+        Name = "BootRoot",
         Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundColor3 = rgb(2, 3, 8),
         BackgroundTransparency = 0,
         BorderSizePixel = 0,
-        ClipsDescendants = true,
+        GroupTransparency = 0,
         Active = true,
-        ZIndex = 1,
     })
 
-    o.night = X.bootMake("Frame", o.base, {
-        Name = "MidnightFoundation",
-        Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = palettes.MIDNIGHT.bg,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 1,
+    o.sky = make("Frame", o.root, {
+        Name = "Sky", Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ZIndex = 1,
+    })
+    make("UIGradient", o.sky, {
+        Rotation = 90,
+        Color = ColorSequence.new({
+            ck(0, rgb(3, 5, 14)), ck(0.55, rgb(9, 13, 36)), ck(1, rgb(20, 14, 42)),
+        }),
     })
 
-    local ribbonSpecs = {
-        {x = 0.10, drift = 0.17, alpha = 0.58, period = 13, phase = 0.0, rotation = -18, color = Color3.fromRGB(35, 110, 255)},
-        {x = 0.34, drift = -0.14, alpha = 0.63, period = 17, phase = 0.8, rotation = 15, color = Color3.fromRGB(125, 65, 255)},
-        {x = 0.65, drift = 0.16, alpha = 0.64, period = 20, phase = 1.5, rotation = -12, color = Color3.fromRGB(30, 170, 255)},
-        {x = 0.90, drift = -0.18, alpha = 0.61, period = 15, phase = 0.4, rotation = 22, color = Color3.fromRGB(155, 85, 255)},
-    }
+    -- 3D WARP
+    o.stars = make("ViewportFrame", o.root, {
+        Name = "WarpField", Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1, ImageTransparency = 1,
+        Ambient = rgb(210, 220, 255), LightColor = Color3.new(1, 1, 1),
+        LightDirection = Vector3.new(0, -1, -0.4), ZIndex = 2,
+    })
+    o.starsCam = make("Camera", o.stars, {FieldOfView = 70, CFrame = CFrame.new()})
+    o.stars.CurrentCamera = o.starsCam
 
-    for index, spec in ipairs(ribbonSpecs) do
-        local ribbon = X.bootMake("Frame", o.base, {
-            Name = "AuroraRibbon" .. index,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(spec.x, 0.5),
-            Size = UDim2.fromScale(0.78, 1.8),
-            BackgroundColor3 = spec.color,
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Active = false,
-            ZIndex = 2,
-        })
-
-        X.bootMake("UIGradient", ribbon, {
-            Rotation = spec.rotation,
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.14, 0.94),
-                NumberSequenceKeypoint.new(0.30, 0.58),
-                NumberSequenceKeypoint.new(0.44, 0.12),
-                NumberSequenceKeypoint.new(0.52, 0),
-                NumberSequenceKeypoint.new(0.63, 0.30),
-                NumberSequenceKeypoint.new(0.82, 0.88),
-                NumberSequenceKeypoint.new(1, 1),
-            }),
-        })
-
-        o.ribbons[#o.ribbons + 1] = {
-            object = ribbon,
-            x = spec.x,
-            drift = spec.drift,
-            alpha = spec.alpha,
-            period = spec.period,
-            phase = spec.phase,
-        }
-    end
-
-    -- ------------------------------------------------------------------
-    -- Starfield: multi-point stars (not plain circles), depth layers,
-    -- nebula soft discs, and a few shooting-star streaks.
-    -- Pure GUI Frames; no external assets. Cleanup is still overlay:Destroy.
-    -- ------------------------------------------------------------------
-    local function bootStar(parent, name, sizePx, color, z)
-        -- Holder is transparent; arms form a pointed 4+ diagonal sparkle.
-        local holder = X.bootMake("Frame", parent, {
-            Name = name,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Size = UDim2.fromOffset(sizePx, sizePx),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Active = false,
-            Interactable = false,
-            Selectable = false,
-            ZIndex = z or 3,
-        })
-        local arms = {}
-        local armSpecs = {
-            -- vertical / horizontal
-            {UDim2.fromOffset(math.max(1, math.floor(sizePx * 0.14)), sizePx), 0},
-            {UDim2.fromOffset(sizePx, math.max(1, math.floor(sizePx * 0.14))), 0},
-            -- diagonals (square rotated via thin overlapping arms)
-            {UDim2.fromOffset(math.max(1, math.floor(sizePx * 0.10)), math.floor(sizePx * 0.72)), 0},
-            {UDim2.fromOffset(math.floor(sizePx * 0.72), math.max(1, math.floor(sizePx * 0.10))), 0},
-        }
-        for ai, aspec in ipairs(armSpecs) do
-            local arm = X.bootMake("Frame", holder, {
-                Name = "Arm" .. ai,
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5),
-                Size = aspec[1],
-                BackgroundColor3 = color,
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Active = false,
-                ZIndex = z or 3,
-            })
-            X.bootMake("UICorner", arm, {CornerRadius = UDim.new(1, 0)})
-            X.bootMake("UIGradient", arm, {
-                Transparency = NumberSequence.new({
-                    NumberSequenceKeypoint.new(0, 1),
-                    NumberSequenceKeypoint.new(0.35, 0.15),
-                    NumberSequenceKeypoint.new(0.5, 0),
-                    NumberSequenceKeypoint.new(0.65, 0.15),
-                    NumberSequenceKeypoint.new(1, 1),
-                }),
-            })
-            arms[#arms + 1] = arm
-        end
-        -- Core pin
-        local core = X.bootMake("Frame", holder, {
-            Name = "Core",
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5),
-            Size = UDim2.fromOffset(
-                math.max(2, math.floor(sizePx * 0.28)),
-                math.max(2, math.floor(sizePx * 0.28))
-            ),
-            BackgroundColor3 = Color3.new(1, 1, 1),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Active = false,
-            ZIndex = (z or 3) + 1,
-        })
-        X.bootMake("UICorner", core, {CornerRadius = UDim.new(1, 0)})
-        arms[#arms + 1] = core
-        return holder, arms
-    end
-
-    -- Far field: many tiny dim points (simple dots — distance dust).
+    o.warp = {}
     local rng = Random.new(20261207)
-    for index = 1, 48 do
-        local size = index % 5 == 0 and 2 or 1
-        local x = rng:NextNumber(0.02, 0.98)
-        local y = rng:NextNumber(0.02, 0.98)
-        local point = X.bootMake("Frame", o.base, {
-            Name = "FarStar" .. index,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(x, y),
-            Size = UDim2.fromOffset(size, size),
-            BackgroundColor3 = index % 4 == 0
-                and Color3.fromRGB(190, 175, 255)
-                or Color3.fromRGB(220, 235, 255),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Active = false,
-            ZIndex = 2,
+    local starColors = {rgb(205, 222, 255), rgb(150, 190, 255), rgb(190, 165, 255), rgb(255, 240, 215)}
+    for i = 1, fx.WARPCOUNT do
+        local angle = rng:NextNumber(0, math.pi * 2)
+        local radius = 2.5 + rng:NextNumber() ^ 0.6 * 34
+        local part = make("Part", o.stars, {
+            Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
+            CastShadow = false, Material = Enum.Material.SmoothPlastic,
+            Color = starColors[(i % #starColors) + 1],
+            Size = Vector3.new(0.09, 0.09, 0.2),
         })
-        X.bootMake("UICorner", point, {CornerRadius = UDim.new(1, 0)})
-        o.stars[#o.stars + 1] = {
-            object = point,
-            arms = {point},
-            x = x,
-            y = y,
-            phase = rng:NextNumber(0, 6.28),
-            depth = 0.25 + (index % 3) * 0.08,
-            twinkle = rng:NextNumber(1.6, 4.2),
-            kind = "far",
+        o.warp[i] = {
+            part = part,
+            x = math.cos(angle) * radius,
+            y = math.sin(angle) * radius,
+            z = -rng:NextNumber(4, fx.WARPDEPTH),
         }
     end
 
-    -- Mid / near field: true multi-point stars.
-    local midSpecs = {
-        {0.08, 0.16, 7, 0.0}, {0.92, 0.22, 6, 0.7},
-        {0.14, 0.38, 5, 1.2}, {0.86, 0.48, 8, 1.8},
-        {0.06, 0.72, 6, 2.2}, {0.94, 0.78, 7, 0.4},
-        {0.22, 0.10, 9, 2.9}, {0.48, 0.18, 6, 1.1},
-        {0.68, 0.14, 7, 1.6}, {0.34, 0.56, 5, 2.4},
-        {0.58, 0.62, 8, 0.9}, {0.78, 0.34, 6, 3.1},
-        {0.18, 0.84, 7, 1.5}, {0.42, 0.88, 5, 2.0},
-        {0.72, 0.90, 6, 0.3}, {0.52, 0.42, 10, 2.6},
-        {0.28, 0.28, 6, 1.9}, {0.88, 0.60, 7, 0.6},
-        {0.12, 0.52, 5, 3.3}, {0.62, 0.76, 8, 1.3},
+    -- 3D EMBLEM
+    o.core = make("ViewportFrame", o.root, {
+        Name = "CrystalEmblem", Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1, ImageTransparency = 1,
+        Ambient = rgb(60, 72, 120), LightColor = rgb(255, 244, 225),
+        LightDirection = Vector3.new(-0.6, -0.8, -0.5), ZIndex = 4,
+    })
+    o.coreCam = make("Camera", o.core, {FieldOfView = 40, CFrame = CFrame.new(0, 0, 46)})
+    o.core.CurrentCamera = o.coreCam
+
+    o.gem = {}
+    local gemColors = {rgb(222, 232, 255), rgb(196, 210, 248), rgb(236, 226, 205)}
+    local gemTurns = {
+        CFrame.Angles(math.rad(45), 0, 0),
+        CFrame.Angles(0, math.rad(45), 0),
+        CFrame.Angles(0, 0, math.rad(45)),
     }
-    for index, spec in ipairs(midSpecs) do
-        local color = index % 3 == 0
-            and Color3.fromRGB(180, 200, 255)
-            or (index % 3 == 1
-                and Color3.fromRGB(230, 240, 255)
-                or Color3.fromRGB(160, 220, 255))
-        local holder, arms = bootStar(
-            o.base, "BootStar" .. index, spec[3], color, 3
-        )
-        holder.Position = UDim2.fromScale(spec[1], spec[2])
-        o.stars[#o.stars + 1] = {
-            object = holder,
-            arms = arms,
-            x = spec[1],
-            y = spec[2],
-            phase = spec[4],
-            depth = 0.55 + (index % 4) * 0.12,
-            twinkle = 0.9 + (index % 5) * 0.35,
-            kind = "near",
-        }
-        -- Keep a few legacy "motes" references for V2 halo companions
-        -- (bright near stars only).
-        if index <= 12 then
-            o.motes[#o.motes + 1] = {
-                object = holder,
-                x = spec[1],
-                y = spec[2],
-                phase = spec[4],
-            }
-        end
-    end
-
-    -- Soft nebula discs behind the stars.
-    for index, spec in ipairs({
-        {0.22, 0.30, 320, Color3.fromRGB(55, 100, 220), 0.11, 0.06},
-        {0.78, 0.55, 360, Color3.fromRGB(120, 70, 210), -0.10, -0.05},
-        {0.48, 0.78, 280, Color3.fromRGB(40, 160, 210), 0.08, -0.07},
-    }) do
-        local neb = X.bootMake("Frame", o.base, {
-            Name = "BootNebula" .. index,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(spec[1], spec[2]),
-            Size = UDim2.fromOffset(spec[3], spec[3]),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Active = false,
-            ZIndex = 1,
+    for i, turn in ipairs(gemTurns) do
+        local part = make("Part", o.core, {
+            Anchored = true, CanCollide = false, CastShadow = false,
+            Material = Enum.Material.SmoothPlastic, Reflectance = 0,
+            Color = gemColors[i], Size = Vector3.new(1.35, 1.35, 1.35),
         })
-        for layer, alpha in ipairs({0.97, 0.955, 0.94}) do
-            local s = 1 - (layer - 1) * 0.28
-            local disc = X.bootMake("Frame", neb, {
-                Name = "Layer" .. layer,
-                AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5),
-                Size = UDim2.fromScale(s, s),
-                BackgroundColor3 = spec[4],
-                BackgroundTransparency = 1,
-                BorderSizePixel = 0,
-                Active = false,
-                ZIndex = 1,
+        o.gem[#o.gem + 1] = {part = part, offset = turn}
+    end
+    o.heart = make("Part", o.core, {
+        Anchored = true, CanCollide = false, CastShadow = false,
+        Shape = Enum.PartType.Ball, Material = Enum.Material.Neon,
+        Color = cool, Size = Vector3.new(0.7, 0.7, 0.7),
+    })
+    o.gem[#o.gem + 1] = {part = o.heart, offset = CFrame.new()}
+
+    o.rings = {}
+    for ring = 1, 2 do
+        local count = 56
+        local radius = ring == 1 and 2.35 or 2.0
+        for k = 1, count do
+            local a = (k / count) * math.pi * 2
+            local part = make("Part", o.core, {
+                Anchored = true, CanCollide = false, CastShadow = false,
+                Material = (k % 7 == 0) and Enum.Material.Neon or Enum.Material.SmoothPlastic,
+                Color = ring == 1 and rgb(170, 200, 255) or rgb(236, 206, 150),
+                Size = Vector3.new(0.05, 0.05, radius * 2 * math.pi / count * 0.72),
             })
-            X.bootMake("UICorner", disc, {CornerRadius = UDim.new(1, 0)})
-            o.nebulae[#o.nebulae + 1] = {
-                object = disc,
-                baseAlpha = alpha,
-                parent = neb,
-                x = spec[1],
-                y = spec[2],
-                dx = spec[5],
-                dy = spec[6],
-                phase = index * 0.7,
+            o.rings[#o.rings + 1] = {
+                part = part, ring = ring,
+                offset = CFrame.Angles(0, a, 0) * CFrame.new(radius, 0, 0),
             }
         end
-        -- store parent for position drift
-        o.nebulae[#o.nebulae + 1] = {
-            object = neb,
-            baseAlpha = 1,
-            parent = neb,
-            x = spec[1],
-            y = spec[2],
-            dx = spec[5],
-            dy = spec[6],
-            phase = index * 0.7,
-            isRoot = true,
-        }
     end
 
-    -- Shooting-star streaks (thin tapered bars that travel on a schedule).
-    for index = 1, 4 do
-        local streak = X.bootMake("Frame", o.base, {
-            Name = "BootStreak" .. index,
-            AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(-0.2, 0.2),
-            Size = UDim2.fromOffset(78, 2),
-            BackgroundColor3 = Color3.fromRGB(220, 235, 255),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Rotation = -28 - index * 6,
-            Active = false,
-            ZIndex = 4,
+    -- LIGHT / FLARE
+    local gemPos = UDim2.fromScale(0.5, fx.GEMSCREENY)
+
+    o.rays = {}
+    for i = 1, 8 do
+        local ray = make("Frame", o.root, {
+            Name = "Ray" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = gemPos, Size = UDim2.fromOffset(2, 260),
+            BackgroundColor3 = warm, BackgroundTransparency = 1,
+            BorderSizePixel = 0, Rotation = i * 22.5, ZIndex = 3,
         })
-        X.bootMake("UICorner", streak, {CornerRadius = UDim.new(1, 0)})
-        X.bootMake("UIGradient", streak, {
-            Transparency = NumberSequence.new({
-                NumberSequenceKeypoint.new(0, 1),
-                NumberSequenceKeypoint.new(0.15, 0.55),
-                NumberSequenceKeypoint.new(0.55, 0),
-                NumberSequenceKeypoint.new(1, 1),
+        make("UIGradient", ray, {
+            Rotation = 90,
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.42, 0.7), nk(0.5, 0), nk(0.58, 0.7), nk(1, 1)}),
+        })
+        o.rays[i] = ray
+    end
+
+    o.flareBand = make("Frame", o.root, {
+        Name = "AnamorphicBand", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = gemPos, Size = UDim2.new(0.6, 0, 0, 46),
+        BackgroundColor3 = cool, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 5,
+    })
+    make("UIGradient", o.flareBand, {
+        Transparency = NumberSequence.new({nk(0, 1), nk(0.35, 0.85), nk(0.5, 0.2), nk(0.65, 0.85), nk(1, 1)}),
+    })
+
+    o.flareCore = make("Frame", o.root, {
+        Name = "AnamorphicCore", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = gemPos, Size = UDim2.new(0.9, 0, 0, 2),
+        BackgroundColor3 = rgb(235, 245, 255), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ZIndex = 6,
+    })
+    make("UIGradient", o.flareCore, {
+        Transparency = NumberSequence.new({nk(0, 1), nk(0.3, 0.8), nk(0.5, 0), nk(0.7, 0.8), nk(1, 1)}),
+    })
+
+    o.flareDot = make("Frame", o.root, {
+        Name = "FlareGlow", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = gemPos, Size = UDim2.fromOffset(90, 90),
+        BackgroundColor3 = cool, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3,
+    })
+    make("UICorner", o.flareDot, {CornerRadius = UDim.new(1, 0)})
+
+    o.shock = make("Frame", o.root, {
+        Name = "ReadyShockwave", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = gemPos, Size = UDim2.fromOffset(40, 40),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 6,
+    })
+    make("UICorner", o.shock, {CornerRadius = UDim.new(1, 0)})
+    o.shockStroke = make("UIStroke", o.shock, {Color = warm, Thickness = 2, Transparency = 1})
+
+    -- TITLE
+    o.center = make("Frame", o.root, {
+        Name = "TitleBlock", AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(560, 236),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 7,
+    })
+    o.centerScale = make("UIScale", o.center, {Scale = 1})
+
+    local function letterLabel(name, color, size, z)
+        return make("TextLabel", o.center, {
+            Name = name, AnchorPoint = Vector2.new(0.5, 0.5),
+            Size = UDim2.fromOffset(140, 130), BackgroundTransparency = 1,
+            Text = "", Font = Enum.Font.GothamBlack, TextSize = size,
+            TextColor3 = color, TextTransparency = 1, TextStrokeTransparency = 1,
+            ZIndex = z,
+        })
+    end
+
+    o.letters = {}
+    for i, ch in ipairs({"T", "D", "X"}) do
+        local L = {char = ch}
+        L.glow = letterLabel("Glow" .. ch, cool, 108, 7)
+        L.glow.TextStrokeColor3 = cool
+        L.red = letterLabel("SplitR" .. ch, rgb(255, 70, 110), 104, 8)
+        L.cyan = letterLabel("SplitC" .. ch, rgb(70, 220, 255), 104, 8)
+        L.main = letterLabel("Main" .. ch, Color3.new(1, 1, 1), 104, 9)
+        make("UIGradient", L.main, {
+            Rotation = 90,
+            Color = ColorSequence.new({
+                ck(0, rgb(255, 255, 255)), ck(0.48, rgb(226, 234, 255)),
+                ck(0.52, rgb(170, 192, 236)), ck(1, rgb(236, 206, 150)),
             }),
         })
-        o.streaks[#o.streaks + 1] = {
-            object = streak,
-            -- start time offsets so they fire at different moments
-            t0 = 1.1 + index * 0.85,
-            duration = 0.55 + index * 0.08,
-            x0 = -0.05 + (index % 2) * 0.15,
-            y0 = 0.08 + index * 0.14,
-            x1 = 0.75 + (index % 3) * 0.08,
-            y1 = 0.45 + index * 0.12,
-        }
+        L.shine = letterLabel("Shine" .. ch, Color3.new(1, 1, 1), 104, 10)
+        L.shineGrad = make("UIGradient", L.shine, {
+            Rotation = 20, Offset = Vector2.new(-2, 0),
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.44, 1), nk(0.5, 0), nk(0.56, 1), nk(1, 1)}),
+        })
+        o.letters[i] = L
     end
 
+    o.subtitleText = "M I D N I G H T   +   I V O R Y"
+    o.subtitle = make("TextLabel", o.center, {
+        Name = "Edition", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0, 146), Size = UDim2.fromOffset(320, 22),
+        BackgroundTransparency = 1, Text = o.subtitleText,
+        Font = Enum.Font.GothamMedium, TextSize = 14, TextColor3 = rgb(192, 209, 237),
+        TextTransparency = 1, MaxVisibleGraphemes = 0, ZIndex = 9,
+    })
+    local function rule(name, anchorX, offsetX)
+        local r = make("Frame", o.center, {
+            Name = name, AnchorPoint = Vector2.new(anchorX, 0.5),
+            Position = UDim2.new(0.5, offsetX, 0, 146), Size = UDim2.fromOffset(0, 1),
+            BackgroundColor3 = warm, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 9,
+        })
+        make("UIGradient", r, {
+            Transparency = NumberSequence.new(anchorX == 1 and {nk(0, 1), nk(1, 0)} or {nk(0, 0), nk(1, 1)}),
+        })
+        return r
+    end
+    o.ruleL = rule("RuleL", 1, -172)
+    o.ruleR = rule("RuleR", 0, 172)
 
-    o.center = X.bootMake("Frame", o.base, {
-        Name = "CinematicCenter",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0.5, 0.46),
-        Size = UDim2.fromOffset(520, 280),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 5,
+    o.status = make("TextLabel", o.center, {
+        Name = "Checkpoint", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0, 186), Size = UDim2.fromOffset(400, 22),
+        BackgroundTransparency = 1, Text = "", Font = Enum.Font.Gotham,
+        TextSize = 12, TextColor3 = rgb(183, 200, 224), TextTransparency = 1, ZIndex = 9,
     })
 
-    o.centerScale = X.bootMake("UIScale", o.center, {Scale = 1})
-
-    for index = 1, 7 do
-        local size = 8 + index * 8
-        local bloom = X.bootMake("Frame", o.center, {
-            Name = "CentralBloom" .. index,
+    o.track = make("Frame", o.center, {
+        Name = "ProgressRule", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0, 214), Size = UDim2.fromOffset(300, 1),
+        BackgroundColor3 = rgb(225, 232, 244), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ZIndex = 9,
+    })
+    o.fill = make("Frame", o.track, {
+        Name = "Fill", Size = UDim2.fromScale(0, 1),
+        BackgroundColor3 = cool, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 10,
+    })
+    make("UIGradient", o.fill, {
+        Color = ColorSequence.new({ck(0, cool), ck(1, warm)}),
+    })
+    o.notches = {}
+    for k = 1, 5 do
+        local notch = make("Frame", o.track, {
+            Name = "Notch" .. k,
             AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.new(0.5, 0, 0, 106),
-            Size = UDim2.fromOffset(size, size),
-            BackgroundColor3 = palettes.MIDNIGHT.accent,
+            Position = UDim2.fromScale(k / 6, 0.5),
+            Size = UDim2.fromOffset(2, 6),
+            BackgroundColor3 = rgb(200, 210, 230),
             BackgroundTransparency = 1,
             BorderSizePixel = 0,
-            ZIndex = 1,
+            ZIndex = 11,
         })
-        X.bootMake("UICorner", bloom, {
-            CornerRadius = UDim.new(1, 0),
-        })
-        o.blooms[#o.blooms + 1] = {
-            object = bloom,
-            strength = 0.92 - index * 0.08,
-        }
+        o.notches[k] = notch
     end
+    o.head = make("Frame", o.track, {
+        Name = "Head", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(5, 5),
+        BackgroundColor3 = warm, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 12,
+    })
+    make("UICorner", o.head, {CornerRadius = UDim.new(1, 0)})
+    o.headGlow = make("Frame", o.track, {
+        Name = "HeadGlow", AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(18, 18),
+        BackgroundColor3 = cool, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 10,
+    })
+    make("UICorner", o.headGlow, {CornerRadius = UDim.new(1, 0)})
+    make("UIGradient", o.headGlow, {
+        Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0), nk(1, 1)}),
+    })
+    o.prog = {from = 0, target = 0, at = 0, shown = 0}
 
-    o.point = X.bootMake("Frame", o.center, {
-        Name = "CentralPoint",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0, 106),
-        Size = UDim2.fromOffset(3, 3),
-        BackgroundColor3 = Color3.fromRGB(245, 249, 255),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 3,
-    })
-    X.bootMake("UICorner", o.point, {
-        CornerRadius = UDim.new(1, 0),
+    -- SCREEN EFFECTS
+    o.flash = make("Frame", o.root, {
+        Name = "WarpExitFlash", Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = rgb(225, 236, 255), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ZIndex = 14,
     })
 
-    o.flare = X.bootMake("Frame", o.center, {
-        Name = "PearlHorizonLight",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0, 106),
-        Size = UDim2.fromOffset(240, 1),
-        BackgroundColor3 = Color3.fromRGB(225, 242, 255),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 2,
+    o.sweep = make("Frame", o.root, {
+        Name = "ChampagneSweep", Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ZIndex = 13,
     })
-    X.bootMake("UIGradient", o.flare, {
+    o.sweepGradient = make("UIGradient", o.sweep, {
+        Rotation = -24, Offset = Vector2.new(-1.5, 0),
+        Color = ColorSequence.new({
+            ck(0, rgb(94, 128, 233)), ck(0.35, rgb(224, 190, 119)), ck(0.5, rgb(255, 253, 245)),
+            ck(0.65, rgb(231, 201, 143)), ck(1, rgb(112, 129, 220)),
+        }),
         Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 1),
-            NumberSequenceKeypoint.new(0.40, 0.76),
-            NumberSequenceKeypoint.new(0.50, 0),
-            NumberSequenceKeypoint.new(0.60, 0.76),
-            NumberSequenceKeypoint.new(1, 1),
+            nk(0, 1), nk(0.38, 1), nk(0.46, 0.75), nk(0.5, 0.1),
+            nk(0.54, 0.75), nk(0.62, 1), nk(1, 1),
         }),
     })
 
-    local function bootText(name, value, y, height, size, font)
-        return X.bootMake("TextLabel", o.center, {
-            Name = name,
-            Position = UDim2.fromOffset(0, y),
-            Size = UDim2.new(1, 0, 0, height),
-            BackgroundTransparency = 1,
-            BorderSizePixel = 0,
-            Text = value,
-            TextColor3 = Color3.fromRGB(245, 243, 238),
-            TextSize = size,
-            Font = font,
-            TextXAlignment = Enum.TextXAlignment.Center,
-            TextYAlignment = Enum.TextYAlignment.Center,
-            TextWrapped = false,
-            TextTransparency = 1,
-            ZIndex = 4,
+    for _, rotation in ipairs({0, 90}) do
+        local vig = make("Frame", o.root, {
+            Name = "Vignette" .. rotation, Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0,
+            BorderSizePixel = 0, ZIndex = 12,
+        })
+        make("UIGradient", vig, {
+            Rotation = rotation,
+            Transparency = NumberSequence.new({nk(0, 0.15), nk(0.22, 0.85), nk(0.5, 1), nk(0.78, 0.85), nk(1, 0.15)}),
         })
     end
 
-    o.title = bootText("TDXTitle", "TDX", 38, 96, 90, Enum.Font.GothamBlack)
-    X.bootMake("UIGradient", o.title, {
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(169, 203, 255)),
-            ColorSequenceKeypoint.new(0.45, Color3.fromRGB(249, 251, 255)),
-            ColorSequenceKeypoint.new(0.70, Color3.fromRGB(255, 253, 248)),
-            ColorSequenceKeypoint.new(1, Color3.fromRGB(228, 192, 120)),
-        }),
+    o.barTop = make("Frame", o.root, {
+        Name = "LetterboxTop", Size = UDim2.fromScale(1, 0),
+        BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 20,
+    })
+    o.barBottom = make("Frame", o.root, {
+        Name = "LetterboxBottom", AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.fromScale(0, 1), Size = UDim2.fromScale(1, 0),
+        BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, ZIndex = 20,
     })
 
-    o.subtitle = bootText("Edition", "M I D N I G H T  +  I V O R Y", 145, 24, 15, Enum.Font.GothamMedium)
-    o.status = bootText("Checkpoint", "", 196, 24, 12, Enum.Font.Gotham)
-
-    o.track = X.bootMake("Frame", o.center, {
-        Name = "ProgressRule",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.new(0.5, 0, 0, 244),
-        Size = UDim2.fromOffset(290, 1),
-        BackgroundColor3 = Color3.fromRGB(225, 232, 244),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 4,
+    make("TextButton", o.root, {
+        Name = "BootInputShield", Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+        Active = true, Selectable = false, ZIndex = 30,
     })
 
-    o.progress = X.bootMake("Frame", o.track, {
-        Name = "CompletedRule",
-        Size = UDim2.fromScale(0, 1),
-        BackgroundColor3 = Color3.fromRGB(255, 247, 224),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 5,
+    o.skip = make("TextButton", o.root, {
+        Name = "SkipBoot", AnchorPoint = Vector2.new(1, 1),
+        Position = UDim2.new(1, -24, 1, -28), Size = UDim2.fromOffset(104, 44),
+        BackgroundColor3 = palettes.MIDNIGHT.surface2, BackgroundTransparency = 1,
+        Text = "Skip  ›", TextColor3 = ivory, TextSize = 14, Font = Enum.Font.GothamMedium,
+        TextTransparency = 1, AutoButtonColor = false, Active = true, Selectable = true,
+        Visible = false, ZIndex = 31,
     })
-
-    o.diamond = X.bootMake("Frame", o.track, {
-        Name = "ProgressDiamond",
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0, 0.5),
-        Size = UDim2.fromOffset(6, 6),
-        Rotation = 45,
-        BackgroundColor3 = Color3.fromRGB(255, 247, 224),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 6,
-    })
-
-    o.sweep = X.bootMake("Frame", o.base, {
-        Name = "ChampagneSweep",
-        Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = Color3.new(1, 1, 1),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ZIndex = 6,
-    })
-
-    o.sweepGradient = X.bootMake("UIGradient", o.sweep, {
-        Rotation = 24,
-        Offset = Vector2.new(-1.5, 0),
-        Color = ColorSequence.new({
-            ColorSequenceKeypoint.new(0, Color3.fromRGB(178, 132, 58)),
-            ColorSequenceKeypoint.new(0.35, Color3.fromRGB(224, 190, 119)),
-            ColorSequenceKeypoint.new(0.50, Color3.fromRGB(255, 253, 245)),
-            ColorSequenceKeypoint.new(0.65, Color3.fromRGB(231, 201, 143)),
-            ColorSequenceKeypoint.new(1, Color3.fromRGB(255, 250, 236)),
-        }),
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0.00, 1.00),
-            NumberSequenceKeypoint.new(0.30, 1.00),
-            NumberSequenceKeypoint.new(0.42, 0.94),
-            NumberSequenceKeypoint.new(0.48, 0.58),
-            NumberSequenceKeypoint.new(0.50, 0.08),
-            NumberSequenceKeypoint.new(0.52, 0.58),
-            NumberSequenceKeypoint.new(0.58, 0.94),
-            NumberSequenceKeypoint.new(0.70, 1.00),
-            NumberSequenceKeypoint.new(1.00, 1.00),
-        }),
-    })
-
-    X.bootMake("TextButton", o.base, {
-        Name = "BootInputShield",
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Text = "",
-        AutoButtonColor = false,
-        Active = true,
-        Selectable = false,
-        ZIndex = 10,
-    })
-
-    o.skip = X.bootMake("TextButton", o.base, {
-        Name = "SkipBoot",
-        AnchorPoint = Vector2.new(1, 1),
-        Position = UDim2.new(1, -24, 1, -28),
-        Size = UDim2.fromOffset(96, 48),
-        BackgroundColor3 = palettes.MIDNIGHT.surface2,
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        Text = "Skip  >",
-        TextColor3 = Color3.fromRGB(245, 243, 238),
-        TextSize = 14,
-        Font = Enum.Font.GothamMedium,
-        TextTransparency = 1,
-        AutoButtonColor = false,
-        Active = true,
-        Selectable = true,
-        Visible = false,
-        ZIndex = 11,
-    })
-    X.bootMake("UICorner", o.skip, {
-        CornerRadius = UDim.new(0, 12),
-    })
-    X.bootMake("UIStroke", o.skip, {
-        Color = palettes.MIDNIGHT.secondary,
-        Thickness = 1,
-        Transparency = 1,
+    make("UICorner", o.skip, {CornerRadius = UDim.new(1, 0)})
+    o.skipStroke = make("UIStroke", o.skip, {
+        Color = palettes.MIDNIGHT.secondary, Thickness = 1, Transparency = 1,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
     })
-
     X.bootConnect(o.skip.Activated, X.bootSkip)
-
-    X.bootV2Build()
 
     overlay.Parent = playerGui
 end
@@ -6374,291 +6020,231 @@ function X.bootStatus(elapsed)
     end
 end
 
-function X.bootV2Draw(elapsed, fade)
+
+-- -----------------------------------------------------------------------------
+-- DRAW (single authoritative pass)
+-- -----------------------------------------------------------------------------
+function X.bootDraw(e, fade, dt)
     local b = X.boot
     local o = b.objects
-    local v = o.v2
-    if not v then return end
-
-    local ease = X.bootEase
-    local envelope = 1 - fade
-
-    -- Same viewport source as the existing boot tick, including its fallback.
-    local viewport = o.base.AbsoluteSize
-    if viewport.X <= 0 or viewport.Y <= 0 then
-        viewport = bounds.AbsoluteSize
-    end
-    local width = math.max(1, viewport.X)
-    local height = math.max(1, viewport.Y)
-
-    -- No 0.5 scale floor: exceptionally small viewports must still fit.
-    -- Skip remains outside this scaled composition at its existing 96x48.
-    local scale = math.clamp(
-        math.min((width - 32) / 520, (height - 112) / 280),
-        0.01,
-        1
-    )
-    o.centerScale.Scale = scale
-
-    local seed = ease((elapsed - 0.40) / 0.16)
-    local bloom = ease((elapsed - 0.48) / 0.45)
-    local night = ease((elapsed - 0.72) / 0.76)
-    local title = ease((elapsed - 1.50) / 0.62)
-    local subtitle = ease((elapsed - 2.00) / 0.42)
-    local statusGain = ease((elapsed - 2.50) / 0.25)
-    local awakening = ease((elapsed - 0.96) / 0.20)
-        * (1 - ease((elapsed - 1.35) / 0.28))
-
-    local status, target = X.bootStatus(elapsed)
-    local ready = status == "READY"
-
-    -- Readiness changes the payoff, not the boot lifecycle.
-    local payoff = ready and ease((elapsed - 4.00) / 0.28) or 0
-    local sweepTravel = ease((elapsed - 4.40) / 0.60)
-    local sweepGain = ease((elapsed - 4.40) / 0.12)
-        * (1 - ease((elapsed - 4.88) / 0.12))
-    local sweepX = -1.5 + 3 * sweepTravel
+    local fx = X.bootFx
+    local win = fx.win
+    local live = 1 - fade
 
     local cool = Color3.fromRGB(131, 183, 255)
     local warm = Color3.fromRGB(255, 244, 219)
 
-    -- A deliberately broad response envelope, not a pixel collision test
-    -- against Roblox's aspect-dependent UIGradient projection.
-    local function illumination(x, y)
-        local distance = (x - 0.5) - 0.35 * (y - 0.5) - sweepX
-        return math.exp(-distance * distance / 0.024) * sweepGain
+    local viewport = o.root.AbsoluteSize
+    if viewport.X <= 0 or viewport.Y <= 0 then viewport = bounds.AbsoluteSize end
+    local w = math.max(1, viewport.X)
+    local h = math.max(1, viewport.Y)
+    o.centerScale.Scale = math.clamp(math.min((w - 32) / 560, (h * 0.48) / 236), 0.35, 1)
+
+    o.root.GroupTransparency = fade
+
+    local status, target = X.bootStatus(e)
+    local ready = status == "READY"
+    local payoff = ready and win(e, 4.00, 0.28) or 0
+
+    -- warp field
+    local warp = win(e, 0.25, 0.35) * (1 - win(e, 1.25, 0.55))
+    local speed = 4 + 300 * warp
+    local stretch = 0.2 + speed * 0.045
+    local depth = fx.WARPDEPTH
+    o.stars.ImageTransparency = 1 - win(e, 0, 0.35) * (1 - 0.45 * win(e, 1.9, 0.8))
+
+    for _, s in ipairs(o.warp) do
+        s.z = s.z + speed * dt
+        if s.z > -1 then s.z = s.z - depth end
+        s.part.Size = Vector3.new(0.09, 0.09, stretch)
+        s.part.CFrame = CFrame.new(s.x, s.y, s.z - stretch * 0.5)
+        s.part.Transparency = 1 - math.clamp((s.z + depth) / 90, 0, 1)
     end
 
-    local titleY = 0.46 + (86 - 140) * scale / height
-    local titleLight = illumination(0.5, titleY)
+    local shake = 0.05 * warp
+    o.starsCam.FieldOfView = 70 + 28 * warp
+    o.starsCam.CFrame = CFrame.new(math.sin(e * 37) * shake, math.cos(e * 29) * shake, 0)
+        * CFrame.Angles(0, 0, math.rad(6) * warp * math.sin(e * 1.7))
 
-    o.night.BackgroundTransparency = 1 - 0.94 * night * envelope
-    v.edges.BackgroundTransparency = 1 - 0.72 * night * envelope
+    local flash = win(e, 1.36, 0.06) * (1 - win(e, 1.44, 0.35))
+    o.flash.BackgroundTransparency = 1 - 0.35 * flash * live
 
-    for index, entry in ipairs(o.ribbons) do
-        local phase = elapsed * (2 * math.pi / entry.period) + entry.phase
-        local wave = math.sin(phase)
-        local opening = 0.58 + 0.42 * night
-        entry.object.Position = UDim2.fromScale(
-            0.5 + (entry.x - 0.5) * opening
-                + entry.drift * 0.18 * wave,
-            0.5 + 0.018 * math.cos(phase * 0.7)
-        )
-        entry.object.Size = UDim2.fromScale(0.55, 1.8)
-        entry.object.BackgroundTransparency = 1
-            - (0.11 + 0.025 * index)
-                * night * envelope * (0.86 + 0.14 * wave)
+    -- emblem
+    local gemIn = win(e, 1.35, 0.5)
+    local dolly = fx.outExpo((e - 1.35) / 1.1)
+    local dist = 46 - 35 * dolly
+    local lift = (0.5 - fx.GEMSCREENY) * 2 * math.tan(math.rad(20)) * dist
+    o.coreCam.CFrame = CFrame.new(0, -lift, dist)
+    o.core.ImageTransparency = 1 - gemIn
+
+    local spin = e * 0.55 + 2.4 * (1 - dolly)
+    local gemCF = CFrame.Angles(0.42, spin, 0)
+    for _, g in ipairs(o.gem) do
+        g.part.CFrame = gemCF * g.offset
+    end
+    local heartPulse = 0.5 + 0.5 * math.sin(e * 3.1)
+    o.heart.Color = cool:Lerp(warm, math.clamp(0.25 * heartPulse + payoff, 0, 1))
+    o.heart.Size = Vector3.one * (0.62 + 0.1 * heartPulse + 0.18 * payoff)
+
+    local ringA = CFrame.Angles(math.rad(72), 0, math.rad(18)) * CFrame.Angles(0, e * 0.9, 0)
+    local ringB = CFrame.Angles(math.rad(-64), 0, math.rad(-24)) * CFrame.Angles(0, -e * 0.7, 0)
+    for _, r in ipairs(o.rings) do
+        r.part.CFrame = (r.ring == 1 and ringA or ringB) * r.offset
     end
 
-    for index, shaft in ipairs(v.shafts) do
-        local x = 0.22 + (index - 1) * 0.28
-        shaft.Position = UDim2.fromScale(
-            x + 0.012 * math.sin(elapsed * 0.35 + index),
-            0.5
-        )
-        shaft.BackgroundTransparency = 1
-            - 0.035 * night * envelope
-                * (0.8 + 0.2 * math.sin(elapsed * 0.7 + index))
+    -- flare
+    local breathe = 0.8 + 0.2 * math.sin(e * 2.1)
+    local flareGain = math.clamp(gemIn * breathe + 0.8 * flash + 0.5 * payoff, 0, 1.4)
+    o.flareCore.Size = UDim2.new(0.25 + 0.65 * gemIn + 0.2 * payoff, 0, 0, 2)
+    o.flareCore.BackgroundTransparency = 1 - math.min(1, 0.75 * flareGain) * live
+    o.flareBand.BackgroundTransparency = 1 - 0.10 * flareGain * live
+    o.flareDot.Size = UDim2.fromOffset(70 + 40 * payoff + 10 * breathe, 70 + 40 * payoff + 10 * breathe)
+    o.flareDot.BackgroundColor3 = cool:Lerp(warm, payoff)
+    o.flareDot.BackgroundTransparency = 1 - 0.14 * flareGain * live
+    for i, ray in ipairs(o.rays) do
+        ray.Rotation = i * 22.5 + e * 6
+        ray.Size = UDim2.fromOffset(2, 200 + 80 * payoff + 30 * math.sin(e * 1.3 + i))
+        ray.BackgroundTransparency = 1 - (0.10 + 0.08 * payoff) * gemIn * live
     end
 
-    for index, entry in ipairs(o.blooms) do
-        local diameter = (7 + index * 7)
-            * (0.35 + 1.1 * bloom + 0.8 * title)
-        entry.object.Size = UDim2.fromOffset(diameter, diameter)
-        entry.object.BackgroundColor3 = cool:Lerp(warm, titleLight)
-        entry.object.BackgroundTransparency = 1
-            - (0.045 + 0.022 * (8 - index))
-                * bloom * (1 - 0.80 * title) * envelope
+    local ringT = math.clamp((e - 4.0) / 0.9, 0, 1)
+    if ready and ringT > 0 and ringT < 1 then
+        local d = 40 + 560 * fx.outExpo(ringT)
+        o.shock.Size = UDim2.fromOffset(d, d)
+        o.shockStroke.Transparency = 1 - 0.7 * (1 - ringT) * live
+    else
+        o.shockStroke.Transparency = 1
     end
 
-    o.point.BackgroundTransparency =
-        1 - seed * (1 - title) * envelope
-    o.point.Size = UDim2.fromOffset(
-        2 + 1.4 * bloom,
-        2 + 1.4 * bloom
-    )
+    -- title
+    local glyphs = fx.GLYPHS
+    local shineX
+    if e < 3.5 then
+        shineX = -2 + 4 * win(e, 2.05, 0.8)
+    else
+        shineX = -2 + 4 * win(e, 4.40, 0.6)
+    end
 
-    o.flare.Size = UDim2.fromOffset(
-        16 + 245 * bloom + 34 * payoff,
-        1
-    )
-    o.flare.BackgroundColor3 = cool:Lerp(warm, titleLight)
-    o.flare.BackgroundTransparency = 1
-        - bloom * (0.58 - 0.39 * title + 0.18 * payoff) * envelope
-    v.vertical.BackgroundTransparency = 1
-        - 0.44 * bloom * (1 - title) * envelope
-
-    v.awakening.TextTransparency = 1 - 0.72 * awakening * envelope
-
-    -- Displacement and size settle monotonically: no elastic bounce.
-    -- TextSize is an integer property, so the interpolated size is rounded.
-    local titlePosition = UDim2.fromOffset(0, 38 + 15 * (1 - title))
-    local titleSize = math.round(98 - 7 * (1 - title))
-    o.title.Position = titlePosition
-    o.title.TextSize = titleSize
-    o.title.TextTransparency = 1 - title * envelope
-
-    local prelight = ease((elapsed - 1.34) / 0.26)
-    v.titleGlow.Position = titlePosition
-    v.titleGlow.TextSize = titleSize + 2
-    v.titleGlow.TextColor3 = cool:Lerp(warm, titleLight)
-    v.titleGlow.TextTransparency = 1
-        - prelight * (0.16 * (1 - title) + 0.055 + 0.10 * titleLight)
-            * envelope
-    v.titleGlow.TextStrokeTransparency = 1
-        - prelight * (0.10 + 0.10 * titleLight) * envelope
-
-    v.titleLight.Position = titlePosition
-    v.titleLight.TextSize = titleSize
-    v.titleLight.TextTransparency =
-        1 - 0.72 * titleLight * title * envelope
-
-    o.subtitle.Position = UDim2.fromOffset(0, 145 + 5 * (1 - subtitle))
-    o.subtitle.TextTransparency = 1 - 0.90 * subtitle * envelope
-    o.subtitle.TextColor3 = Color3.fromRGB(192, 209, 237):Lerp(
-        warm, math.clamp(titleLight + 0.15 * payoff, 0, 1)
-    )
-
-    -- Starfield animation: twinkle, gentle drift, sweep response.
-    for index, entry in ipairs(o.stars) do
-        local depth = entry.depth or 0.5
-        local phase = elapsed * (0.22 + depth * 0.2) + entry.phase
-        local x = entry.x + math.sin(phase) * 0.006 * depth
-        local y = entry.y + math.cos(phase * 0.85) * 0.009 * depth
-        local response = illumination(x, y)
-        local breathing = 0.55 + 0.45 * math.sin(
-            elapsed * entry.twinkle + entry.phase
-        )
-        local gain = night * envelope
-        local brightness
-        if entry.kind == "far" then
-            brightness = (0.18 * depth * breathing + 0.35 * response) * gain
-        else
-            brightness = (0.34 * depth * breathing + 0.72 * response) * gain
+    for i, L in ipairs(o.letters) do
+        local lockAt = 1.70 + (i - 1) * 0.12
+        local appear = win(e, 1.52 + (i - 1) * 0.06, 0.18)
+        local locked = e >= lockAt
+        local char = L.char
+        if not locked then
+            local idx = ((math.floor(e * 24) + i * 7) * 37 + i * 11) % #glyphs + 1
+            char = string.sub(glyphs, idx, idx)
         end
-        brightness = math.clamp(brightness, 0, 1)
+        local settle = locked and fx.outExpo((e - lockAt) / 0.45) or 0
+        local lockFlash = locked and math.exp(-(e - lockAt) * 9) or 0
 
-        entry.object.Position = UDim2.fromScale(
-            x + 0.002 * response * depth,
-            y - 0.003 * response * depth
-        )
+        local spacing = 150 - 64 * settle
+        local pos = UDim2.new(0.5, (i - 2) * spacing, 0, 64 + 6 * (1 - settle))
+        local alpha = appear * live
+        local split = 14 * (1 - settle) * appear
 
-        local tint = cool:Lerp(warm, response * 0.85)
-        for _, arm in ipairs(entry.arms) do
-            arm.BackgroundColor3 = tint
-            arm.BackgroundTransparency = 1 - brightness
-        end
+        L.main.Text = char
+        L.main.Position = pos
+        L.main.TextTransparency = 1 - alpha * (locked and 1 or 0.5)
 
-        local halo = v.halos[index]
-        if halo then
-            halo.BackgroundColor3 = tint
-            halo.BackgroundTransparency = 1
-                - (0.02 + 0.14 * response) * gain
-        end
+        L.red.Text = char
+        L.red.Position = pos + UDim2.fromOffset(-split, 0)
+        L.red.TextTransparency = 1 - 0.5 * alpha * (1 - settle)
+
+        L.cyan.Text = char
+        L.cyan.Position = pos + UDim2.fromOffset(split, 0)
+        L.cyan.TextTransparency = 1 - 0.5 * alpha * (1 - settle)
+
+        L.glow.Text = char
+        L.glow.Position = pos
+        L.glow.TextColor3 = cool:Lerp(warm, payoff)
+        L.glow.TextTransparency = 1 - (0.06 + 0.35 * lockFlash + 0.06 * payoff) * alpha
+        L.glow.TextStrokeTransparency = 1 - (0.10 + 0.4 * lockFlash) * alpha
+
+        L.shine.Text = char
+        L.shine.Position = pos
+        L.shine.TextTransparency = 1 - 0.85 * alpha * (locked and 1 or 0)
+        L.shineGrad.Offset = Vector2.new(shineX - (i - 2) * 0.55, 0)
     end
 
-    -- Nebula soft discs: slow drift + night fade-in.
-    for _, entry in ipairs(o.nebulae) do
-        local gain = night * envelope
-        if entry.isRoot then
-            local px = entry.x + entry.dx * math.sin(elapsed * 0.12 + entry.phase)
-            local py = entry.y + entry.dy * math.cos(elapsed * 0.10 + entry.phase)
-            entry.object.Position = UDim2.fromScale(px, py)
-        else
-            entry.object.BackgroundTransparency = 1
-                - (1 - entry.baseAlpha) * 0.55 * gain
-        end
+    -- subtitle
+    local typed = math.clamp((e - 2.05) / 0.55, 0, 1)
+    o.subtitle.MaxVisibleGraphemes = math.floor(typed * #o.subtitleText + 0.5)
+    o.subtitle.TextTransparency = 1 - 0.9 * win(e, 2.05, 0.15) * live
+    o.subtitle.TextColor3 = Color3.fromRGB(192, 209, 237):Lerp(warm, 0.6 * payoff)
+    local ruleLen = 92 * X.bootEase((e - 2.35) / 0.5)
+    for _, r in ipairs({o.ruleL, o.ruleR}) do
+        r.Size = UDim2.fromOffset(ruleLen, 1)
+        r.BackgroundTransparency = 1 - 0.7 * live
     end
 
-    -- Shooting stars: brief streaks on a fixed schedule.
-    for _, streak in ipairs(o.streaks) do
-        local localT = elapsed - streak.t0
-        local u = localT / streak.duration
-        if u >= 0 and u <= 1 then
-            local easeU = u * u * (3 - 2 * u)
-            local x = streak.x0 + (streak.x1 - streak.x0) * easeU
-            local y = streak.y0 + (streak.y1 - streak.y0) * easeU
-            -- Fade in then out within the streak window.
-            local edge = math.min(u / 0.18, (1 - u) / 0.28, 1)
-            local alpha = edge * edge * night * envelope
-            streak.object.Position = UDim2.fromScale(x, y)
-            streak.object.BackgroundTransparency = 1 - 0.92 * alpha
-            streak.object.Visible = true
-        else
-            streak.object.BackgroundTransparency = 1
-        end
+    -- status and progress
+    local statusGain = win(e, 2.50, 0.25)
+    local p = o.prog
+    local motion = X.bootEase((e - p.at) / 0.34)
+    local shown = p.from + (p.target - p.from) * motion
+    if target ~= p.target then
+        p.from = math.min(shown, target)
+        p.target = target
+        p.at = e
+        shown = p.from
     end
-
-    -- Smooth each real checkpoint advance without advancing beyond it.
-    local motion = ease((elapsed - v.progressAt) / 0.34)
-    local shown = v.progressFrom
-        + (v.progressTarget - v.progressFrom) * motion
-
-    if target ~= v.progressTarget then
-        v.progressFrom = math.min(shown, target)
-        v.progressTarget = target
-        v.progressAt = elapsed
-        shown = v.progressFrom
-    end
-    v.progress = math.min(shown, target)
-
-    local pulse = target > 0
-        and math.exp(-math.max(0, elapsed - v.progressAt) * 8)
-        or 0
+    shown = math.min(shown, target)
+    local tickPulse = target > 0 and math.exp(-math.max(0, e - p.at) * 8) or 0
 
     o.status.Text = status
     o.status.TextSize = ready and 15 or 12
+    o.status.Font = ready and Enum.Font.GothamBold or Enum.Font.Gotham
     o.status.TextColor3 = ready and warm or Color3.fromRGB(183, 200, 224)
-    o.status.TextTransparency = 1 - statusGain * envelope
+    o.status.TextTransparency = 1 - statusGain * live
 
-    o.track.BackgroundTransparency = 1 - 0.25 * statusGain * envelope
-    o.progress.Size = UDim2.fromScale(v.progress, 1)
-    o.progress.BackgroundTransparency = 1 - 0.50 * statusGain * envelope
-
-    local markerPosition = UDim2.fromScale(v.progress, 0.5)
-    o.diamond.Position = markerPosition
-    o.diamond.Size = UDim2.fromOffset(5 + pulse, 5 + pulse)
-    o.diamond.BackgroundTransparency =
-        1 - 0.94 * statusGain * envelope
-
-    v.trail.Position = markerPosition
-    v.trail.Size = UDim2.fromOffset(math.min(58, 290 * v.progress), 2)
-    v.trail.BackgroundTransparency = 1 - 0.32 * statusGain * envelope
-
-    v.markerLight.Position = markerPosition
-    v.markerLight.BackgroundTransparency = 1
-        - (0.16 + 0.22 * pulse + 0.07 * payoff) * statusGain * envelope
-
-    o.sweepGradient.Offset = Vector2.new(sweepX, 0)
-    v.sweepOuterGradient.Offset = Vector2.new(sweepX, 0)
-    o.sweep.BackgroundTransparency =
-        1 - 0.58 * sweepGain * envelope
-    v.sweepOuter.BackgroundTransparency =
-        1 - 0.16 * sweepGain * envelope
-
-    local skipGain = ease((elapsed - 0.50) / 0.25)
-    o.skip.BackgroundTransparency = 1 - 0.15 * skipGain * envelope
-    if v.skipStroke then
-        v.skipStroke.Transparency = 1 - 0.25 * skipGain * envelope
+    o.track.BackgroundTransparency = 1 - 0.22 * statusGain * live
+    o.fill.Size = UDim2.fromScale(shown, 1)
+    o.fill.BackgroundTransparency = 1 - 0.85 * statusGain * live
+    for k, notch in ipairs(o.notches) do
+        local passed = shown >= k / 6 - 1e-3
+        notch.BackgroundTransparency = 1 - (passed and 0.8 or 0.25) * statusGain * live
     end
+    local headPos = UDim2.fromScale(shown, 0.5)
+    o.head.Position = headPos
+    o.head.Size = UDim2.fromOffset(5 + 2 * tickPulse, 5 + 2 * tickPulse)
+    o.head.BackgroundTransparency = 1 - 0.95 * statusGain * live
+    o.headGlow.Position = headPos
+    o.headGlow.BackgroundTransparency = 1 - (0.2 + 0.35 * tickPulse + 0.1 * payoff) * statusGain * live
+
+    -- sweep and letterbox
+    local sweepX = -1.5 + 3 * win(e, 4.40, 0.60)
+    local sweepGain = win(e, 4.40, 0.10) * (1 - win(e, 4.90, 0.10))
+    o.sweepGradient.Offset = Vector2.new(sweepX, 0)
+    o.sweep.BackgroundTransparency = 1 - 0.55 * sweepGain * live
+
+    local bar = 0.11 * win(e, 0.15, 0.5) * (1 - win(e, 4.30, 0.6))
+    o.barTop.Size = UDim2.fromScale(1, bar)
+    o.barBottom.Size = UDim2.fromScale(1, bar)
+
+    -- skip
+    local skipGain = win(e, 0.50, 0.25)
+    o.skip.Visible = e >= 0.50 and fade < 1
+    o.skip.BackgroundTransparency = 1 - 0.25 * skipGain * live
+    o.skip.TextTransparency = 1 - 0.92 * skipGain * live
+    o.skipStroke.Transparency = 1 - 0.35 * skipGain * live
+    o.skip.Text = b.skipAt and "Opening…" or "Skip  ›"
 end
 
+-- -----------------------------------------------------------------------------
+-- TICK / START
+-- -----------------------------------------------------------------------------
 function X.bootTick()
     local b = X.boot
-    if not b.active or not b.running then
-        return
-    end
+    if not b.active or not b.running then return end
 
     if not S.alive then
         X.bootDestroy()
         return
     end
-
     if S.closing or not gui.Enabled then
         X.bootFinish(false)
         return
     end
-
     if not b.overlay or not b.overlay:IsDescendantOf(playerGui) then
         error("Boot overlay was removed.")
     end
@@ -6666,23 +6252,14 @@ function X.bootTick()
         error("Existing shell was removed.")
     end
 
-    -- `now` is the real wall clock and always advances. Two clocks are kept
-    -- deliberately separate:
-    --   presentation clock (`elapsed`): freezes at the skip timestamp, so the
-    --     cinematic holds its current frame once Skip is pressed;
-    --   release clock (`now - b.skipAt`): keeps running, so the skip dissolve
-    --     always completes and bootFinish is always reached.
     local now = os.clock()
     local presentationNow = b.skipAt or now
-    -- Presentation time in storyboard seconds (real seconds / pace).
     local elapsed = math.max(0, presentationNow - b.startedAt) / b.pace
     local fade = X.bootEase((elapsed - 5.00) / 0.30)
-
     if b.skipAt then
         local skipProgress = math.clamp((now - b.skipAt) / b.skipDuration, 0, 1)
         fade = math.max(fade, X.bootEase(skipProgress))
     end
-
     b.fade = fade
 
     if (elapsed >= 5.00 or b.skipAt ~= nil) and not b.revealing then
@@ -6690,118 +6267,11 @@ function X.bootTick()
         shell.Visible = true
     end
 
-    local o = b.objects
-    local viewport = o.base.AbsoluteSize
-    if viewport.X <= 0 or viewport.Y <= 0 then
-        viewport = bounds.AbsoluteSize
-    end
+    local last = b.lastElapsed or elapsed
+    local dt = math.clamp(elapsed - last, 0, 0.1)
+    b.lastElapsed = elapsed
 
-    o.centerScale.Scale = math.clamp(
-        math.min((viewport.X - 32) / 520, (viewport.Y - 120) / 280),
-        0.50,
-        1
-    )
-
-    local visibleEnvelope = 1 - fade
-    o.base.BackgroundTransparency = fade
-
-    local nightGain = X.bootEase((elapsed - 0.85) / 0.55)
-    local lightGain = X.bootEase((elapsed - 0.50) / 0.45)
-    local titleGain = X.bootEase((elapsed - 1.50) / 0.45)
-    local subtitleGain = X.bootEase((elapsed - 2.00) / 0.35)
-    local statusGain = X.bootEase((elapsed - 2.50) / 0.20)
-
-    o.night.BackgroundTransparency =
-        1 - nightGain * visibleEnvelope
-
-    for _, entry in ipairs(o.ribbons) do
-        local wave = math.sin(elapsed / entry.period + entry.phase)
-        entry.object.Position = UDim2.fromScale(
-            entry.x + entry.drift * 0.50 * wave,
-            0.5
-        )
-        entry.object.BackgroundTransparency =
-            1 - (1 - entry.alpha)
-                * nightGain
-                * visibleEnvelope
-                * (0.78 + 0.22 * (0.5 + 0.5 * wave))
-    end
-
-    for _, entry in ipairs(o.motes) do
-        local driftX = math.sin(elapsed * 0.45 + entry.phase) * 0.010
-        local driftY = math.cos(elapsed * 0.35 + entry.phase) * 0.010
-        local breathe =
-            0.65 + 0.35 * (
-                0.5 + 0.5 * math.sin(elapsed * 1.25 + entry.phase)
-            )
-
-        entry.object.Position = UDim2.fromScale(
-            entry.x + driftX,
-            entry.y + driftY
-        )
-        entry.object.BackgroundTransparency =
-            1 - 0.90 * nightGain * visibleEnvelope * breathe
-    end
-
-    for _, entry in ipairs(o.blooms) do
-        entry.object.BackgroundTransparency =
-            1 - lightGain
-                * entry.strength
-                * (1 - 0.72 * titleGain)
-                * visibleEnvelope
-    end
-
-    o.point.BackgroundTransparency =
-        1 - lightGain * (1 - titleGain) * visibleEnvelope
-
-    o.flare.BackgroundTransparency =
-        1 - 0.86 * lightGain * visibleEnvelope
-
-    o.title.TextTransparency =
-        1 - titleGain * visibleEnvelope
-    o.title.Position = UDim2.fromOffset(
-        0,
-        38 + 8 * (1 - titleGain)
-    )
-
-    o.subtitle.TextTransparency =
-        1 - subtitleGain * visibleEnvelope
-    o.status.TextTransparency =
-        1 - statusGain * visibleEnvelope
-
-    local status, progress = X.bootStatus(elapsed)
-    o.status.Text = status
-
-    o.track.BackgroundTransparency =
-        1 - 0.72 * statusGain * visibleEnvelope
-    o.progress.Size = UDim2.fromScale(progress, 1)
-    o.progress.BackgroundTransparency =
-        1 - 0.95 * statusGain * visibleEnvelope
-    o.diamond.Position = UDim2.fromScale(progress, 0.5)
-    o.diamond.BackgroundTransparency =
-        1 - 0.98 * statusGain * visibleEnvelope
-
-    local sweepProgress = X.bootEase((elapsed - 4.40) / 0.60)
-    local sweepEnvelope =
-        X.bootEase((elapsed - 4.40) / 0.10)
-        * (1 - X.bootEase((elapsed - 4.90) / 0.10))
-
-    o.sweepGradient.Offset = Vector2.new(
-        -1.5 + 3 * sweepProgress,
-        0
-    )
-    o.sweep.BackgroundTransparency =
-        1 - 0.92 * sweepEnvelope
-
-    local skipGain = X.bootEase((elapsed - 0.50) / 0.25)
-    o.skip.Visible = elapsed >= 0.50 and fade < 1
-    o.skip.BackgroundTransparency =
-        1 - 0.30 * skipGain * visibleEnvelope
-    o.skip.TextTransparency =
-        1 - 0.92 * skipGain * visibleEnvelope
-    o.skip.Text = b.skipAt and "Opening" or "Skip  >"
-
-    X.bootV2Draw(elapsed, fade)
+    X.bootDraw(elapsed, fade, dt)
 
     if fade >= 1 or elapsed >= b.duration then
         X.bootFinish(false)
@@ -6809,22 +6279,14 @@ function X.bootTick()
 end
 
 function X.bootTickSafely()
-    if not X.boot.active or not X.boot.running then
-        return
-    end
-
+    if not X.boot.active or not X.boot.running then return end
     local ok, failure = xpcall(X.bootTick, debug.traceback)
-    if not ok then
-        X.bootFail(failure)
-    end
+    if not ok then X.bootFail(failure) end
 end
 
 function X.bootStart()
     local b = X.boot
-
-    if not S.alive or not b.active or b.running then
-        return
-    end
+    if not S.alive or not b.active or b.running then return end
 
     if S.faulted or presentationFailed then
         X.bootFinish(true)
@@ -6840,19 +6302,15 @@ function X.bootStart()
         X.bootBuild()
 
         b.startedAt = os.clock()
+        b.lastElapsed = nil
         b.running = true
         b.fade = 0
 
         X.bootTick()
-
-        if b.overlay then
-            b.overlay.Enabled = true
-        end
+        if b.overlay then b.overlay.Enabled = true end
     end, debug.traceback)
 
-    if not ok then
-        X.bootFail(failure)
-    end
+    if not ok then X.bootFail(failure) end
 end
 
 cleanup = function(destroyGui)
