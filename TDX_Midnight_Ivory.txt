@@ -1128,36 +1128,70 @@ end
 -- The persistent theme selector remains usable during a reveal.
 local themeBar = make("Frame", shell, {
     Size = UDim2.new(1, 0, 0, 50),
-    BackgroundColor3 = Color3.fromRGB(20, 28, 39),
-    BorderSizePixel = 0,
-    ZIndex = 30,
+    BackgroundColor3 = Color3.fromRGB(14, 20, 30),
+    BackgroundTransparency = 0.06,
+    BorderSizePixel = 0, ZIndex = 30,
 })
-corner(themeBar, 12)
-stroke(themeBar, Color3.fromRGB(90, 107, 122), 0.55)
+corner(themeBar, 14)
+stroke(themeBar, Color3.fromRGB(90, 107, 122), 0.6)
+
+local themeTrack = make("Frame", themeBar, {
+    Position = UDim2.fromOffset(5, 5), Size = UDim2.new(1, -10, 1, -10),
+    BackgroundTransparency = 1, ZIndex = 31,
+})
+local themeIndicator = make("Frame", themeTrack, {
+    Size = UDim2.fromScale(1 / 3, 1),
+    BackgroundColor3 = Color3.fromRGB(70, 110, 220),
+    BorderSizePixel = 0, ZIndex = 31,
+})
+corner(themeIndicator, 10)
+local indicatorStroke = stroke(themeIndicator, Color3.new(1, 1, 1), 0.75)
+make("UIGradient", themeIndicator, {
+    Rotation = 90,
+    Transparency = NumberSequence.new(0, 0.25),
+})
+
+local THEMEORDER = {MIDNIGHT = 1, IVORY = 2, AUTO = 3}
+local THEMETINT = {
+    MIDNIGHT = Color3.fromRGB(70, 110, 220),
+    IVORY = Color3.fromRGB(198, 162, 96),
+    AUTO = Color3.fromRGB(64, 160, 150),
+}
 
 local themeButtons = {}
 for index, entry in ipairs({
-    {"MIDNIGHT", "Midnight"},
-    {"IVORY", "Ivory"},
-    {"AUTO", "Automatic"},
+    {"MIDNIGHT", "Midnight"}, {"IVORY", "Ivory"}, {"AUTO", "Automatic"},
 }) do
-    local object = make("TextButton", themeBar, {
-        Position = UDim2.new((index - 1) / 3, 5, 0, 3),
-        Size = UDim2.new(1 / 3, -10, 0, 44),
-        BackgroundColor3 = Color3.fromRGB(31, 42, 56),
-        BorderSizePixel = 0,
-        Text = entry[2],
-        TextSize = 12,
-        Font = Enum.Font.GothamMedium,
-        TextColor3 = Color3.fromRGB(216, 226, 239),
-        AutoButtonColor = true,
-        ZIndex = 31,
+    local object = make("TextButton", themeTrack, {
+        Position = UDim2.fromScale((index - 1) / 3, 0),
+        Size = UDim2.fromScale(1 / 3, 1),
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Text = entry[2], TextSize = 12, Font = Enum.Font.GothamMedium,
+        TextColor3 = Color3.fromRGB(150, 164, 184),
+        AutoButtonColor = false, ZIndex = 32,
     })
-    corner(object, 9)
     themeButtons[entry[1]] = object
     connect(object.Activated, function()
+        X.setThemeIndicator(entry[1])
         if requestTheme then requestTheme(entry[1]) end
     end)
+end
+
+function X.setThemeIndicator(mode)
+    local i = THEMEORDER[mode]
+    if not i then return end
+    local info = TweenInfo.new(0.34, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    replaceTween(themeIndicator, themeIndicator, info, {
+        Position = UDim2.fromScale((i - 1) / 3, 0),
+        BackgroundColor3 = THEMETINT[mode],
+    })
+    for key, object in pairs(themeButtons) do
+        local active = key == mode
+        object.Font = active and Enum.Font.GothamBold or Enum.Font.GothamMedium
+        replaceTween(object, object, TweenInfo.new(0.2), {
+            TextColor3 = active and Color3.new(1, 1, 1) or Color3.fromRGB(150, 164, 184),
+        })
+    end
 end
 
 local viewHost = make("Frame", shell, {
@@ -2405,189 +2439,296 @@ end
 constructMidnight()
 constructIvory()
 
+local EXTHEADER = 54
+local EXTINNER = 12
+
+function X.layoutExtension(v, animate)
+    if not v.sections then return end
+    local y = 0
+    local info = TweenInfo.new(0.28, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    for _, s in ipairs(v.sections) do
+        local shown = s.key ~= "activity" or X.timelineOpen == true
+        set(s.card, "Visible", shown)
+        if shown then
+            local h = EXTHEADER + (s.open and (8 + s.y + 6) or 0)
+            local pos = UDim2.fromOffset(0, y)
+            local size = UDim2.new(1, 0, 0, h)
+            if animate and S.alive then
+                replaceTween(s.card, s.card, info, {Position = pos, Size = size})
+                replaceTween(s.chevron, s.chevron, info, {Rotation = s.open and 90 or 0})
+            else
+                set(s.card, "Position", pos)
+                set(s.card, "Size", size)
+                set(s.chevron, "Rotation", s.open and 90 or 0)
+            end
+            set(s.rule, "Visible", s.open)
+            y = y + h + 10
+        end
+    end
+    local total = math.max(0, y - 10)
+    local base = v.extensionBase or v.body.CanvasSize.Y.Offset
+    set(v.extension, "Size", UDim2.new(1, -36, 0, total))
+    set(v.body, "CanvasSize", UDim2.fromOffset(0, base + 8 + total + 24))
+end
+
+function X.refreshExtensionBadges(v)
+    for _, s in ipairs(v.sections or {}) do
+        local text = ""
+        if s.key == "targeting" then
+            if X.targeting.job then text = "● RUNNING"
+            elseif X.targeting.uncertain then text = "● CHECK" end
+        elseif s.key == "placement" and X.placement.queue then
+            text = "● PLACING"
+        end
+        if s.badge.Text ~= text then set(s.badge, "Text", text) end
+    end
+end
+
 function X.buildExtensionUI(v)
-    local panel = card(v, v.body, UDim2.fromOffset(18, 0),
-        UDim2.new(1, -36, 0, 402))
+    local C = v.C
+    local mid = v.name == "MIDNIGHT"
+    local INNER = EXTINNER
+    local mono = mid and Enum.Font.Code or Enum.Font.GothamMedium
+
+    local panel = make("Frame", v.body, {
+        Name = "Extension",
+        Position = UDim2.fromOffset(18, 0),
+        Size = UDim2.new(1, -36, 0, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 2,
+    })
     v.extension = panel
+    v.sections = {}
 
-    v.progress = label(panel, "", UDim2.fromOffset(12, 8),
-        UDim2.new(1, -24, 0, 50), 12, v.C.text, Enum.Font.GothamMedium)
+    local function take(s, h, gap)
+        local top = s.y
+        s.y = s.y + h + (gap or 8)
+        return top
+    end
+    local function fullPos(y) return UDim2.fromOffset(INNER, y) end
+    local function fullSize(h) return UDim2.new(1, -INNER * 2, 0, h) end
+    local function leftPos(y) return UDim2.new(0, INNER, 0, y) end
+    local function rightPos(y) return UDim2.new(0.5, 4, 0, y) end
+    local function halfSize(h) return UDim2.new(0.5, -INNER - 4, 0, h) end
 
-    v.latency = label(panel, "", UDim2.fromOffset(12, 60),
-        UDim2.new(1, -24, 0, 46), 10, v.C.muted)
+    local function field(parent, position, size, text, placeholder, textSize, color)
+        local box = make("TextBox", parent, {
+            Position = position, Size = size,
+            BackgroundColor3 = C.surface,
+            BackgroundTransparency = mid and 0.08 or 0.14,
+            BorderSizePixel = 0,
+            Text = text, PlaceholderText = placeholder,
+            ClearTextOnFocus = false,
+            TextColor3 = color or C.text, PlaceholderColor3 = C.muted,
+            TextSize = textSize or 13, Font = Enum.Font.GothamBold,
+            TextXAlignment = Enum.TextXAlignment.Center,
+            TextYAlignment = Enum.TextYAlignment.Center,
+            ZIndex = 5,
+        })
+        corner(box, mid and 7 or 9)
+        local ring = stroke(box, C.border, 0.25)
+        connect(box.Focused, function()
+            replaceTween(ring, ring, TweenInfo.new(0.15),
+                {Color = C.accent, Transparency = 0, Thickness = 1.6})
+        end)
+        connect(box.FocusLost, function()
+            replaceTween(ring, ring, TweenInfo.new(0.22),
+                {Color = C.border, Transparency = 0.25, Thickness = 1})
+        end)
+        return box
+    end
 
-    v.simToggle = button(v, panel, "SIMULATION / OFF",
-        UDim2.fromOffset(12, 112), UDim2.new(1, -24, 0, 44), "simulation")
+    local function caption(parent, text, position, size)
+        local l = label(parent, text, position, size, 8, C.muted, Enum.Font.GothamBold)
+        l.TextWrapped = false
+        return l
+    end
 
-    v.simScenario = button(v, panel, "",
-        UDim2.fromOffset(12, 162), UDim2.new(1, -24, 0, 44), "scenario")
+    local function section(key, index, title, subtitle, open)
+        local s = {key = key, open = open, y = 0}
+        s.card = card(v, panel, UDim2.new(), UDim2.new(1, 0, 0, EXTHEADER))
+        s.card.ClipsDescendants = true
 
-    v.simReset = button(v, panel, "Reset fixture",
-        UDim2.fromOffset(12, 212), UDim2.new(0.5, -18, 0, 44), "simReset")
-    v.simCash = button(v, panel, "+1000 virtual cash",
-        UDim2.new(0.5, 6, 0, 212), UDim2.new(0.5, -18, 0, 44), "simCash")
+        s.toggle = make("TextButton", s.card, {
+            Size = UDim2.new(1, 0, 0, EXTHEADER),
+            BackgroundTransparency = 1, Text = "",
+            AutoButtonColor = false, ZIndex = 6,
+        })
+        label(s.card, string.format("%02d", index), UDim2.fromOffset(INNER, 9),
+            UDim2.fromOffset(24, 18), 10, C.secondary, mono)
+        local t = label(s.card, title, UDim2.fromOffset(INNER + 26, 7),
+            UDim2.new(1, -(INNER + 26 + 120), 0, 22),
+            mid and 12 or 17, C.text, mid and Enum.Font.GothamBold or Enum.Font.Bodoni)
+        t.TextWrapped = false
+        t.TextTruncate = Enum.TextTruncate.AtEnd
+        local sub = label(s.card, subtitle, UDim2.fromOffset(INNER + 26, 29),
+            UDim2.new(1, -(INNER + 26 + 60), 0, 16), 9, C.muted)
+        sub.TextWrapped = false
+        sub.TextTruncate = Enum.TextTruncate.AtEnd
 
-    v.qualityButton = button(v, panel, "",
-        UDim2.fromOffset(12, 262), UDim2.new(1, -24, 0, 44), "quality")
+        s.badge = label(s.card, "", UDim2.new(1, -124, 0, 9),
+            UDim2.fromOffset(84, 18), 8, C.accent, Enum.Font.GothamBold)
+        s.badge.TextXAlignment = Enum.TextXAlignment.Right
+        s.badge.TextWrapped = false
 
-    v.timelineButton = button(v, panel, "Activity / Show",
-        UDim2.fromOffset(12, 312), UDim2.new(0.5, -18, 0, 44), "timeline")
-    v.recoveryButton = button(v, panel, "Recovery",
-        UDim2.new(0.5, 6, 0, 312), UDim2.new(0.5, -18, 0, 44), "recovery")
+        s.chevron = label(s.card, "›", UDim2.new(1, -34, 0, 15),
+            UDim2.fromOffset(22, 24), 20, C.muted, Enum.Font.GothamBold)
+        s.chevron.TextXAlignment = Enum.TextXAlignment.Center
+        s.chevron.Rotation = open and 90 or 0
 
-    v.simNote = label(panel, "", UDim2.fromOffset(12, 360),
-        UDim2.new(1, -24, 0, 34), 9, v.C.muted)
+        s.rule = rule(s.card, UDim2.fromOffset(INNER, EXTHEADER - 1),
+            UDim2.new(1, -INNER * 2, 0, 1), C.border, 0.5)
+        s.content = make("Frame", s.card, {
+            Position = UDim2.fromOffset(0, EXTHEADER + 8),
+            Size = UDim2.new(1, 0, 0, 2000),
+            BackgroundTransparency = 1, ZIndex = 3,
+        })
 
-    rule(panel, UDim2.fromOffset(12, 402),
-        UDim2.new(1, -24, 0, 1), v.C.border, 0.2)
-    label(panel, "BULK TARGETING",
-        UDim2.fromOffset(12, 410), UDim2.new(1, -24, 0, 22),
-        12, v.C.accent, Enum.Font.GothamBold)
-    label(panel, "Choose a tower type, then distribute its targeting modes.",
-        UDim2.fromOffset(12, 434), UDim2.new(1, -24, 0, 18),
-        9, v.C.muted, Enum.Font.GothamMedium)
+        connect(s.toggle.MouseEnter, function()
+            replaceTween(s.chevron, s.chevron, TweenInfo.new(0.15),
+                {TextColor3 = C.accent, Rotation = s.open and 90 or 0})
+        end)
+        connect(s.toggle.MouseLeave, function()
+            replaceTween(s.chevron, s.chevron, TweenInfo.new(0.2),
+                {TextColor3 = C.muted, Rotation = s.open and 90 or 0})
+        end)
+        connect(s.toggle.Activated, function()
+            if T.transition then return end
+            s.open = not s.open
+            X.layoutExtension(v, true)
+        end)
 
-    v.targetTypeButton = button(v, panel, "SCANNING TOWER TYPES...",
-        UDim2.fromOffset(12, 460), UDim2.new(1, -24, 0, 42),
-        "targetType")
+        v.sections[#v.sections + 1] = s
+        return s
+    end
 
-    v.targetInventory = label(panel, "Scanning owned towers...",
-        UDim2.fromOffset(14, 506), UDim2.new(1, -28, 0, 20),
-        9, v.C.muted, Enum.Font.Code)
+    -- 01 SESSION
+    local session = section("session", 1, mid and "TELEMETRY" or "Session",
+        "Progress, latency and render quality", true)
+    local c = session.content
+    local y = take(session, 46, 4)
+    v.progress = label(c, "", fullPos(y), fullSize(46), 12, C.text, Enum.Font.GothamMedium)
+    y = take(session, 34)
+    v.latency = label(c, "", fullPos(y), fullSize(34), 10, C.muted, mono)
+    y = take(session, 42)
+    v.qualityButton = button(v, c, "", fullPos(y), fullSize(42), "quality")
+    y = take(session, 42, 0)
+    v.timelineButton = button(v, c, "Activity / Show", leftPos(y), halfSize(42), "timeline")
+    v.recoveryButton = button(v, c, "Recovery", rightPos(y), halfSize(42), "recovery")
 
-    -- Quantity card: AUTO always means every compatible tower of the chosen type.
-    v.targetCountCard = make("Frame", panel, {
-        Position = UDim2.fromOffset(12, 532),
-        Size = UDim2.new(1, -24, 0, 58),
-        BackgroundColor3 = v.C.surface,
-        BackgroundTransparency = v.name == "MIDNIGHT" and 0.18 or 0.24,
-        BorderSizePixel = 0,
-        ZIndex = 3,
+    -- 02 SIMULATION
+    local sim = section("simulation", 2, mid and "SIMULATION" or "Simulation",
+        "Offline fixture for rehearsing upgrades", false)
+    c = sim.content
+    y = take(sim, 42)
+    v.simToggle = button(v, c, "SIMULATION / OFF", fullPos(y), fullSize(42), "simulation")
+    y = take(sim, 42)
+    v.simScenario = button(v, c, "", fullPos(y), fullSize(42), "scenario")
+    y = take(sim, 42)
+    v.simReset = button(v, c, "Reset fixture", leftPos(y), halfSize(42), "simReset")
+    v.simCash = button(v, c, "+1000 virtual cash", rightPos(y), halfSize(42), "simCash")
+    y = take(sim, 32, 0)
+    v.simNote = label(c, "", fullPos(y), fullSize(32), 9, C.muted)
+
+    -- 03 BULK TARGETING
+    local tgt = section("targeting", 3, mid and "BULK TARGETING" or "Bulk targeting",
+        "Pick a tower type, then distribute its modes", true)
+    c = tgt.content
+    y = take(tgt, 42, 6)
+    v.targetTypeButton = button(v, c, "SCANNING TOWER TYPES...",
+        fullPos(y), fullSize(42), "targetType")
+    y = take(tgt, 18, 8)
+    v.targetInventory = label(c, "Scanning owned towers...",
+        UDim2.fromOffset(INNER + 2, y), fullSize(18), 9, C.muted, mono)
+
+    y = take(tgt, 58, 14)
+    v.targetCountCard = make("Frame", c, {
+        Position = fullPos(y), Size = fullSize(58),
+        BackgroundColor3 = C.surface,
+        BackgroundTransparency = mid and 0.20 or 0.26,
+        BorderSizePixel = 0, ZIndex = 3,
     })
-    corner(v.targetCountCard, 10)
-    stroke(v.targetCountCard, v.C.border, 0.30)
-    label(v.targetCountCard, "TOWERS TO UPDATE",
-        UDim2.fromOffset(10, 7), UDim2.new(1, -154, 0, 17),
-        9, v.C.text, Enum.Font.GothamBold)
+    corner(v.targetCountCard, mid and 9 or 12)
+    stroke(v.targetCountCard, C.border, 0.35)
+    label(v.targetCountCard, "TOWERS TO UPDATE", UDim2.fromOffset(12, 9),
+        UDim2.new(1, -160, 0, 16), 9, C.text, Enum.Font.GothamBold)
     v.targetAmountHint = label(v.targetCountCard, "All compatible towers",
-        UDim2.fromOffset(10, 27), UDim2.new(1, -154, 0, 18),
-        8, v.C.muted, Enum.Font.GothamMedium)
+        UDim2.fromOffset(12, 28), UDim2.new(1, -160, 0, 18), 9, C.muted, Enum.Font.GothamMedium)
     v.targetAmountModeButton = button(v, v.targetCountCard, "AUTO",
-        UDim2.new(1, -142, 0, 10), UDim2.fromOffset(68, 38),
-        "targetAmountMode")
-    v.targetAmountBox = make("TextBox", v.targetCountCard, {
-        Position = UDim2.new(1, -66, 0, 10),
-        Size = UDim2.fromOffset(54, 38),
-        BackgroundColor3 = v.C.surface,
-        BackgroundTransparency = v.name == "MIDNIGHT" and 0.05 or 0.12,
-        BorderSizePixel = 0,
-        Text = tostring(X.targeting.amount),
-        PlaceholderText = "4",
-        ClearTextOnFocus = false,
-        TextColor3 = v.C.text,
-        PlaceholderColor3 = v.C.muted,
-        TextSize = 15,
-        Font = Enum.Font.GothamBold,
-        TextXAlignment = Enum.TextXAlignment.Center,
-        TextYAlignment = Enum.TextYAlignment.Center,
-        ZIndex = 5,
-    })
-    corner(v.targetAmountBox, 8)
-    stroke(v.targetAmountBox, v.C.border, 0.25)
+        UDim2.new(1, -144, 0, 10), UDim2.fromOffset(70, 38), "targetAmountMode")
+    v.targetAmountBox = field(v.targetCountCard, UDim2.new(1, -66, 0, 10),
+        UDim2.fromOffset(54, 38), tostring(X.targeting.amount), "4", 15)
 
-    v.targetSplitHeader = label(panel, "TARGETING MIX  /  100% TOTAL",
-        UDim2.fromOffset(12, 600), UDim2.new(1, -24, 0, 20),
-        10, v.C.accent, Enum.Font.GothamBold)
-    label(panel, "Edit # (towers) or % — either updates the mix. Counts are exact for the current total.",
-        UDim2.fromOffset(12, 620), UDim2.new(1, -24, 0, 16),
-        8, v.C.muted, Enum.Font.GothamMedium)
+    y = take(tgt, 18, 2)
+    v.targetSplitHeader = label(c, "TARGETING MIX  /  100% TOTAL",
+        fullPos(y), fullSize(18), 10, C.accent, Enum.Font.GothamBold)
+    y = take(tgt, 14, 10)
+    caption(c, "Type a tower count (#) or a share (%). Either one updates the mix.",
+        fullPos(y), fullSize(14))
+
+    local modeColors = {
+        Strongest = C.danger, Random = C.secondary, First = C.accent,
+        Last = C.green, Weakest = C.muted,
+    }
+
+    local function requestedTotal()
+        local t = X.targeting
+        if t.amountMode == "AUTO" then
+            local selected = t.type and t.groups[t.type] or {}
+            local values, _, active = X.readTargetAllocation()
+            if values and active then
+                return #X.getCompatibleTargetTowers(selected, active)
+            end
+            return #selected
+        end
+        return math.max(1, math.floor(tonumber(t.amount) or 1))
+    end
+
+    local function formatPct(n)
+        return (string.format("%.2f", n):gsub("0+$", ""):gsub("%.$", ""))
+    end
 
     v.targetSplitBoxes = {}
     v.targetSplitCountBoxes = {}
-    local distributionOrder = {"Strongest", "Random", "First", "Last", "Weakest"}
-    for index, mode in ipairs(distributionOrder) do
+    local gridTop = y
+    local order = {"Strongest", "Random", "First", "Last", "Weakest"}
+    for index, mode in ipairs(order) do
         local row = math.floor((index - 1) / 2)
         local column = (index - 1) % 2
-        local cell = make("Frame", panel, {
-            Position = UDim2.new(column == 0 and 0 or 0.5, column == 0 and 12 or 4,
-                0, 642 + row * 48),
-            Size = UDim2.new(0.5, -18, 0, 42),
-            BackgroundColor3 = v.C.surface,
-            BackgroundTransparency = v.name == "MIDNIGHT" and 0.22 or 0.28,
-            BorderSizePixel = 0,
-            ZIndex = 3,
+        local solo = index == #order
+        local cellY = gridTop + row * 48
+        local cell = make("Frame", c, {
+            Position = solo and fullPos(cellY) or (column == 0 and leftPos(cellY) or rightPos(cellY)),
+            Size = solo and fullSize(40) or halfSize(40),
+            BackgroundColor3 = C.surface,
+            BackgroundTransparency = mid and 0.24 or 0.30,
+            BorderSizePixel = 0, ZIndex = 3,
         })
-        corner(cell, 8)
-        stroke(cell, v.C.border, 0.38)
-        label(cell, string.upper(mode),
-            UDim2.fromOffset(8, 0), UDim2.new(0.40, -6, 1, 0),
-            8, v.C.text, Enum.Font.GothamBold)
+        corner(cell, mid and 8 or 10)
+        stroke(cell, C.border, 0.40)
 
-        -- Editable absolute tower count. Converts to % of the current total so
-        -- Apply still uses the existing percentage → quota path, but the count
-        -- you typed is exact for that total (e.g. 24 of 140).
-        local countBox = make("TextBox", cell, {
-            Position = UDim2.new(0.40, 0, 0, 7),
-            Size = UDim2.new(0.28, -4, 0, 28),
-            BackgroundColor3 = v.C.surface,
-            BackgroundTransparency = v.name == "MIDNIGHT" and 0.02 or 0.10,
-            BorderSizePixel = 0,
-            Text = "0",
-            PlaceholderText = "#",
-            ClearTextOnFocus = false,
-            TextColor3 = v.C.green,
-            PlaceholderColor3 = v.C.muted,
-            TextSize = 12,
-            Font = Enum.Font.GothamBold,
-            TextXAlignment = Enum.TextXAlignment.Center,
-            TextYAlignment = Enum.TextYAlignment.Center,
-            ZIndex = 5,
-        })
-        corner(countBox, 6)
-        stroke(countBox, v.C.border, 0.25)
+        local dot = rule(cell, UDim2.new(0, 9, 0.5, -3), UDim2.fromOffset(6, 6),
+            modeColors[mode] or C.accent)
+        corner(dot, 3)
+        local nameLbl = label(cell, string.upper(mode), UDim2.fromOffset(20, 0),
+            UDim2.new(0.40, -20, 1, 0), 8, C.text, Enum.Font.GothamBold)
+        nameLbl.TextWrapped = false
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
-        local pctBox = make("TextBox", cell, {
-            Position = UDim2.new(0.68, 0, 0, 7),
-            Size = UDim2.new(0.24, -2, 0, 28),
-            BackgroundColor3 = v.C.surface,
-            BackgroundTransparency = v.name == "MIDNIGHT" and 0.02 or 0.10,
-            BorderSizePixel = 0,
-            Text = tostring(X.targeting.allocations[mode] or 0),
-            PlaceholderText = "0",
-            ClearTextOnFocus = false,
-            TextColor3 = v.C.text,
-            PlaceholderColor3 = v.C.muted,
-            TextSize = 11,
-            Font = Enum.Font.GothamBold,
-            TextXAlignment = Enum.TextXAlignment.Center,
-            TextYAlignment = Enum.TextYAlignment.Center,
-            ZIndex = 5,
-        })
-        corner(pctBox, 6)
-        stroke(pctBox, v.C.border, 0.25)
-        label(cell, "%", UDim2.new(0.92, 0, 0, 0),
-            UDim2.new(0.08, -2, 1, 0), 8, v.C.muted, Enum.Font.Code)
+        local countBox = field(cell, UDim2.new(0.40, 0, 0, 6),
+            UDim2.new(0.28, -4, 0, 28), "0", "#", 12, C.green)
+        local pctBox = field(cell, UDim2.new(0.68, 0, 0, 6),
+            UDim2.new(0.24, -2, 0, 28),
+            tostring(X.targeting.allocations[mode] or 0), "0", 11)
+        label(cell, "%", UDim2.new(0.92, 0, 0, 0), UDim2.new(0.08, -2, 1, 0),
+            8, C.muted, Enum.Font.Code).TextXAlignment = Enum.TextXAlignment.Center
 
         v.targetSplitBoxes[mode] = pctBox
         v.targetSplitCountBoxes[mode] = countBox
 
-        local function requestedTotal()
-            local t = X.targeting
-            if t.amountMode == "AUTO" then
-                local selected = t.type and t.groups[t.type] or {}
-                local values, _, active = X.readTargetAllocation()
-                if values and active then
-                    return #X.getCompatibleTargetTowers(selected, active)
-                end
-                return #selected
-            end
-            return math.max(1, math.floor(tonumber(t.amount) or 1))
-        end
-
         connect(pctBox.FocusLost, function()
             if X.targeting.job or X.targeting.uncertain then
-                local stored = X.targeting.allocations[mode] or 0
-                pctBox.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
+                pctBox.Text = formatPct(X.targeting.allocations[mode] or 0)
                 return
             end
             local value = tonumber(pctBox.Text)
@@ -2599,21 +2740,17 @@ function X.buildExtensionUI(v)
             else
                 X.targeting.status = "Invalid " .. mode .. " %. Enter 0–100."
             end
-            local stored = X.targeting.allocations[mode] or 0
-            pctBox.Text = string.format("%.2f", stored):gsub("0+$", ""):gsub("%.$", "")
+            pctBox.Text = formatPct(X.targeting.allocations[mode] or 0)
             X.scanTargetingInventory(true)
         end)
 
         connect(countBox.FocusLost, function()
-            if X.targeting.job or X.targeting.uncertain then
-                return
-            end
+            if X.targeting.job or X.targeting.uncertain then return end
             local count = tonumber(countBox.Text)
             local total = requestedTotal()
             if not count or count ~= count or math.abs(count) == math.huge
                 or count % 1 ~= 0 or count < 0 then
-                X.targeting.status = "Invalid " .. mode
-                    .. " count. Enter a whole number ≥ 0."
+                X.targeting.status = "Invalid " .. mode .. " count. Enter a whole number ≥ 0."
                 X.scanTargetingInventory(true)
                 return
             end
@@ -2630,61 +2767,51 @@ function X.buildExtensionUI(v)
                 X.scanTargetingInventory(true)
                 return
             end
-            local pct = (count / total) * 100
-            X.targeting.allocations[mode] = math.floor(pct * 100 + 0.5) / 100
+            X.targeting.allocations[mode] = math.floor((count / total) * 10000 + 0.5) / 100
             X.targeting.status = string.format(
                 "%s set to %d towers (%.2f%% of %d). Adjust other modes so the total is 100%%.",
                 string.upper(mode), count, X.targeting.allocations[mode], total)
             X.scanTargetingInventory(true)
         end)
     end
+    tgt.y = gridTop + 3 * 48 + 4
 
-    v.targetMixBar = make("Frame", panel, {
-        Position = UDim2.fromOffset(12, 792),
-        Size = UDim2.new(1, -24, 0, 8),
-        BackgroundColor3 = v.C.border,
-        BackgroundTransparency = 0.55,
-        BorderSizePixel = 0,
-        ClipsDescendants = true,
-        ZIndex = 3,
+    y = take(tgt, 8, 6)
+    v.targetMixBar = make("Frame", c, {
+        Position = fullPos(y), Size = fullSize(8),
+        BackgroundColor3 = C.border, BackgroundTransparency = 0.6,
+        BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 3,
     })
-    corner(v.targetMixBar, 5)
+    corner(v.targetMixBar, 4)
     v.targetBarSegments = {}
-    for index, mode in ipairs(X.targeting.allocationOrder) do
-        local segment = make("Frame", v.targetMixBar, {
-            Position = UDim2.new(0, 0, 0, 0),
+    for _, mode in ipairs(X.targeting.allocationOrder) do
+        v.targetBarSegments[mode] = make("Frame", v.targetMixBar, {
             Size = UDim2.new(0, 0, 1, 0),
-            BackgroundColor3 = v.C.accent,
-            BackgroundTransparency = math.min(0.08 + (index - 1) * 0.15, 0.68),
-            BorderSizePixel = 0,
-            Visible = false,
-            ZIndex = 4,
+            BackgroundColor3 = modeColors[mode] or C.accent,
+            BackgroundTransparency = 0.05,
+            BorderSizePixel = 0, Visible = false, ZIndex = 4,
         })
-        v.targetBarSegments[mode] = segment
     end
 
-    v.targetPreview = label(panel, "PREVIEW  /  Waiting for inventory...",
-        UDim2.fromOffset(12, 806), UDim2.new(1, -24, 0, 30),
-        8, v.C.muted, Enum.Font.Code)
-    v.targetPreview.TextWrapped = true
-    v.targetPreview.TextYAlignment = Enum.TextYAlignment.Center
+    y = take(tgt, 30, 6)
+    v.targetPreview = label(c, "PREVIEW  /  Waiting for inventory...",
+        fullPos(y), fullSize(30), 8, C.muted, Enum.Font.Code)
 
-    v.targetApplyButton = button(v, panel, "APPLY TO SELECTED TYPE",
-        UDim2.fromOffset(12, 842), UDim2.new(1, -24, 0, 42),
-        "targetBatch")
-    v.targetStopButton = button(v, panel, "STOP BATCH",
-        UDim2.fromOffset(12, 890), UDim2.new(1, -24, 0, 34),
-        "targetBatchCancel")
+    y = take(tgt, 44, 8)
+    v.targetApplyButton = button(v, c, "APPLY TO SELECTED TYPE",
+        fullPos(y), fullSize(44), "targetBatch")
+    v.targetStopButton = button(v, c, "STOP BATCH", fullPos(y), fullSize(44), "targetBatchCancel")
+    v.targetStopButton.ZIndex = 7
+    v.targetStopButton.TextColor3 = C.danger
     v.targetStopButton.Visible = false
-    v.targetStatus = label(panel, X.targeting.status,
-        UDim2.fromOffset(12, 930), UDim2.new(1, -24, 0, 48),
-        8, v.C.muted, Enum.Font.Code)
-    v.targetStatus.TextYAlignment = Enum.TextYAlignment.Top
-    v.targetStatus.TextWrapped = true
 
-    label(panel, "AUTO = all compatible. CUSTOM = entered total.  # boxes set exact tower counts.",
-        UDim2.fromOffset(12, 968), UDim2.new(1, -24, 0, 22),
-        7, v.C.muted, Enum.Font.Code)
+    y = take(tgt, 44, 4)
+    v.targetStatus = label(c, X.targeting.status, fullPos(y), fullSize(44),
+        8, C.muted, Enum.Font.Code)
+    v.targetStatus.TextYAlignment = Enum.TextYAlignment.Top
+    y = take(tgt, 22, 0)
+    label(c, "AUTO = all compatible · CUSTOM = entered total · # = exact tower counts",
+        fullPos(y), fullSize(22), 7, C.muted, Enum.Font.Code)
 
     connect(v.targetAmountBox.FocusLost, function()
         if X.targeting.job or X.targeting.uncertain then
@@ -2703,33 +2830,33 @@ function X.buildExtensionUI(v)
         v.targetAmountBox.Text = tostring(X.targeting.amount)
     end)
 
-    rule(panel, UDim2.fromOffset(12, 1010), UDim2.new(1, -24, 0, 1), v.C.border, 0.2)
-    label(panel, "AUTOMATED PLACEMENT", UDim2.fromOffset(12, 1018), UDim2.new(1, -24, 0, 22), 12, v.C.accent, Enum.Font.GothamBold)
-    label(panel, "Uses TDX placement validation. Smart scans outward from your character.", UDim2.fromOffset(12, 1042), UDim2.new(1, -24, 0, 30), 8, v.C.muted, Enum.Font.GothamMedium)
-    v.placeTypeButton = button(v, panel, "SELECT LOADOUT TOWER", UDim2.fromOffset(12, 1074), UDim2.new(1, -24, 0, 40), "placeType")
-    v.placeModeButton = button(v, panel, "MODE / SMART", UDim2.fromOffset(12, 1120), UDim2.new(1, -24, 0, 38), "placeMode")
-    v.placeQuantityBox = make("TextBox", panel, {
-        Position = UDim2.fromOffset(12, 1150), Size = UDim2.new(0.5, -18, 0, 38),
-        BackgroundColor3 = v.C.surface, BackgroundTransparency = 0.18, BorderSizePixel = 0,
-        Text = "1", PlaceholderText = "Quantity", TextColor3 = v.C.text,
-        PlaceholderColor3 = v.C.muted, TextSize = 12, Font = Enum.Font.GothamBold,
-        ClearTextOnFocus = false, ZIndex = 4,
-    })
-    corner(v.placeQuantityBox, 8); stroke(v.placeQuantityBox, v.C.border, 0.25)
-    v.placePathBox = make("TextBox", panel, {
-        Position = UDim2.new(0.5, 6, 0, 1150), Size = UDim2.new(0.5, -18, 0, 38),
-        BackgroundColor3 = v.C.surface, BackgroundTransparency = 0.18, BorderSizePixel = 0,
-        Text = "2-5", PlaceholderText = "Path1-Path2", TextColor3 = v.C.text,
-        PlaceholderColor3 = v.C.muted, TextSize = 12, Font = Enum.Font.GothamBold,
-        ClearTextOnFocus = false, ZIndex = 4,
-    })
-    corner(v.placePathBox, 8); stroke(v.placePathBox, v.C.border, 0.25)
-    v.placeStatus = label(panel, X.placement.status, UDim2.fromOffset(12, 1194), UDim2.new(1, -24, 0, 44), 8, v.C.muted, Enum.Font.Code)
+    -- 04 PLACEMENT
+    local place = section("placement", 4, mid and "AUTOMATED PLACEMENT" or "Automated placement",
+        "TDX placement validation · Smart spirals outward", true)
+    c = place.content
+    y = take(place, 42)
+    v.placeTypeButton = button(v, c, "SELECT LOADOUT TOWER", fullPos(y), fullSize(42), "placeType")
+    y = take(place, 40, 12)
+    v.placeModeButton = button(v, c, "MODE / SMART", fullPos(y), fullSize(40), "placeMode")
+    y = take(place, 14, 4)
+    caption(c, "QUANTITY", leftPos(y), halfSize(14))
+    caption(c, "PATHS  (P1-P2)", rightPos(y), halfSize(14))
+    y = take(place, 40, 10)
+    v.placeQuantityBox = field(c, leftPos(y), halfSize(40), "1", "1–100")
+    v.placePathBox = field(c, rightPos(y), halfSize(40), "2-5", "2-5")
+    y = take(place, 40, 6)
+    v.placeStatus = label(c, X.placement.status, fullPos(y), fullSize(40), 8, C.muted, Enum.Font.Code)
     v.placeStatus.TextYAlignment = Enum.TextYAlignment.Top
-    v.placeStartButton = button(v, panel, "START PLACEMENT", UDim2.fromOffset(12, 1242), UDim2.new(0.5, -18, 0, 40), "placeStart")
-    v.placeStopButton = button(v, panel, "STOP", UDim2.new(0.5, 6, 0, 1242), UDim2.new(0.5, -18, 0, 40), "placeStop")
+    y = take(place, 44, 8)
+    v.placeStartButton = button(v, c, "START PLACEMENT", fullPos(y), fullSize(44), "placeStart")
+    v.placeStopButton = button(v, c, "STOP PLACEMENT", fullPos(y), fullSize(44), "placeStop")
+    v.placeStopButton.ZIndex = 7
+    v.placeStopButton.TextColor3 = C.danger
     v.placeStopButton.Visible = false
-    label(panel, "FIXED = compact grid at your feet. SMART = outward spiral search. Path 2-5 means Path 1 level 2, Path 2 level 5.", UDim2.fromOffset(12, 1288), UDim2.new(1, -24, 0, 42), 7, v.C.muted, Enum.Font.Code)
+    y = take(place, 34, 0)
+    label(c, "FIXED = compact grid at your feet · SMART = outward spiral · 2-5 = Path 1 lvl 2, Path 2 lvl 5",
+        fullPos(y), fullSize(34), 7, C.muted, Enum.Font.Code)
+
     connect(v.placeQuantityBox.FocusLost, function()
         if X.placement.queue then return end
         local n = tonumber(v.placeQuantityBox.Text)
@@ -2744,61 +2871,67 @@ function X.buildExtensionUI(v)
         v.placePathBox.Text = string.format("%d-%d", X.placement.path1, X.placement.path2)
     end)
 
-    v.timeline = make("ScrollingFrame", panel, {
-        Position = UDim2.fromOffset(12, 1340),
-        Size = UDim2.new(1, -24, 0, 180),
+    -- 05 ACTIVITY
+    local act = section("activity", 5, mid and "ACTIVITY LOG" or "Activity",
+        "Recent worker events", true)
+    c = act.content
+    y = take(act, 180, 0)
+    v.timeline = make("ScrollingFrame", c, {
+        Position = fullPos(y), Size = fullSize(180),
         CanvasSize = UDim2.fromOffset(0, 600),
-        BackgroundTransparency = 1,
-        BorderSizePixel = 0,
-        ScrollBarThickness = 4,
-        ScrollBarImageColor3 = v.C.accent,
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        ScrollBarThickness = 3, ScrollBarImageColor3 = C.accent,
         ScrollingDirection = Enum.ScrollingDirection.Y,
-        Visible = false,
-        ZIndex = 4,
+        Visible = false, ZIndex = 4,
     })
-    v.timelineText = label(v.timeline, "",
-        UDim2.fromOffset(0, 0), UDim2.new(1, -8, 0, 600),
-        10, v.C.muted, Enum.Font.Code)
+    v.timelineText = label(v.timeline, "", UDim2.new(), UDim2.new(1, -8, 0, 600),
+        10, C.muted, Enum.Font.Code)
     v.timelineText.TextYAlignment = Enum.TextYAlignment.Top
 
-    -- Root-level recovery overlay: visible without scrolling to diagnostics.
-    v.recoveryPanel = card(v, v.root,
-        UDim2.new(0, 12, 0.5, -140),
-        UDim2.new(1, -24, 0, 280), v.C.warning)
+    -- RECOVERY OVERLAY + SCRIM
+    local scrim = make("TextButton", v.root, {
+        Name = "RecoveryScrim", Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = mid and 0.45 or 0.65,
+        Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+        Visible = false, ZIndex = 11,
+    })
+    corner(scrim, mid and 16 or 24)
+
+    v.recoveryPanel = card(v, v.root, UDim2.new(0, 14, 0.5, -146),
+        UDim2.new(1, -28, 0, 292), v.C.warning)
     v.recoveryPanel.ZIndex = 12
     v.recoveryPanel.Visible = false
-
-    label(v.recoveryPanel, "UPGRADE OUTCOME UNKNOWN",
-        UDim2.fromOffset(14, 10), UDim2.new(1, -28, 0, 30),
-        13, v.C.danger, Enum.Font.GothamBold)
-
-    v.recoveryText = label(v.recoveryPanel, "",
-        UDim2.fromOffset(14, 45), UDim2.new(1, -28, 0, 128),
-        11, v.C.text)
+    rule(v.recoveryPanel, UDim2.fromOffset(0, 16), UDim2.fromOffset(3, 28), C.danger)
+    label(v.recoveryPanel, "UPGRADE OUTCOME UNKNOWN", UDim2.fromOffset(16, 12),
+        UDim2.new(1, -32, 0, 28), 13, C.danger, Enum.Font.GothamBold)
+    v.recoveryText = label(v.recoveryPanel, "", UDim2.fromOffset(16, 46),
+        UDim2.new(1, -32, 0, 128), 11, C.text)
     v.recoveryText.TextYAlignment = Enum.TextYAlignment.Top
+    button(v, v.recoveryPanel, "Re-check", UDim2.fromOffset(14, 186),
+        UDim2.new(0.5, -20, 0, 44), "recheck")
+    button(v, v.recoveryPanel, "Details", UDim2.new(0.5, 6, 0, 186),
+        UDim2.new(0.5, -20, 0, 44), "details")
+    button(v, v.recoveryPanel, "Dismiss panel · keep safety lock",
+        UDim2.fromOffset(14, 238), UDim2.new(1, -28, 0, 40), "dismissRecovery")
 
-    button(v, v.recoveryPanel, "Re-check",
-        UDim2.fromOffset(12, 181), UDim2.new(0.5, -18, 0, 44), "recheck")
-    button(v, v.recoveryPanel, "Details",
-        UDim2.new(0.5, 6, 0, 181), UDim2.new(0.5, -18, 0, 44), "details")
-    button(v, v.recoveryPanel, "Dismiss panel - keep safety lock",
-        UDim2.fromOffset(12, 231), UDim2.new(1, -24, 0, 40), "dismissRecovery")
+    connect(v.recoveryPanel:GetPropertyChangedSignal("Visible"), function()
+        scrim.Visible = v.recoveryPanel.Visible
+    end)
 
+    -- REFLOW
     local originalReflow = v.reflow
     local fixedBase = v.body.CanvasSize.Y.Offset
-
     v.reflow = function(width)
-        -- Ivory's original reflow chooses its narrow/wide canvas height.
-        -- Midnight's original reflow does not set CanvasSize.
         v.body.CanvasSize = UDim2.fromOffset(0, fixedBase)
         originalReflow(width)
-        local base = v.body.CanvasSize.Y.Offset
-        local height = X.timelineOpen and 1540 or 1360
-        v.extensionBase = base
-        set(panel, "Position", UDim2.fromOffset(18, base + 8))
-        set(panel, "Size", UDim2.new(1, -36, 0, height))
-        set(v.body, "CanvasSize", UDim2.fromOffset(0, base + height + 24))
+        v.extensionBase = v.body.CanvasSize.Y.Offset
+        set(panel, "Position", UDim2.fromOffset(18, v.extensionBase + 8))
+        X.layoutExtension(v, false)
     end
+    v.extensionBase = fixedBase
+    set(panel, "Position", UDim2.fromOffset(18, fixedBase + 8))
+    X.layoutExtension(v, false)
 end
 
 X.buildExtensionUI(views.MIDNIGHT)
@@ -4443,7 +4576,9 @@ function X.renderExtension(v)
             end
         end
     end
-    set(v.targetStopButton, "Visible", target.job ~= nil or target.uncertain ~= nil)
+    local targetBusy = target.job ~= nil or target.uncertain ~= nil
+    set(v.targetStopButton, "Visible", targetBusy)
+    set(v.targetApplyButton, "Visible", not targetBusy)
     set(v.targetStopButton, "Text", target.uncertain
         and "I VERIFIED IN-GAME — CLEAR SAFETY LOCK"
         or "STOP BATCH")
@@ -4492,6 +4627,7 @@ function X.renderExtension(v)
     set(v.placeStartButton, "Text", place.queue and "PLACEMENT RUNNING" or "START PLACEMENT")
     set(v.placeStartButton, "Active", place.queue == nil and place.type ~= nil)
     set(v.placeStopButton, "Visible", place.queue ~= nil)
+    set(v.placeStartButton, "Visible", place.queue == nil)
     if UIS:GetFocusedTextBox() ~= v.placeQuantityBox then set(v.placeQuantityBox, "Text", tostring(place.quantity)) end
     if UIS:GetFocusedTextBox() ~= v.placePathBox then set(v.placePathBox, "Text", string.format("%d-%d", place.path1, place.path2)) end
     set(v.placeQuantityBox, "TextEditable", place.queue == nil)
@@ -4693,6 +4829,8 @@ end
 local function render()
     renderView(views.MIDNIGHT)
     renderView(views.IVORY)
+    if views.MIDNIGHT then X.refreshExtensionBadges(views.MIDNIGHT) end
+    if views.IVORY then X.refreshExtensionBadges(views.IVORY) end
 end
 
 local function updateThemeButtons()
@@ -4701,12 +4839,12 @@ local function updateThemeButtons()
         destination = T.transition.to == 1
             and T.transition.incoming or T.transition.outgoing
     end
+    local mode = T.automatic and "AUTO" or destination
     for name, object in pairs(themeButtons) do
-        local selected = name == "AUTO" and T.automatic
-            or name ~= "AUTO" and not T.automatic and name == destination
-        object.BackgroundColor3 = selected
-            and Color3.fromRGB(67, 88, 111) or Color3.fromRGB(31, 42, 56)
         object.TextTransparency = THEME_SETTINGS.Enabled and 0 or 0.45
+    end
+    if X.setThemeIndicator then
+        X.setThemeIndicator(mode)
     end
 end
 
@@ -6051,6 +6189,40 @@ function X.bootBuild()
     })
     X.bootConnect(o.skip.Activated, X.bootSkip)
 
+    local UIS = game:GetService("UserInputService")
+    local skipKeys = {
+        [Enum.KeyCode.Space] = true, [Enum.KeyCode.Return] = true,
+        [Enum.KeyCode.Escape] = true, [Enum.KeyCode.ButtonA] = true,
+        [Enum.KeyCode.ButtonB] = true,
+    }
+    X.bootConnect(UIS.InputBegan, function(input)
+        if skipKeys[input.KeyCode] and b.startedAt and os.clock() - b.startedAt > 0.4 then
+            X.bootSkip()
+        end
+    end)
+
+    o.portal = make("Frame", o.root, {
+        Name = "PanelPortal", BackgroundColor3 = palettes.MIDNIGHT.bg,
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Visible = false, ZIndex = 15,
+    })
+    o.portalCorner = make("UICorner", o.portal, {CornerRadius = UDim.new(0, 32)})
+    o.portalStroke = make("UIStroke", o.portal, {
+        Color = warm, Thickness = 1.5, Transparency = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    })
+    o.portalSheen = make("UIGradient", o.portal, {
+        Rotation = -24,
+        Transparency = NumberSequence.new({
+            nk(0, 0), nk(0.45, 0), nk(0.5, 0.0), nk(0.55, 0), nk(1, 0),
+        }),
+        Color = ColorSequence.new({
+            ck(0, Color3.new(1, 1, 1)), ck(0.45, Color3.new(1, 1, 1)),
+            ck(0.5, rgb(255, 250, 235)), ck(0.55, Color3.new(1, 1, 1)),
+            ck(1, Color3.new(1, 1, 1)),
+        }),
+    })
+
     overlay.Parent = playerGui
 end
 
@@ -6133,6 +6305,7 @@ function X.bootDraw(e, fade, dt)
     local fx = X.bootFx
     local win = fx.win
     local live = 1 - fade
+    local rm = b.reduced and 0.2 or 1
 
     local cool = Color3.fromRGB(131, 183, 255)
     local warm = Color3.fromRGB(255, 244, 219)
@@ -6172,7 +6345,7 @@ function X.bootDraw(e, fade, dt)
 
     -- warp
     local warp = win(e, 0.25, 0.35) * (1 - win(e, 1.25, 0.55))
-    local speed = 4 + 300 * warp
+    local speed = 4 + 300 * warp * rm
     local depth = fx.WARPDEPTH
     o.stars.ImageTransparency = 1 - win(e, 0, 0.35) * (1 - 0.45 * win(e, 1.9, 0.8))
 
@@ -6193,7 +6366,7 @@ function X.bootDraw(e, fade, dt)
         end
     end
 
-    local shake = 0.05 * warp
+    local shake = 0.05 * warp * rm
     o.starsCam.FieldOfView = 70 + 28 * warp
     o.starsCam.CFrame = CFrame.new(math.sin(e * 37) * shake, math.cos(e * 29) * shake, 0)
         * CFrame.Angles(0, 0, math.rad(6) * warp * math.sin(e * 1.7))
@@ -6206,11 +6379,11 @@ function X.bootDraw(e, fade, dt)
         t.frame.Size = UDim2.fromOffset(d, d)
         t.stroke.Color = Color3.fromRGB(170, 200, 255):Lerp(champagne, gold)
         t.stroke.Thickness = 1 + 5 * phase
-        t.stroke.Transparency = 1 - 0.22 * peak * fx.pulse01(phase) * live
+        t.stroke.Transparency = 1 - 0.22 * peak * fx.pulse01(phase) * live * rm
     end
 
     local flash = win(e, 1.36, 0.06) * (1 - win(e, 1.44, 0.35))
-    o.flash.BackgroundTransparency = 1 - math.min(fx.FLASHMAX, 0.35 * flash) * live
+    o.flash.BackgroundTransparency = 1 - math.min(fx.FLASHMAX, 0.35 * flash) * live * rm
 
     -- emblem shard assemble
     local gemIn = win(e, 1.25, 0.40)
@@ -6385,6 +6558,45 @@ function X.bootDraw(e, fade, dt)
     o.skip.TextTransparency = 1 - 0.92 * skipGain * live
     o.skipStroke.Transparency = 1 - 0.35 * skipGain * live
     o.skip.Text = b.skipAt and "Opening…" or "Skip  ›"
+
+    -- Impact kick on letter locks and READY.
+    local kick = 0
+    if not b.reduced then
+        for i = 1, 3 do
+            local since = e - (1.70 + (i - 1) * 0.12)
+            if since >= 0 then kick = kick + math.exp(-since * 16) end
+        end
+        if ready and e >= 4.0 then kick = kick + 1.4 * math.exp(-(e - 4.0) * 10) end
+    end
+    o.center.Position = UDim2.new(0.5, math.sin(e * 91) * 4 * kick,
+        0.5, math.cos(e * 73) * 3 * kick)
+
+    -- Panel portal: crystal -> exact shell rectangle, then the fade reveals the real panel.
+    local raw = math.clamp((e - 4.55) / 0.50, 0, 1)
+    local target = shell.AbsoluteSize
+    if raw > 0 and not b.skipAt and target.X > 0 and target.Y > 0 and o.portal then
+        local m = fx.outExpo(raw)
+        local rootPos = o.root.AbsolutePosition
+        local tx = shell.AbsolutePosition.X - rootPos.X
+        local ty = shell.AbsolutePosition.Y - rootPos.Y
+        local sx, sy, ss = w * 0.5 - 32, h * fx.GEMSCREENY - 32, 64
+        local pal = palettes[T.current] or palettes.MIDNIGHT
+
+        o.portal.Visible = true
+        o.portal.BackgroundColor3 = pal.bg
+        o.portal.Position = UDim2.fromOffset(sx + (tx - sx) * m, sy + (ty - sy) * m)
+        o.portal.Size = UDim2.fromOffset(ss + (target.X - ss) * m, ss + (target.Y - ss) * m)
+        o.portalCorner.CornerRadius = UDim.new(0, 32 + (18 - 32) * m)
+        o.portal.BackgroundTransparency = 1 - 0.94 * win(e, 4.55, 0.16)
+        o.portalStroke.Color = warm:Lerp(pal.accent, m)
+        o.portalStroke.Transparency = 1 - 0.75 * fx.pulse01(raw) - 0.15 * m
+        o.portalSheen.Offset = Vector2.new(-1 + 2 * raw, 0)
+
+        o.centerScale.Scale = o.centerScale.Scale * (1 - 0.22 * m)
+        o.flareDot.Size = UDim2.fromOffset(dot * (1 + 2.5 * m), dot * (1 + 2.5 * m))
+    elseif o.portal then
+        o.portal.Visible = false
+    end
 end
 
 function X.bootTick()
@@ -6453,6 +6665,13 @@ function X.bootStart()
         dragInput = nil
         shell.Visible = false
 
+
+        local okRM, reduced = pcall(function()
+            return game:GetService("GuiService").ReducedMotionEnabled
+        end)
+        b.reduced = okRM and reduced == true
+        if b.reduced then b.pace = 1.0 end
+        pcall(fit)
         b.duration = math.max(5.4, b.duration or 5.4)
         X.bootBuild()
 
