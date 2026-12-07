@@ -2805,6 +2805,10 @@ function X.buildExtensionUI(v)
     v.targetStopButton.TextColor3 = C.danger
     v.targetStopButton.Visible = false
 
+    y = take(tgt, 40, 6)
+    v.targetClearMarksButton = button(v, c, "CLEAR MARKS",
+        fullPos(y), fullSize(40), "targetClearMarks")
+
     y = take(tgt, 44, 4)
     v.targetStatus = label(c, X.targeting.status, fullPos(y), fullSize(44),
         8, C.muted, Enum.Font.Code)
@@ -7719,6 +7723,21 @@ function X.handleCommand(command)
         else
             X.stopTargetBatch("Canceled by user.")
         end
+        return true
+    elseif command == "targetClearMarks" then
+        local count = 0
+        for _ in pairs(X.targetMarks or {}) do
+            count = count + 1
+        end
+        X.clearTargetMarks()
+        if count > 0 then
+            X.targeting.status = string.format(
+                "Cleared %d targeting mark%s. Tower priority/mode in-game is unchanged.",
+                count, count == 1 and "" or "s")
+        else
+            X.targeting.status = "No targeting marks to clear."
+        end
+        message(X.targeting.status)
         return true
     elseif command == "timeline" then
         X.timelineOpen = not X.timelineOpen
