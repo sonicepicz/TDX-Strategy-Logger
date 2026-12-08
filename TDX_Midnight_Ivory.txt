@@ -5707,8 +5707,12 @@ FX.C = {
 }
 
 -- ---------- layout / tuning ----------
-FX.GEMSCREENY = 0.36 * FX.WARPDEPTH  = 360 * FX.GLYPHS     = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&@$+<>/\\"
-FX.FLASHMAX   = 0.40 * FX.BARSTART   = 0.14 * FX.BARHOLD    = 0.095
+FX.GEMSCREENY = 0.36
+FX.WARPDEPTH  = 360
+FX.GLYPHS     = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789#%&@$+<>/\\"
+FX.FLASHMAX   = 0.40
+FX.BARSTART   = 0.14
+FX.BARHOLD    = 0.095
 
 -- Optional audio. Put your own "rbxassetid://..." strings here; nil = silent.
 FX.SOUNDS = {
@@ -5808,7 +5812,9 @@ function X.bootDestroy()
     table.clear(b.objects)
     table.clear(b.checkpoints)
     table.clear(b.fired)
-    b.fade = 0 * b.startedAt = 0 end
+    b.fade = 0
+    b.startedAt = 0
+end
 
 function X.bootFinish(failed)
     local b = X.boot
@@ -6431,7 +6437,8 @@ function X.bootBuild()
     overlay.Name = "TDXCinematicBoot"
     overlay.ResetOnSpawn = false
     overlay.IgnoreGuiInset = true
-    overlay.DisplayOrder = gui.DisplayOrder + 10 * overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    overlay.DisplayOrder = gui.DisplayOrder + 10
+    overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     overlay.Enabled = false
     pcall(function() overlay.ScreenInsets = Enum.ScreenInsets.None end)
     pcall(function() overlay.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None end)
@@ -6638,7 +6645,8 @@ function X.bootDrawEmblem(c)
     o.flareDot.BackgroundColor3 = C.cool:Lerp(C.warm, math.max(c.payoff, 0.5 * c.tickPulse))
     o.flareDot.BackgroundTransparency = 1 - 0.16 * gain * live
     for i, ray in ipairs(o.rays) do
-        ray.Rotation = i * 18 + e * 6 * ray.Size = UDim2.fromOffset(2, 200 + 90 * c.payoff + 30 * math.sin(e * 1.3 + i))
+        ray.Rotation = i * 18 + e * 6
+        ray.Size = UDim2.fromOffset(2, 200 + 90 * c.payoff + 30 * math.sin(e * 1.3 + i))
         ray.BackgroundTransparency = 1 - (0.08 + 0.08 * c.payoff) * c.gemIn * live
     end
 end
@@ -6659,7 +6667,8 @@ function X.bootDrawTitle(c)
 
         local char = L.char
         if not locked then
-            local idx = ((math.floor(e * 28) + i * 7) * 37 + i * 11) % #glyphs + 1 * char = string.sub(glyphs, idx, idx)
+            local idx = ((math.floor(e * 28) + i * 7) * 37 + i * 11) % #glyphs + 1
+            char = string.sub(glyphs, idx, idx)
         end
         local settle = locked and FX.outExpo(since / 0.45) or 0
     local lockFlash = locked and math.exp(-since * 9) or 0
@@ -6710,7 +6719,8 @@ function X.bootDrawTitle(c)
     local gain = win(e, 2.50, 0.25)
     local cursor = (not c.ready and c.status ~= "" and math.floor(e * 3) % 2 == 0) and " " or ""
     o.status.Text = c.status .. cursor
-    o.status.TextSize = c.ready and 15 or 12 * o.status.Font = c.ready and Enum.Font.GothamBold or Enum.Font.Gotham
+    o.status.TextSize = c.ready and 15 or 12
+    o.status.Font = c.ready and Enum.Font.GothamBold or Enum.Font.Gotham
     o.status.TextColor3 = c.ready and C.warm or C.statusDim
     o.status.TextTransparency = 1 - gain * live
 
@@ -6718,7 +6728,8 @@ function X.bootDrawTitle(c)
     o.fill.Size = UDim2.fromScale(c.shown, 1)
     o.fill.BackgroundTransparency = 1 - 0.85 * gain * live
     for k, notch in ipairs(o.notches) do
-        local passed = c.shown >= k / 6 - 1e-3 * notch.BackgroundTransparency = 1 - (passed and 0.8 or 0.25) * gain * live
+        local passed = c.shown >= k / 6 - 1e-3
+        notch.BackgroundTransparency = 1 - (passed and 0.8 or 0.25) * gain * live
     end
     local headPos = UDim2.fromScale(c.shown, 0.5)
     local hs = 5 + 2 * c.tickPulse
@@ -6753,7 +6764,8 @@ function X.bootDrawHud(c)
 
     -- Telemetry text
     local teleA = 1 - 0.55 * hud * live
-    local topY = barPx + inset + 32 * o.teleL.Position = UDim2.fromOffset(inset + 4 - slide, topY)
+    local topY = barPx + inset + 32
+    o.teleL.Position = UDim2.fromOffset(inset + 4 - slide, topY)
     o.teleL.Text = "TDX // SINGULARITY"
     o.teleL.TextTransparency = teleA
 
@@ -6823,7 +6835,8 @@ function X.bootDrawScreen(c)
     local sideInset = math.max(24, math.floor(c.w * 0.06))
     local bottomInset = math.max(28, math.floor(c.h * 0.05))
     o.skip.Position = UDim2.new(1, -sideInset, 1, -bottomInset)
-    o.skip.Visible = e >= 0.50 and c.fade < 1 * o.skip.BackgroundTransparency = 1 - 0.25 * skipGain * live
+    o.skip.Visible = e >= 0.50 and c.fade < 1
+    o.skip.BackgroundTransparency = 1 - 0.25 * skipGain * live
     o.skip.TextTransparency = 1 - 0.92 * skipGain * live
     o.skipStroke.Transparency = 1 - 0.35 * skipGain * live
     o.skip.Text = b.skipAt and "Opening…" or "Skip  ›"
@@ -6882,7 +6895,8 @@ function X.bootDraw(e, fade, dt)
     c.open = win(e, 4.00, 1.00)
     local barHold = FX.BARSTART - (FX.BARSTART - FX.BARHOLD) * win(e, 1.40, 0.8)
     c.bar = barHold * (1 - c.open)
-    local titleRoom = h * (0.5 - FX.BARHOLD) - 8 * o.centerScale.Scale = math.clamp(math.min((w - 48) / 560, titleRoom / 236), 0.35, 1)
+    local titleRoom = h * (0.5 - FX.BARHOLD) - 8
+    o.centerScale.Scale = math.clamp(math.min((w - 48) / 560, titleRoom / 236), 0.35, 1)
 
     -- Truthful status + smoothed progress
     local status, target = X.bootStatus(e)
