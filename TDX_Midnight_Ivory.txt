@@ -6012,9 +6012,9 @@ function X.bootBuildEmblem(o, tier)
     local rng = Random.new(7311)
     local function scatter(i, n, minR, maxR)
         local a = (i / n) * math.pi * 2 + rng:NextNumber(-0.4, 0.4)
-    local dir = Vector3.new(math.cos(a), rng:NextNumber(-0.7, 0.7), math.sin(a)).Unit
-    return CFrame.new(dir * rng:NextNumber(minR, maxR))
-             CFrame.Angles(rng:NextNumber(-3, 3), rng:NextNumber(-3, 3), rng:NextNumber(-3, 3))
+        local dir = Vector3.new(math.cos(a), rng:NextNumber(-0.7, 0.7), math.sin(a)).Unit
+        return CFrame.new(dir * rng:NextNumber(minR, maxR))
+            * CFrame.Angles(rng:NextNumber(-3, 3), rng:NextNumber(-3, 3), rng:NextNumber(-3, 3))
     end
 
     -- Faceted shards: glass shell + tinted inner, six orientations = stellated gem
@@ -6551,7 +6551,7 @@ function X.bootDrawWorld(c)
     local shake = (0.05 * c.warp + 0.12 * c.impactKick) * rm
     o.starsCam.FieldOfView = 70 + 34 * c.warp - 18 * c.collapse
     o.starsCam.CFrame = CFrame.new(math.sin(e * 37) * shake, math.cos(e * 29) * shake, 0)
-         CFrame.Angles(0, 0, math.rad(8) * c.warp * math.sin(e * 1.7) + math.rad(25) * c.collapse)
+         * CFrame.Angles(0, 0, math.rad(8) * c.warp * math.sin(e * 1.7) + math.rad(25) * c.collapse)
 
     -- Tunnel
     local peak = math.clamp((c.warp - 0.5) / 0.5, 0, 1)
@@ -6626,7 +6626,7 @@ function X.bootDrawEmblem(c)
     local ringB = CFrame.Angles(math.rad(-64), 0, math.rad(-24)) * CFrame.Angles(0, -e * 0.7, 0)
     for _, r in ipairs(o.rings) do
         r.part.CFrame = (r.ring == 1 and ringA or ringB)
-             CFrame.Angles(0, r.angle, 0) * CFrame.new(r.radius * ringScale, 0, 0)
+             * CFrame.Angles(0, r.angle, 0) * CFrame.new(r.radius * ringScale, 0, 0)
     end
     local ringC = CFrame.Angles(math.rad(15), 0, math.rad(-40)) * CFrame.Angles(0, e * 1.6, 0)
     for _, bd in ipairs(o.beads) do
