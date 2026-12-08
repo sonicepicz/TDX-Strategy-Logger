@@ -5732,6 +5732,30 @@ FX.TIERS = {
     low  = {stars = 220, motes = 14, ringSegs = 28, tunnel = 0, nebula = 2, beads = 4},
 }
 
+-- ---------- Unlimited Void (domain expansion opening) ----------
+-- Raw storyboard seconds. The void plays first; the rest of the boot
+-- (crystal, title, HUD, panel reveal) is shifted later by FX.voidLead() so the
+-- crystal's impact lands exactly as the void collapses into its eye.
+-- Set ENABLED = false to get the original warp-tunnel intro back.
+FX.VOID = {
+    ENABLED  = true,
+    OPEN     = 0.35,  -- void starts pulling
+    EYE      = 0.85,  -- pupil + light ring open
+    NAME     = 1.45,  -- 無量空処 slam + flash
+    COLLAPSE = 2.30,  -- everything starts falling into the eye
+    IMPACT   = 2.70,  -- eye closes; the crystal's impact fires here
+}
+FX.VOIDTIERS = {
+    high = {stream = 420, disk = 240, lines = 44},
+    mid  = {stream = 260, disk = 150, lines = 28},
+    low  = {stream = 130, disk = 70,  lines = 14},
+}
+
+function FX.voidLead()
+    if not FX.VOID.ENABLED then return 0 end
+    return FX.VOID.IMPACT - 1.50
+end
+
 function FX.tier()
     local name
     local mode = X.qualityMode
@@ -5918,7 +5942,7 @@ function X.bootBuildScene(o, tier)
     o.lastGold = -1
     local rng = Random.new(20261207)
     local starColors = {rgb(205, 222, 255), rgb(150, 190, 255), rgb(190, 165, 255), rgb(255, 240, 215)}
-    for i = 1, tier.stars do
+    for i = 1, (FX.VOID.ENABLED and 0 or tier.stars) do
     local angle = rng:NextNumber(0, math.pi * 2)
     local r01 = rng:NextNumber() ^ 1.6
     local radius = 1.8 + r01 * 42
@@ -5940,7 +5964,7 @@ function X.bootBuildScene(o, tier)
 
     -- Hyperspace tunnel rings
     o.tunnel = {}
-    for i = 1, tier.tunnel do
+    for i = 1, (FX.VOID.ENABLED and 0 or tier.tunnel) do
     local ring = make("Frame", o.root, {
             Name = "TunnelRing" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
             Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(10, 10),
@@ -6447,6 +6471,7 @@ function X.bootBuild()
     b.overlay = overlay
 
     X.bootBuildScene(o, tier)
+    if X.bootFx.VOID.ENABLED then X.bootBuildVoid(o, tierName) end
     X.bootBuildEmblem(o, tier)
     X.bootBuildTitle(o, tier, tierName)
     X.bootBuildScreen(o)
@@ -6455,6 +6480,295 @@ function X.bootBuild()
 end
 
 -- =============================================================================
+
+-- =============================================================================
+
+-- =============================================================================
+-- UNLIMITED VOID — domain-expansion opening that replaces the old warp tunnel.
+-- Driven by bootDraw on the raw storyboard clock (c.raw); skip, fade and
+-- cleanup all ride the existing root/overlay, so nothing here needs teardown.
+-- =============================================================================
+
+function X.bootBuildVoid(o, tierName)
+    local make, FX, C = X.bootMake, X.bootFx, X.bootFx.C
+    local nk, ck, rgb = FX.nk, FX.ck, FX.rgb
+    local cfg = FX.VOIDTIERS[tierName] or FX.VOIDTIERS.mid
+    local rng = Random.new(1515)
+    local v = {rng = rng}
+    o.void = v
+
+    -- Everything is centred on the crystal's screen point so the eye collapses
+    -- straight into the emblem.
+    local centre = UDim2.fromScale(0.5, FX.GEMSCREENY)
+
+    v.layer = make("Frame", o.root, {
+        Name = "UnlimitedVoid", Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 2,
+        ClipsDescendants = true,
+    })
+    local function layerFrame(props)
+        props.BorderSizePixel = 0
+        if props.BackgroundTransparency == nil then props.BackgroundTransparency = 1 end
+        return make("Frame", v.layer, props)
+    end
+    local function round(f) make("UICorner", f, {CornerRadius = UDim.new(1, 0)}) end
+
+    -- Ink: black spreading out of the centre with a cyan rim
+    v.ink = layerFrame({
+        Name = "Ink", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = rgb(0, 0, 3), ZIndex = 1,
+    })
+    round(v.ink)
+    v.inkStroke = make("UIStroke", v.ink, {Color = C.cyan, Thickness = 3, Transparency = 1})
+
+    -- Nebula clouds that slowly turn
+    v.neb = {}
+    local nebSpec = {
+        {rgb(110, 60, 230), -0.18, 0.06, 1.25, 14, 0.34},
+        {rgb(40, 170, 255), 0.20, 0.22, 1.05, -10, 0.28},
+        {rgb(190, 90, 255), 0.00, 0.00, 0.80, 22, 0.30},
+    }
+    for i, s in ipairs(nebSpec) do
+        local f = layerFrame({
+            Name = "VoidNebula" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = s[1], ZIndex = 2,
+        })
+        round(f)
+        local g = make("UIGradient", f, {
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0.15), nk(1, 1)}),
+        })
+        v.neb[i] = {frame = f, grad = g, dx = s[2], dy = s[3], size = s[4], spin = s[5], rot = i * 50, alpha = s[6]}
+    end
+
+    -- 3D vortex: oversized so its vanishing point sits on the crystal's height
+    local over = 2 * math.max(FX.GEMSCREENY, 1 - FX.GEMSCREENY) + 0.02
+    v.vp = make("ViewportFrame", v.layer, {
+        Name = "VoidVortex", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromScale(over, over), SizeConstraint = Enum.SizeConstraint.RelativeXY,
+        BackgroundTransparency = 1, ImageTransparency = 1,
+        Ambient = rgb(220, 230, 255), LightColor = Color3.new(1, 1, 1), ZIndex = 3,
+    })
+    v.cam = make("Camera", v.vp, {FieldOfView = 75, CFrame = CFrame.new()})
+    v.vp.CurrentCamera = v.cam
+
+    local function neon(color, size)
+        return make("Part", v.vp, {
+            Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
+            CastShadow = false, Material = Enum.Material.Neon, Color = color, Size = size,
+        })
+    end
+
+    local streamColors = {rgb(255, 255, 255), rgb(200, 230, 255), rgb(170, 140, 255), rgb(120, 220, 255)}
+    v.stream = {}
+    for i = 1, cfg.stream do
+        v.stream[i] = {
+            part = neon(streamColors[i % #streamColors + 1], Vector3.new(0.06, 0.06, 0.4)),
+            r = rng:NextNumber(0.05, 1.2), a = rng:NextNumber(0, math.pi * 2),
+            sp = rng:NextNumber(0.25, 0.8), spin = rng:NextNumber(0.25, 0.75),
+        }
+    end
+
+    v.diskCF = CFrame.new(0, 0, -95) * CFrame.Angles(math.rad(72), 0, math.rad(14))
+    v.disk = {}
+    for i = 1, cfg.disk do
+        local r = 12 + rng:NextNumber() ^ 0.7 * 24
+        v.disk[i] = {
+            part = neon(rng:NextNumber() < 0.45 and C.champagne or C.cyan, Vector3.new(0.12, 0.12, 0.9)),
+            r = r, a = rng:NextNumber(0, math.pi * 2), w = 9 / r ^ 1.2,
+        }
+    end
+
+    -- Information lines rushing in from the edges
+    v.lines = {}
+    for i = 1, cfg.lines do
+        local f = layerFrame({
+            Name = "VoidLine" .. i, AnchorPoint = Vector2.new(0, 0.5),
+            BackgroundColor3 = (i % 4 == 0) and C.violet or C.ice, ZIndex = 4,
+        })
+        make("UIGradient", f, {Transparency = NumberSequence.new({nk(0, 0), nk(0.35, 0.4), nk(1, 1)})})
+        v.lines[i] = {
+            frame = f, d = rng:NextNumber(0.2, 1), a = rng:NextNumber(0, 360),
+            sp = rng:NextNumber(0.4, 1.2), len = rng:NextNumber(60, 220),
+            thick = (i % 5 == 0) and 2 or 1, alpha = rng:NextNumber(0.35, 0.85),
+        }
+    end
+
+    -- The eye: halo, black pupil, spinning ring of light
+    v.halo = layerFrame({
+        Name = "EyeHalo", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = C.cyan, ZIndex = 4,
+    })
+    round(v.halo)
+    make("UIGradient", v.halo, {Transparency = NumberSequence.new({nk(0, 0.2), nk(0.5, 0.75), nk(1, 1)})})
+
+    v.eye = layerFrame({
+        Name = "Eye", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = rgb(0, 0, 0), ZIndex = 5,
+    })
+    round(v.eye)
+    v.eyeRing = make("UIStroke", v.eye, {Color = Color3.new(1, 1, 1), Thickness = 4, Transparency = 1})
+    v.eyeGrad = make("UIGradient", v.eyeRing, {
+        Color = ColorSequence.new({
+            ck(0, C.cyan), ck(0.35, Color3.new(1, 1, 1)), ck(0.6, C.violet), ck(1, C.cyan),
+        }),
+    })
+
+    -- Text (kept clear of the letterbox bars)
+    local function text(name, str, size, y, color, z, font)
+        return make("TextLabel", v.layer, {
+            Name = name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, y),
+            Size = UDim2.new(1, 0, 0, size + 12), BackgroundTransparency = 1,
+            Text = str, TextSize = size, Font = font or Enum.Font.GothamBlack, TextColor3 = color,
+            TextStrokeColor3 = C.violet, TextTransparency = 1, TextStrokeTransparency = 1, ZIndex = z or 8,
+        })
+    end
+    v.chantEn = text("ChantEn", "D O M A I N   E X P A N S I O N", 14, 0.64, C.ice, 8, Enum.Font.GothamBold)
+    v.chantJp = text("ChantJp", "領域展開", 34, 0.70, Color3.new(1, 1, 1))
+    v.nameRed = text("NameRed", "無量空処", 66, 0.70, C.red, 7)
+    v.nameCyan = text("NameCyan", "無量空処", 66, 0.70, C.cyan, 7)
+    v.name = text("Name", "無量空処", 66, 0.70, Color3.new(1, 1, 1), 8)
+    v.nameEn = text("NameEn", "U N L I M I T E D   V O I D", 15, 0.79, C.ice, 8, Enum.Font.GothamBold)
+    v.nameScales = {}
+    for _, lbl in ipairs({v.nameRed, v.nameCyan, v.name}) do
+        v.nameScales[#v.nameScales + 1] = make("UIScale", lbl, {Scale = 1})
+    end
+
+    v.flash = layerFrame({
+        Name = "VoidFlash", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 9,
+    })
+end
+
+function X.bootDrawVoid(c)
+    local o, FX, C = c.o, X.bootFx, X.bootFx.C
+    local v = o.void
+    if not v then return end
+    local V, win, lerp = FX.VOID, FX.win, FX.lerp
+    local r, dt, rm = c.raw, c.dt, c.rm
+
+    -- Whole-layer visibility: gone shortly after the eye closes
+    local vis = 1 - win(r, V.IMPACT - 0.05, 0.30)
+    v.layer.Visible = vis > 0.001
+    if not v.layer.Visible then return end
+
+    local w, h, maxd = c.w, c.h, c.maxDim
+    local cx, cy = w * 0.5, h * FX.GEMSCREENY
+    local burst = FX.decay(r - V.NAME, 3)
+    local collapse = math.clamp((r - V.COLLAPSE) / (V.IMPACT - V.COLLAPSE), 0, 1)
+    collapse = collapse * collapse * collapse            -- ease-in: slow, then violent
+    local keep = 1 - collapse
+    local pull = (0.25 + 1.4 * win(r, V.OPEN, 1.1) + 2.5 * burst + 6 * collapse) * (0.4 + 0.6 * rm)
+
+    if r >= 0.02 then X.bootCue("voidIgnite", "ignite") end
+    if r >= V.OPEN then X.bootCue("voidOpen", "warp") end
+    if r >= V.NAME then X.bootCue("voidName", "impact") end
+    if r >= V.COLLAPSE then X.bootCue("voidCollapse", "whoosh") end
+
+    -- Ink
+    local open = FX.outExpo(r / 0.9)
+    local ink = maxd * 2.4 * open
+    v.ink.Size = UDim2.fromOffset(ink, ink)
+    v.ink.BackgroundTransparency = 1 - vis
+    v.inkStroke.Transparency = 1 - (1 - open) * 0.95 * vis
+
+    -- Nebula
+    local nebVis = win(r, 0.4, 1.0) * keep * vis
+    for _, n in ipairs(v.neb) do
+        local d = maxd * n.size * (1 - 0.5 * collapse)
+        n.frame.Size = UDim2.fromOffset(d, d * 0.7)
+        n.frame.Position = UDim2.fromOffset(cx + n.dx * w * keep, cy + n.dy * h * keep)
+        n.grad.Rotation = n.rot + r * n.spin * 6 * (1 + 4 * collapse)
+        n.frame.BackgroundTransparency = 1 - math.min(1, n.alpha * nebVis * (1 + 0.6 * burst))
+    end
+
+    -- Streams (3D)
+    v.vp.ImageTransparency = 1 - win(r, 0.25, 0.6) * vis
+    local roll = r * 0.35 * rm + collapse * 2.2
+    v.cam.CFrame = CFrame.Angles(0, 0, roll)
+    for _, p in ipairs(v.stream) do
+        p.r -= dt * p.sp * pull * (0.35 + p.r)
+        p.a += dt * p.spin * pull / (p.r + 0.18)
+        if p.r < 0.02 then
+            if collapse > 0 then
+                p.r = 0.02                                  -- nothing respawns once it's collapsing
+            else
+                p.r = 1 + v.rng:NextNumber() * 0.2
+                p.a = v.rng:NextNumber() * math.pi * 2
+            end
+        end
+        local R = p.r * 46 * (0.15 + 0.85 * keep)
+        local z = -24 - (1 - math.min(p.r, 1)) ^ 1.6 * 150
+        local ca, sa = math.cos(p.a), math.sin(p.a)
+        local pos = Vector3.new(ca * R, sa * R * 0.82, z)
+        local look = Vector3.new(math.cos(p.a + 0.25) * R * 0.7, math.sin(p.a + 0.25) * R * 0.6, z - 14)
+        p.part.Size = Vector3.new(0.06, 0.06, math.min(14, 0.25 + pull * (0.6 + p.r * 2.2)))
+        p.part.CFrame = CFrame.lookAt(pos, look)
+    end
+
+    -- Accretion disk
+    local grow = FX.outExpo((r - 0.8) / 1.0) * (1 - 0.92 * collapse)
+    local spinUp = (0.4 + 1.6 * win(r, V.OPEN, 1.2) + 3 * burst + 10 * collapse) * (0.4 + 0.6 * rm)
+    for _, p in ipairs(v.disk) do
+        p.a += dt * spinUp * p.w
+        local rr = math.max(0.05, p.r * grow)
+        local pos = v.diskCF * Vector3.new(math.cos(p.a) * rr, 0, math.sin(p.a) * rr)
+        local ahead = v.diskCF * Vector3.new(math.cos(p.a + 0.2) * rr, 0, math.sin(p.a + 0.2) * rr)
+        p.part.Transparency = grow > 0.01 and 0 or 1
+        p.part.CFrame = CFrame.lookAt(pos, ahead)
+    end
+
+    -- Information lines
+    local linesVis = win(r, 0.5, 0.5) * vis
+    for _, l in ipairs(v.lines) do
+        l.d -= dt * l.sp * pull * 0.5
+        if l.d < 0.03 then
+            if collapse > 0 then
+                l.d = 0
+            else
+                l.d = 0.6 + v.rng:NextNumber() * 0.4
+                l.a = v.rng:NextNumber() * 360
+            end
+        end
+        local rad = math.rad(l.a)
+        local dist = l.d * maxd
+        l.frame.Position = UDim2.fromOffset(cx + math.cos(rad) * dist, cy + math.sin(rad) * dist)
+        l.frame.Rotation = l.a
+        l.frame.Size = UDim2.fromOffset(l.len * (0.6 + pull * 0.5) * math.min(1, l.d * 3), l.thick)
+        l.frame.BackgroundTransparency = 1 - linesVis * l.alpha * (l.d > 0 and 1 or 0)
+    end
+
+    -- Eye
+    local eyeOpen = FX.outBack((r - V.EYE) / 0.6)
+    local eyeS = math.max(0, 140 * c.scale * eyeOpen * (1 + 0.6 * burst) * (1 - collapse))
+    v.eye.Size = UDim2.fromOffset(eyeS, eyeS)
+    v.eye.BackgroundTransparency = 1 - vis
+    v.eyeRing.Transparency = 1 - win(r, V.EYE, 0.3) * vis
+    v.eyeRing.Thickness = 3 + 5 * burst + 6 * collapse
+    v.eyeGrad.Rotation = (r * 140 * (1 + 3 * collapse)) % 360
+    v.halo.Size = UDim2.fromOffset(eyeS * 3.2, eyeS * 3.2)
+    v.halo.BackgroundTransparency = 1 - math.min(1, 0.55 * win(r, V.EYE, 0.5) * (1 + burst + collapse)) * vis
+
+    -- Chant
+    local chant = win(r, 0.05, 0.3) * (1 - win(r, 1.15, 0.3)) * vis
+    v.chantEn.TextTransparency = 1 - 0.9 * chant
+    v.chantJp.TextTransparency = 1 - chant
+    v.chantJp.TextStrokeTransparency = 1 - chant * 0.6
+
+    -- Name slam
+    local shown = (r >= V.NAME and 1 or 0) * (1 - win(r, V.COLLAPSE - 0.1, 0.35)) * vis
+    local scale = lerp(2.4, 1, FX.outBack((r - V.NAME) / 0.35))
+    for _, s in ipairs(v.nameScales) do s.Scale = scale end
+    v.name.TextTransparency = 1 - shown
+    v.name.TextStrokeTransparency = 1 - shown * 0.5
+    v.nameEn.TextTransparency = 1 - shown * win(r, V.NAME + 0.15, 0.3)
+    local off = (4 + 14 * burst) * (c.rm < 1 and 0.3 or 1)
+    v.nameRed.Position = UDim2.new(0.5, -off, 0.70, 0)
+    v.nameCyan.Position = UDim2.new(0.5, off, 0.70, 0)
+    v.nameRed.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
+    v.nameCyan.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
+
+    -- Flash at the name slam (the old impact flash covers the collapse)
+    v.flash.BackgroundTransparency = 1 - math.clamp(0.85 * FX.decay(r - V.NAME, 7), 0, 0.85) * rm * vis
+end
 
 -- =============================================================================
 
@@ -6509,8 +6823,9 @@ function X.bootDrawWorld(c)
     o.sky.BackgroundTransparency = 1 - win(e, 0, 0.5)
 
     -- Ignition
-    if e >= 0.05 then X.bootCue("ignite") end
-    local ig = win(e, 0.02, 0.25) * (1 - win(e, 0.55, 0.3))
+    local voidOn = o.void ~= nil
+    if e >= 0.05 and not voidOn then X.bootCue("ignite") end
+    local ig = voidOn and 0 or win(e, 0.02, 0.25) * (1 - win(e, 0.55, 0.3))
     local flicker = 0.75 + 0.25 * math.sin(e * 60)
     local igSize = 2 + 12 * ig
     o.ignite.Size = UDim2.fromOffset(igSize, igSize)
@@ -6530,7 +6845,7 @@ function X.bootDrawWorld(c)
     end
 
     -- Warp stars
-    if e >= 0.30 then X.bootCue("warp") end
+    if e >= 0.30 and not voidOn then X.bootCue("warp") end
     o.stars.ImageTransparency = 1 - win(e, 0.15, 0.35) * (1 - 0.5 * win(e, 2.2, 0.9))
     local speed = 5 + 340 * c.warp * rm
     local pull = 1 - 0.93 * c.collapse
@@ -6832,11 +7147,11 @@ function X.bootDrawScreen(c)
     o.center.Position = UDim2.new(0.5, math.sin(e * 91) * 4 * kick, 0.5, math.cos(e * 73) * 3 * kick)
 
     -- Skip button
-    local skipGain = win(e, 0.50, 0.25)
+    local skipGain = win(c.raw, 0.50, 0.25)
     local sideInset = math.max(24, math.floor(c.w * 0.06))
     local bottomInset = math.max(28, math.floor(c.h * 0.05))
     o.skip.Position = UDim2.new(1, -sideInset, 1, -bottomInset)
-    o.skip.Visible = e >= 0.50 and c.fade < 1
+    o.skip.Visible = c.raw >= 0.50 and c.fade < 1
     o.skip.BackgroundTransparency = 1 - 0.25 * skipGain * live
     o.skip.TextTransparency = 1 - 0.92 * skipGain * live
     o.skipStroke.Transparency = 1 - 0.35 * skipGain * live
@@ -6874,11 +7189,12 @@ end
 
 -- =============================================================================
 
-function X.bootDraw(e, fade, dt)
+function X.bootDraw(raw, fade, dt)
     local b = X.boot
     local o = b.objects
     local FX = X.bootFx
     local win = FX.win
+    local e = raw - FX.voidLead()  -- scene clock: crystal/title timings unchanged
     local viewport = o.root.AbsoluteSize
     if viewport.X <= 0 or viewport.Y <= 0 then viewport = bounds.AbsoluteSize end
     local w = math.max(1, viewport.X)
@@ -6886,7 +7202,7 @@ function X.bootDraw(e, fade, dt)
 
     o.root.GroupTransparency = fade
     local c = {
-        o = o, e = e, dt = dt, fade = fade, live = 1 - fade,
+        o = o, e = e, raw = raw, dt = dt, fade = fade, live = 1 - fade,
         rm = b.reduced and 0.2 or 1,
         w = w, h = h, maxDim = math.max(w, h),
         scale = math.clamp(math.min(w, h) / 700, 0.5, 1.2),
@@ -6925,6 +7241,7 @@ function X.bootDraw(e, fade, dt)
     c.gemIn    = win(e, 1.45, 0.35)
     c.assemble = FX.outExpo((e - 1.55) / 0.70)
 
+    X.bootDrawVoid(c)
     X.bootDrawWorld(c)
     X.bootDrawEmblem(c)
     X.bootDrawTitle(c)
@@ -6955,14 +7272,15 @@ function X.bootTick()
     local now = os.clock()
     local presentationNow = b.skipAt or now
     local elapsed = math.max(0, presentationNow - b.startedAt) / b.pace
-    local fade = X.bootEase((elapsed - 5.20) / 0.35)
+    local lead = X.bootFx.voidLead()
+    local fade = X.bootEase((elapsed - 5.20 - lead) / 0.35)
     if b.skipAt then
         local skipProgress = math.clamp((now - b.skipAt) / b.skipDuration, 0, 1)
         fade = math.max(fade, X.bootEase(skipProgress))
     end
     b.fade = fade
 
-    if (elapsed >= 5.20 or b.skipAt ~= nil) and not b.revealing then
+    if (elapsed >= 5.20 + lead or b.skipAt ~= nil) and not b.revealing then
         b.revealing = true
         shell.Visible = true
     end
@@ -6973,7 +7291,7 @@ function X.bootTick()
 
     X.bootDraw(elapsed, fade, dt)
 
-    if fade >= 1 or elapsed >= math.max(5.6, b.duration or 5.8) then
+    if fade >= 1 or elapsed >= math.max(5.6, b.duration or 5.8) + lead then
         X.bootFinish(false)
     end
 end
