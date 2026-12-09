@@ -123,8 +123,9 @@ local function looksLikeTDXMatch()
     return client ~= nil and shared ~= nil and game_ ~= nil
 end
 
--- Pop-up: "Not in a TDX match. Play the intro?" Returns true for Play.
-local function askPlayIntro()
+-- Pop-up: pick the intro. inMatch = true -> Unlimited Void / Arise (panel loads after).
+-- inMatch = false -> Unlimited Void / Arise / No thanks. Returns "void", "arise" or nil.
+local function askPlayIntro(inMatch)
     local pop = Instance.new("ScreenGui")
     pop.Name = "TDXIntroPrompt"
     pop.ResetOnSpawn = false
@@ -133,7 +134,7 @@ local function askPlayIntro()
     local box = Instance.new("Frame")
     box.AnchorPoint = Vector2.new(0.5, 0.5)
     box.Position = UDim2.fromScale(0.5, 0.5)
-    box.Size = UDim2.fromOffset(360, 170)
+    box.Size = UDim2.fromOffset(400, inMatch and 170 or 214)
     box.BackgroundColor3 = Color3.fromRGB(14, 16, 26)
     box.BorderSizePixel = 0
     box.Parent = pop
@@ -149,7 +150,7 @@ local function askPlayIntro()
     title.TextSize = 18
     title.TextColor3 = Color3.fromRGB(240, 236, 225)
     title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Text = "Not in a TDX match"
+    title.Text = inMatch and "Choose your intro" or "Not in a TDX match"
     title.Parent = box
     local body = Instance.new("TextLabel")
     body.BackgroundTransparency = 1
@@ -161,13 +162,15 @@ local function askPlayIntro()
     body.TextColor3 = Color3.fromRGB(190, 192, 210)
     body.TextXAlignment = Enum.TextXAlignment.Left
     body.TextYAlignment = Enum.TextYAlignment.Top
-    body.Text = "The panel only works inside a TDX match. Do you want to play the intro cutscene anyway?"
+    body.Text = inMatch
+        and "Which intro cutscene should play before the panel opens?"
+        or "The panel only works inside a TDX match. Pick an intro cutscene to play anyway, or skip it."
     body.Parent = box
     local choice = Instance.new("BindableEvent")
-    local function btn(text, x, color, value)
+    local function btn(text, x, y, w, color, value)
         local b = Instance.new("TextButton")
-        b.Position = UDim2.new(x, x == 0 and 20 or 6, 1, -54)
-        b.Size = UDim2.new(0.5, -26, 0, 38)
+        b.Position = UDim2.new(x, x == 0 and 20 or 6, 0, y)
+        b.Size = UDim2.new(w, w == 1 and -40 or -26, 0, 38)
         b.BackgroundColor3 = color
         b.BorderSizePixel = 0
         b.AutoButtonColor = true
@@ -179,14 +182,19 @@ local function askPlayIntro()
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
         b.Activated:Connect(function() choice:Fire(value) end)
     end
-    btn("Play intro", 0, Color3.fromRGB(88, 76, 200), true)
-    btn("No thanks", 0.5, Color3.fromRGB(44, 46, 62), false)
+    btn("Unlimited Void", 0, 116, 0.5, Color3.fromRGB(40, 110, 200), "void")
+    btn("Arise", 0.5, 116, 0.5, Color3.fromRGB(110, 70, 200), "arise")
+    if not inMatch then
+        btn("No thanks", 0, 162, 1, Color3.fromRGB(44, 46, 62), false)
+    end
     pop.Parent = playerGui
     local answer = choice.Event:Wait()
     pop:Destroy()
     choice:Destroy()
-    return answer
+    return answer or nil
 end
+
+local INTRO_CHOICE = nil
 
 -- Stand-in for the TDX modules in intro-only mode: every field and call is a no-op.
 local function makeStub()
@@ -248,11 +256,14 @@ end
 
 if not loaded then
     warn("[TDX] " .. tostring(loadError))
-    if not askPlayIntro() then
+    INTRO_CHOICE = askPlayIntro(false)
+    if not INTRO_CHOICE then
         return
     end
     INTRO_ONLY = true
     API = makeStub()
+else
+    INTRO_CHOICE = askPlayIntro(true)
 end
 
 problem = existingProblem()
@@ -5861,6 +5872,7 @@ FX.VOIDTIERS = {
 -- "void"  = Unlimited Void (domain expansion)
 -- "arise" = Arise (shadow army rising from the ground)
 FX.INTRO = "arise"
+if INTRO_CHOICE then FX.INTRO = INTRO_CHOICE end
 
 -- Arise beats, on the same raw clock as the void (IMPACT / PRE are shared above)
 FX.ARISE = {
