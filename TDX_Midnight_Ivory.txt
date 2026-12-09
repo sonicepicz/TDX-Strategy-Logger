@@ -7285,6 +7285,45 @@ function X.bootBuildArise(o, tierName)
         end
         a.aura = aura
     end
+
+    -- Monarch's greatsword in the LEFT hand (the aura stays on the right).
+    -- Built from parts because the viewport rig cannot carry Tools; each frame
+    -- it is re-placed on the posed hand. Blade runs down local -Y from the grip.
+    do
+        local gs = {parts = {}}
+        gs.hand = me:FindFirstChild("LeftHand") or me:FindFirstChild("Left Arm")
+        gs.r6 = gs.hand ~= nil and gs.hand.Name == "Left Arm"
+        local k = (a.monarch.height or 5) / 5
+        local L, W, T = 2.75 * k, 0.46 * k, 0.09 * k
+        local guardY = -0.2 * k
+        local steel, trim = rgb(14, 10, 26), rgb(36, 24, 64)
+        local function piece(name, size, off, col, mat, shape)
+            local pt = part({Name = name, Size = size, Color = col,
+                Material = mat or Enum.Material.SmoothPlastic, Reflectance = mat and 0 or 0.08,
+                Shape = shape or Enum.PartType.Block})
+            gs.parts[#gs.parts + 1] = {part = pt, off = off}
+            return pt
+        end
+        local bladeMid = guardY - L * 0.5
+        piece("GSBlade", Vector3.new(W, L, T), CFrame.new(0, bladeMid, 0), steel)
+        piece("GSTip", Vector3.new(W * 0.707, W * 0.707, T), CFrame.new(0, guardY - L, 0) * CFrame.Angles(0, 0, math.pi / 4), steel)
+        gs.fuller = piece("GSFuller", Vector3.new(W * 0.16, L * 0.86, T + 0.03 * k),
+            CFrame.new(0, guardY - L * 0.47, 0), violet, Enum.Material.Neon)
+        for _, side in ipairs({-1, 1}) do
+            piece("GSEdge", Vector3.new(0.04 * k, L * 0.96, T + 0.01 * k),
+                CFrame.new(side * W * 0.5, bladeMid - L * 0.02, 0), rgb(70, 40, 160), Enum.Material.Neon)
+        end
+        piece("GSGuard", Vector3.new(W * 2.5, 0.17 * k, 0.24 * k), CFrame.new(0, guardY, 0), trim)
+        for _, side in ipairs({-1, 1}) do
+            piece("GSGuardGem", Vector3.one * 0.15 * k, CFrame.new(side * W * 1.25, guardY, 0) * CFrame.Angles(0, 0, math.pi / 4),
+                shadowBlue, Enum.Material.Neon)
+        end
+        piece("GSGrip", Vector3.new(0.15 * k, 0.95 * k, 0.15 * k), CFrame.new(0, guardY + 0.55 * k, 0), rgb(8, 6, 14))
+        piece("GSPommel", Vector3.one * 0.27 * k, CFrame.new(0, guardY + 1.08 * k, 0), trim, nil, Enum.PartType.Ball)
+        -- Held low and angled forward/outward so the tip trails just above the floor
+        gs.tilt = CFrame.Angles(0.5, 0, -0.55)
+        a.greatsword = gs
+    end
     local nAnim = 0
     for _, sd in ipairs(a.soldiers) do if sd.rig and sd.rig.animated then nAnim += 1 end end
     local diag = string.format("[TDX] Arise: %d of %d figures are animated (avatar joints found: %s)",
@@ -7661,6 +7700,19 @@ function X.bootDrawArise(c)
             end
         end
         if burstOn then X.bootCue("ariseAuraBurst", "slam") end
+    end
+
+    -- Monarch's greatsword (after posing, so it follows the left hand)
+    local gs = a.greatsword
+    if gs and gs.hand then
+        local hcf = gs.hand.CFrame
+        local grip = gs.r6 and (hcf * CFrame.new(0, -gs.hand.Size.Y * 0.45, 0)) or (hcf * CFrame.new(0, -gs.hand.Size.Y * 0.1, 0))
+        local base = grip * gs.tilt
+        for _, gp in ipairs(gs.parts) do gp.part.CFrame = base * gp.off end
+        if gs.fuller then
+            local glow = math.min(1, 0.35 + 0.4 * win(r, A.EYES, 0.3) + 0.6 * burst)
+            gs.fuller.Transparency = 1 - glow
+        end
     end
 
     -- Fog, smoke, embers
