@@ -6821,6 +6821,187 @@ function X.bootAriseAvatar()
     return nil
 end
 
+-- ---------- Arise rig: procedural R15 (and basic R6) body animation ----------
+-- ViewportFrames do not run Animators, so each soldier is posed by hand every
+-- frame: joint offsets are read once from the Motor6Ds, the joints are removed,
+-- and every part's CFrame is rebuilt from the root through the joint chain.
+local ARISE_R15 = {
+    Waist = "waist", Neck = "neck",
+    LeftShoulder = "lSh", RightShoulder = "rSh", LeftElbow = "lEl", RightElbow = "rEl",
+    LeftWrist = "lWr", RightWrist = "rWr", LeftHip = "lHip", RightHip = "rHip",
+    LeftKnee = "lKn", RightKnee = "rKn", LeftAnkle = "lAn", RightAnkle = "rAn",
+}
+
+function X.bootAriseRig(m)
+    local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
+    if not root then return nil end
+    local motors = {}
+    for _, d in ipairs(m:GetDescendants()) do
+        if d:IsA("Motor6D") and d.Part0 and d.Part1
+            and d.Part0:IsDescendantOf(m) and d.Part1:IsDescendantOf(m) then
+            motors[d.Part1] = {name = d.Name, p0 = d.Part0, p1 = d.Part1, c0 = d.C0, c1inv = d.C1:Inverse()}
+        end
+    end
+    local done, order = {[root] = true}, {}
+    local progress = true
+    while progress do
+        progress = false
+        for p1, j in pairs(motors) do
+            if not done[p1] and done[j.p0] then
+                done[p1] = true
+                order[#order + 1] = j
+                progress = true
+            end
+        end
+    end
+    local weldOf = {}
+    for _, d in ipairs(m:GetDescendants()) do
+        if (d:IsA("JointInstance") and not d:IsA("Motor6D")) or d:IsA("WeldConstraint") then
+            local p0, p1 = d.Part0, d.Part1
+            if p0 and p1 then
+                if done[p0] and not done[p1] then weldOf[p1] = p0
+                elseif done[p1] and not done[p0] then weldOf[p0] = p1 end
+            end
+        end
+    end
+    local head = m:FindFirstChild("Head")
+    local rig = {root = root, order = order, extra = {},
+        rootOff = m:GetPivot():ToObjectSpace(root.CFrame)}
+    for _, p in ipairs(m:GetDescendants()) do
+        if p:IsA("BasePart") and not done[p] then
+            local bone = weldOf[p]
+            if not bone and head and (p.Name == "Eye" or p.Name == "EyeWisp" or p.Name == "Handle") then
+                bone = head
+            end
+            if not bone or not done[bone] then bone = root end
+            rig.extra[#rig.extra + 1] = {part = p, bone = bone, off = bone.CFrame:ToObjectSpace(p.CFrame)}
+        end
+    end
+    for _, d in ipairs(m:GetDescendants()) do
+        if d:IsA("JointInstance") or d:IsA("WeldConstraint") then pcall(function() d:Destroy() end) end
+    end
+    rig.animated = #order > 0
+    return rig
+end
+
+local function ariseJoint(name, P)
+    local key = ARISE_R15[name]
+    if key == "waist" then return CFrame.Angles(P.waist or 0, P.waistY or 0, 0)
+    elseif key == "neck" then return CFrame.Angles(P.neck or 0, P.neckY or 0, 0)
+    elseif key == "lSh" then return CFrame.Angles(P.lShX or 0, 0, P.lShZ or 0)
+    elseif key == "rSh" then return CFrame.Angles(P.rShX or 0, 0, P.rShZ or 0)
+    elseif key == "lHip" then return CFrame.Angles(P.lHip or 0, 0, P.lHipZ or 0)
+    elseif key == "rHip" then return CFrame.Angles(P.rHip or 0, 0, P.rHipZ or 0)
+    elseif key then return CFrame.Angles(P[key] or 0, 0, 0)
+    elseif name == "Right Shoulder" then return CFrame.Angles(0, 0, P.rShX or 0)
+    elseif name == "Left Shoulder" then return CFrame.Angles(0, 0, -(P.lShX or 0))
+    elseif name == "Right Hip" then return CFrame.Angles(0, 0, P.rHip or 0)
+    elseif name == "Left Hip" then return CFrame.Angles(0, 0, -(P.lHip or 0))
+    end
+    return CFrame.identity
+end
+
+function X.bootArisePose(rig, pivot, P)
+    local cf = {}
+    local rootCF = pivot * rig.rootOff
+    cf[rig.root] = rootCF
+    rig.root.CFrame = rootCF
+    for _, j in ipairs(rig.order) do
+        local c = cf[j.p0] * j.c0 * ariseJoint(j.name, P) * j.c1inv
+        cf[j.p1] = c
+        j.p1.CFrame = c
+    end
+    for _, e in ipairs(rig.extra) do
+        e.part.CFrame = (cf[e.bone] or rootCF) * e.off
+    end
+end
+
+local ARISE_KEYS = {"waist", "waistY", "neck", "neckY", "lShX", "lShZ", "rShX", "rShZ", "lEl", "rEl",
+    "lWr", "rWr", "lHip", "rHip", "lHipZ", "rHipZ", "lKn", "rKn", "lAn", "rAn", "drop"}
+local function ariseMix(a, b, k)
+    if k <= 0 then return a end
+    if k >= 1 then return b end
+    local out = {}
+    for _, key in ipairs(ARISE_KEYS) do
+        local x, y = a[key] or 0, b[key] or 0
+        out[key] = x + (y - x) * k
+    end
+    return out
+end
+
+-- Poses (radians). X on shoulders/hips = swing forward, Z = out to the side.
+function X.bootArisePoses(t, ph, variant)
+    local sin = math.sin
+    local P = {}
+    P.crawl = {
+        waist = -0.7, neck = 0.25,
+        rShX = 2.6 + 0.5 * sin(t * 9 + ph), lShX = 2.6 + 0.5 * sin(t * 9 + ph + math.pi),
+        rShZ = 0.3, lShZ = -0.3,
+        rEl = 0.6 + 0.4 * sin(t * 9 + ph + 0.8), lEl = 0.6 + 0.4 * sin(t * 9 + ph + math.pi + 0.8),
+        rWr = 0.5, lWr = 0.5,
+        rHip = 0.95, lHip = 0.35, rKn = -1.4, lKn = -0.7,
+    }
+    P.hunch = {
+        waist = -0.4 + 0.05 * sin(t * 2.2 + ph), neck = -0.6,
+        rShX = 0.3 + 0.05 * sin(t * 2.2 + ph), lShX = 0.25, rShZ = 0.15, lShZ = -0.15,
+        rEl = 0.45, lEl = 0.4, rWr = 0.3, lWr = 0.3,
+        rHip = 0.25, lHip = 0.15, rKn = -0.4, lKn = -0.3, rAn = 0.15, lAn = 0.15, drop = 0.04,
+    }
+    P.alert = {
+        waist = -0.12 + 0.025 * sin(t * 2.2 + ph), neck = 0.1, neckY = 0.15 * sin(ph),
+        rShX = 0.12, lShX = 0.1, rShZ = 0.18, lShZ = -0.18, rEl = 0.35, lEl = 0.35,
+        rHip = 0.12, lHip = 0.05, rKn = -0.2, lKn = -0.12, drop = 0.015,
+    }
+    if variant == 1 then
+        P.roar = {
+            waist = 0.15, neck = 0.4, rShX = 2.95, rShZ = 0.15, rEl = 0.15, rWr = -0.3,
+            lShX = 0.35, lShZ = -0.7, lEl = 1.2,
+            rHip = 0.25, lHip = -0.08, rHipZ = 0.15, lHipZ = -0.15, rKn = -0.35, lKn = -0.2, drop = 0.03,
+        }
+    else
+        P.roar = {
+            waist = 0.2, neck = 0.38, rShX = 0.45, lShX = 0.45, rShZ = 0.95, lShZ = -0.95,
+            rEl = 1.25, lEl = 1.25, rWr = -0.4, lWr = -0.4,
+            rHip = 0.2, lHip = -0.05, rHipZ = 0.18, lHipZ = -0.18, rKn = -0.4, lKn = -0.25, drop = 0.04,
+        }
+    end
+    P.kneel = {
+        waist = -0.3, neck = -0.5, rHip = 1.45, rKn = -1.5, rAn = 0.1,
+        lHip = -0.15, lKn = -1.55, lAn = 0.6,
+        rShX = 0.6, rShZ = 0.1, rEl = 1.05, lShX = 0.2, lShZ = -0.12, lEl = 0.25, drop = 0.24,
+    }
+    P.sink = {
+        waist = -0.15, neck = 0.45, rShX = 2.7 + 0.2 * sin(t * 12 + ph), lShX = 2.5 + 0.2 * sin(t * 12 + ph + 2),
+        rShZ = 0.35, lShZ = -0.35, rEl = 0.3, lEl = 0.3,
+        rHip = 0.6, lHip = 0.3, rKn = -0.9, lKn = -0.7, drop = 0.1,
+    }
+    return P
+end
+
+function X.bootAriseMonarchPoses(t)
+    local sin = math.sin
+    local breathe = sin(t * 2)
+    return {
+        stand = {
+            waist = 0.03 + 0.02 * breathe, neck = -0.25, rShX = 0.05, lShX = 0.05,
+            rShZ = 0.1 + 0.02 * breathe, lShZ = -0.1 - 0.02 * breathe, rEl = 0.15, lEl = 0.15,
+        },
+        awake = {
+            waist = 0.06 + 0.02 * breathe, neck = 0.05, rShX = 0.05, lShX = 0.05,
+            rShZ = 0.14, lShZ = -0.14, rEl = 0.2, lEl = 0.2, rHip = 0.05, lHip = -0.05,
+        },
+        charge = {
+            waist = 0.0, neck = -0.05, waistY = 0.25, rShX = 0.8, rShZ = 0.45, rEl = 1.6, rWr = 0.4,
+            lShX = 0.15, lShZ = -0.25, lEl = 0.4, rHip = 0.1, lHip = -0.1, rKn = -0.15, drop = 0.01,
+        },
+        command = {
+            waist = 0.1, neck = 0.15, waistY = -0.12, rShX = 1.7, rShZ = 0.12, rEl = 0.05, rWr = -0.25,
+            lShX = 0.1, lShZ = -0.4, lEl = 0.35,
+            rHip = 0.3, lHip = -0.15, rKn = -0.2, lKn = -0.1, drop = 0.015,
+        },
+    }
+end
+
 function X.bootBuildArise(o, tierName)
     local make, FX, C = X.bootMake, X.bootFx, X.bootFx.C
     local nk, ck, rgb = FX.nk, FX.ck, FX.rgb
@@ -6965,8 +7146,13 @@ function X.bootBuildArise(o, tierName)
     a.soldiers = {}
     local function soldier(m, x, z, row, scale, at, eyeCol, eyeDelay)
         local lift, height = place(m, scale)
-        local s = {model = m, eyes = {}, wisps = {}, row = row, at = at, depth = height + 1.5, eyeDelay = eyeDelay}
+        local s = {model = m, eyes = {}, wisps = {}, row = row, at = at, depth = height + 1.5, eyeDelay = eyeDelay,
+            height = height, ph = rng:NextNumber(0, math.pi * 2), variant = rng:NextInteger(0, 2) == 0 and 1 or 0,
+            kneelDelay = rng:NextNumber(0, 0.08)}
         addEyes(m, eyeCol, s.eyes, s.wisps)
+        local okRig, rig = pcall(X.bootAriseRig, m)
+        if okRig and rig then s.rig = rig
+        elseif not okRig then warn("[TDX] Arise rig failed; soldier stays rigid: " .. tostring(rig)) end
         s.base = CFrame.new(x, lift, z) * CFrame.Angles(0, math.pi + rng:NextNumber(-0.18, 0.18), 0)
         m.Parent = a.vp
         s.pool = part({Name = "Pool", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.05, 3.2 * scale, 3.2 * scale),
@@ -6989,6 +7175,7 @@ function X.bootBuildArise(o, tierName)
     local me = avatar or X.bootAriseDummy()
     X.bootArisePrep(me, avatar == nil)
     a.monarch = soldier(me, 0, 5.0, 0, 1, -10, rgb(180, 140, 255), -0.18)
+    a.monarch.isMonarch = true
 
     -- Ground fog, black smoke, rising embers (2D, over the 3D stage)
     a.fog = {}
@@ -7162,8 +7349,11 @@ function X.bootDrawArise(c)
     a.vp.ImageTransparency = 1 - sceneK * (1 - 0.9 * collapse)
     local push = win(r, 0, 3.0)
     local camShake = 0.22 * burst * (reduced and 0 or 1)
-    local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 2.2 + 0.25 * math.sin(t * 0.7) * rm, 15 - 3.5 * push)
-    a.cam.CFrame = CFrame.lookAt(camPos, Vector3.new(0, 2.6 + 1.2 * collapse, -4))
+    local low = 1 - win(r, A.EYES - 0.3, 0.6)
+    local punch = FX.outExpo(math.clamp((r - A.NAME) / 0.25, 0, 1)) * (1 - collapseLin)
+    local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 2.2 - 1.1 * low + 0.25 * math.sin(t * 0.7) * rm,
+        15 - 3.5 * push - 2.0 * punch)
+    a.cam.CFrame = CFrame.lookAt(camPos, Vector3.new(0, 2.6 + 0.9 * low + 1.2 * collapse - 0.3 * punch, -4))
         * CFrame.new(math.sin(r * 90) * camShake, math.cos(r * 77) * camShake, 0)
     a.cam.FieldOfView = 50 - 5 * push - 4 * burst
 
@@ -7189,9 +7379,31 @@ function X.bootDrawArise(c)
         local snap = 0.3 * FX.pulse01(math.clamp((r - A.NAME) / 0.3, 0, 1))
         local sink = collapseLin ^ 1.6 * s.depth
         local y = -s.depth * (1 - kk) + snap - sink
-        local lean = math.rad(-30 * (1 - kk) + 6 * collapseLin)
+        local animated = s.rig and s.rig.animated
+        local lean = math.rad((animated and -12 or -30) * (1 - kk) + 6 * collapseLin)
         local sway = math.sin(t * 1.3 + s.depth) * 0.02 * rm
-        s.model:PivotTo(s.base * CFrame.new(0, y, 0) * CFrame.Angles(lean + sway, 0, 0))
+        if animated then
+            local pose
+            if s.isMonarch then
+                local M = X.bootAriseMonarchPoses(t)
+                pose = ariseMix(M.stand, M.awake, win(r, A.EYES - 0.2, 0.25))
+                pose = ariseMix(pose, M.charge, win(r, A.FREEZE - 0.1, 0.25))
+                pose = ariseMix(pose, M.command, FX.outBack(math.clamp((r - A.NAME + 0.03) / 0.14, 0, 1)))
+                pose = ariseMix(pose, M.awake, 0.6 * win(r, A.COLLAPSE + 0.1, 0.3))
+            else
+                local P = X.bootArisePoses(t, s.ph, s.variant)
+                local settle = math.clamp((r - s.at - 0.55) / 0.35, 0, 1)
+                pose = ariseMix(P.crawl, P.hunch, settle * settle * (3 - 2 * settle))
+                pose = ariseMix(pose, P.alert, win(r, A.EYES + s.eyeDelay - 0.04, 0.1))
+                pose = ariseMix(pose, P.roar, FX.outBack(math.clamp((r - A.NAME - s.row * 0.025) / 0.12, 0, 1)))
+                pose = ariseMix(pose, P.kneel, win(r, A.NAME + 0.3 + s.row * 0.06 + s.kneelDelay, 0.22))
+                pose = ariseMix(pose, P.sink, collapseLin ^ 0.6)
+            end
+            local drop = (pose.drop or 0) * (s.height or 5)
+            X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, 0) * CFrame.Angles(lean + sway, 0, 0), pose)
+        else
+            s.model:PivotTo(s.base * CFrame.new(0, y, 0) * CFrame.Angles(lean + sway, 0, 0))
+        end
         local emerge = (kk > 0 and kk < 1) and 1 or 0
         s.pool.Transparency = 1 - math.min(1, (0.25 + 0.6 * emerge * (1 - kk) + 0.4 * burst)) * keep * sceneK
             * ((r >= s.at - 0.15) and 1 or 0)
