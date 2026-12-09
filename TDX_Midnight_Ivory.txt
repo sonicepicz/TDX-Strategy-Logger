@@ -5728,10 +5728,11 @@ FX.SOUNDS = {
     lock   = nil,
     ready  = nil,
     shatter = nil,  -- glass break at the end; nil falls back to the impact hit
+    arise  = nil,   -- Arise only: a voice line / deep "ARISE" shout on the slam
 }
 FX.SOUNDVOL = {
     drone = 0.6, thump = 0.8, ignite = 0.7, rise = 0.55, slam = 1.0,
-    whoosh = 0.6, impact = 0.8, warp = 0.5, lock = 0.45, ready = 0.6, shatter = 0.9,
+    whoosh = 0.6, impact = 0.8, warp = 0.5, lock = 0.45, ready = 0.6, shatter = 0.9, arise = 1.0,
 }
 
 FX.TIERS = {
@@ -5763,11 +5764,38 @@ FX.VOIDTIERS = {
     mid  = {stream = 260, disk = 150, lines = 28, rush = 100, intel = 24, shardRings = 4},
     low  = {stream = 130, disk = 70,  lines = 14, rush = 45,  intel = 12, shardRings = 3},
 }
+-- ---------- Which opening plays ----------
+-- "void"  = Unlimited Void (domain expansion)
+-- "arise" = Arise (shadow army rising from the ground)
+FX.INTRO = "arise"
+
+-- Arise beats, on the same raw clock as the void (IMPACT / PRE are shared above)
+FX.ARISE = {
+    SIGIL    = 0.05,  -- summoning circle burns into the floor, the gate opens
+    RISE     = 0.35,  -- soldiers start climbing out of the ground, row by row
+    EYES     = 1.30,  -- eyes ignite in a wave, front to back
+    FREEZE   = 1.80,  -- silence; "arise" is whispered
+    NAME     = 2.10,  -- ARISE slam
+    COLLAPSE = 2.95,  -- the army sinks; smoke is dragged into the gate
+    -- Optional backdrop image behind the army ("rbxassetid://..."), tinted violet
+    BACKDROP = nil,
+}
+FX.ARISETIERS = {
+    high = {soldiers = 20, smoke = 22, embers = 60},
+    mid  = {soldiers = 12, smoke = 14, embers = 36},
+    low  = {soldiers = 6,  smoke = 8,  embers = 16},
+}
+
 -- Ending: the void cracks like glass and breaks away to reveal the panel
 -- (false = the old fade-out). Reduced Motion and Skip always use the fade.
 FX.SHATTER = true
 FX.SHATTERCRACK = 0.16  -- seconds of cracks spreading before the break
 FX.SHATTERFLY   = 0.75  -- seconds for the shards to fly clear
+
+function FX.introKind()
+    if not FX.VOID.ENABLED then return nil end
+    return (type(FX.INTRO) == "string" and string.lower(FX.INTRO) == "arise") and "arise" or "void"
+end
 
 function FX.voidLead()
     if not FX.VOID.ENABLED then return 0 end
@@ -5861,7 +5889,8 @@ function X.bootGameFx(k)
             g.cc.Saturation = -0.9 * k
             g.cc.Contrast = 0.25 * k
             g.cc.Brightness = -0.1 * k
-            g.cc.TintColor = Color3.new(1, 1, 1):Lerp(Color3.fromRGB(185, 195, 255), k)
+            local tint = b.objects.arise and Color3.fromRGB(175, 150, 255) or Color3.fromRGB(185, 195, 255)
+            g.cc.TintColor = Color3.new(1, 1, 1):Lerp(tint, k)
         end
         if g.blur then g.blur.Size = 12 * k end
         if g.cam and g.fov and g.cam.Parent then g.cam.FieldOfView = g.fov - 18 * k end
@@ -6547,7 +6576,18 @@ function X.bootBuild()
     b.overlay = overlay
 
     X.bootBuildScene(o, tier)
-    if X.bootFx.VOID.ENABLED then X.bootBuildVoid(o, tierName) end
+    local intro = X.bootFx.introKind()
+    if intro == "arise" then
+        local okA, errA = pcall(X.bootBuildArise, o, tierName)
+        if not okA then
+            warn("[TDX] Arise intro failed to build; using Unlimited Void: " .. tostring(errA))
+            if o.arise and o.arise.layer then pcall(function() o.arise.layer:Destroy() end) end
+            o.arise = nil
+            X.bootBuildVoid(o, tierName)
+        end
+    elseif intro == "void" then
+        X.bootBuildVoid(o, tierName)
+    end
     X.bootBuildEmblem(o, tier)
     X.bootBuildTitle(o, tier, tierName)
     X.bootBuildScreen(o)
@@ -6575,6 +6615,580 @@ end
 -- Driven by bootDraw on the raw clock (c.raw); skip, fade and cleanup ride the
 -- existing root/overlay, so nothing here needs its own teardown.
 -- =============================================================================
+
+-- =============================================================================
+-- ARISE — shadow-army opening (alternative to the Unlimited Void).
+-- Pick it with FX.INTRO = "arise". Same clock as the void (pre-roll, then the
+-- crystal impact at FX.VOID.IMPACT), so the rest of the boot is unchanged.
+-- Beat sheet (raw storyboard seconds; real time = x pace):
+--  -0.60  the real game greys and turns violet; a shadow pool spreads from
+--         your character's feet and swallows the screen
+--   0.05  a summoning circle burns into a dark floor under a violet gate
+--   0.35  shadow soldiers (silhouettes of your own avatar) climb out of the
+--         ground row by row, each on its own pool of light, smoke rising
+--   1.30  their eyes ignite in a wave, front to back
+--   1.80  silence; "arise" is whispered
+--   2.10  ARISE slams in: flash, shockwaves, the army snaps upright
+--   2.95  the army sinks into smoke that is dragged into the gate; the gate
+--         pinches to a point and the crystal impact fires
+-- =============================================================================
+
+-- Strip a character clone down to a static, anchored model. shadow = true
+-- turns it into a pure black silhouette (no clothes, face or textures).
+function X.bootArisePrep(model, shadow)
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BaseScript") or d:IsA("ModuleScript") or d:IsA("Sound") or d:IsA("ParticleEmitter")
+            or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Light") or d:IsA("ForceField")
+            or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("BillboardGui")
+            or d:IsA("SurfaceGui") or d:IsA("Highlight") or d:IsA("Constraint") then
+            pcall(function() d:Destroy() end)
+        elseif shadow and (d:IsA("Decal") or d:IsA("Texture") or d:IsA("Clothing")
+            or d:IsA("ShirtGraphic") or d:IsA("BodyColors") or d:IsA("SurfaceAppearance")) then
+            pcall(function() d:Destroy() end)
+        elseif shadow and d:IsA("SpecialMesh") then
+            pcall(function() d.TextureId = "" end)
+        end
+    end
+    for _, p in ipairs(model:GetDescendants()) do
+        if p:IsA("BasePart") then
+            p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
+            if shadow then
+                p.Color = Color3.fromRGB(7, 5, 14)
+                p.Material = Enum.Material.SmoothPlastic
+                p.Reflectance = 0
+                if p:IsA("MeshPart") then pcall(function() p.TextureID = "" end) end
+            end
+            if p.Name == "HumanoidRootPart" then p.Transparency = 1 end
+        end
+    end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum then
+        pcall(function()
+            hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        end)
+    end
+end
+
+-- A simple blocky stand-in used when the avatar cannot be cloned.
+function X.bootAriseDummy()
+    local m = Instance.new("Model")
+    m.Name = "Shade"
+    local function p(name, size, cf, shape)
+        local part = Instance.new("Part")
+        part.Name, part.Size, part.CFrame = name, size, cf
+        if shape then part.Shape = shape end
+        part.Parent = m
+        return part
+    end
+    local hrp = p("HumanoidRootPart", Vector3.new(2, 2, 1), CFrame.new(0, 3, 0))
+    p("Torso", Vector3.new(2, 2, 1), CFrame.new(0, 3, 0))
+    p("Head", Vector3.new(1.25, 1.25, 1.25), CFrame.new(0, 4.65, 0), Enum.PartType.Ball)
+    p("Left Arm", Vector3.new(1, 2, 1), CFrame.new(-1.5, 3, 0))
+    p("Right Arm", Vector3.new(1, 2, 1), CFrame.new(1.5, 3, 0))
+    p("Left Leg", Vector3.new(1, 2, 1), CFrame.new(-0.5, 1, 0))
+    p("Right Leg", Vector3.new(1, 2, 1), CFrame.new(0.5, 1, 0))
+    m.PrimaryPart = hrp
+    return m
+end
+
+function X.bootAriseAvatar()
+    local ok, m = pcall(function()
+        local char = player.Character
+        if not char then return nil end
+        local was = char.Archivable
+        char.Archivable = true
+        local copy = char:Clone()
+        char.Archivable = was
+        return copy
+    end)
+    if ok and m and m:FindFirstChild("HumanoidRootPart") and m:FindFirstChild("Head") then
+        m.PrimaryPart = m.HumanoidRootPart
+        m.Archivable = true
+        return m
+    end
+    if ok and m then pcall(function() m:Destroy() end) end
+    return nil
+end
+
+function X.bootBuildArise(o, tierName)
+    local make, FX, C = X.bootMake, X.bootFx, X.bootFx.C
+    local nk, ck, rgb = FX.nk, FX.ck, FX.rgb
+    local cfg = FX.ARISETIERS[tierName] or FX.ARISETIERS.mid
+    local rng = Random.new(777)
+    local a = {rng = rng, t = 0}
+    o.arise = a
+    local white = Color3.new(1, 1, 1)
+    local violet, deepViolet, shadowBlue = rgb(150, 90, 255), rgb(60, 20, 140), rgb(90, 140, 255)
+    local centre = UDim2.fromScale(0.5, FX.GEMSCREENY)
+
+    local function frame(parent, props)
+        props.BorderSizePixel = 0
+        if props.BackgroundTransparency == nil then props.BackgroundTransparency = 1 end
+        return make("Frame", parent, props)
+    end
+    local function round(f) make("UICorner", f, {CornerRadius = UDim.new(1, 0)}) end
+
+    a.layer = frame(o.root, {Name = "Arise", Size = UDim2.fromScale(1, 1), ZIndex = 2, ClipsDescendants = true})
+
+    -- Pre-roll: shadow pool spreading from the player's feet over the real game
+    a.flood = frame(a.layer, {
+        Name = "ShadowPool", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = rgb(3, 2, 8),
+        BackgroundTransparency = 0, Visible = false, ZIndex = 20,
+    })
+    round(a.flood)
+    a.floodRim = make("UIStroke", a.flood, {Color = violet, Thickness = 3, Transparency = 1})
+    make("UIGradient", a.floodRim, {Color = ColorSequence.new({ck(0, shadowBlue), ck(0.5, violet), ck(1, shadowBlue)})})
+
+    -- Back glow (silhouettes read against it) and optional backdrop image
+    a.backGlow = frame(a.layer, {
+        Name = "BackGlow", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = deepViolet, ZIndex = 1,
+    })
+    round(a.backGlow)
+    make("UIGradient", a.backGlow, {
+        Rotation = 90,
+        Color = ColorSequence.new({ck(0, rgb(20, 10, 50)), ck(0.55, rgb(110, 60, 220)), ck(1, rgb(10, 6, 24))}),
+        Transparency = NumberSequence.new({nk(0, 1), nk(0.45, 0.25), nk(0.6, 0.1), nk(1, 1)}),
+    })
+    if type(FX.ARISE.BACKDROP) == "string" and FX.ARISE.BACKDROP ~= "" then
+        a.backdrop = make("ImageLabel", a.layer, {
+            Name = "Backdrop", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = FX.ARISE.BACKDROP,
+            ScaleType = Enum.ScaleType.Crop, ImageTransparency = 1, ImageColor3 = rgb(170, 140, 255), ZIndex = 1,
+        })
+    end
+
+    -- The gate: a swirling violet portal where the crystal will appear
+    a.gateCore = frame(a.layer, {
+        Name = "GateCore", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, BackgroundColor3 = rgb(40, 20, 110), ZIndex = 1,
+    })
+    round(a.gateCore)
+    a.gateCoreGrad = make("UIGradient", a.gateCore, {
+        Color = ColorSequence.new({ck(0, rgb(10, 4, 30)), ck(0.5, rgb(130, 90, 255)), ck(1, rgb(10, 4, 30))}),
+        Transparency = NumberSequence.new({nk(0, 0.3), nk(0.5, 0.0), nk(1, 0.3)}),
+    })
+    a.gate = frame(a.layer, {Name = "Gate", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 1})
+    round(a.gate)
+    a.gateStroke = make("UIStroke", a.gate, {Color = white, Thickness = 6, Transparency = 1})
+    a.gateGrad = make("UIGradient", a.gateStroke, {
+        Color = ColorSequence.new({ck(0, shadowBlue), ck(0.3, white), ck(0.55, violet), ck(0.8, rgb(60, 30, 180)), ck(1, shadowBlue)}),
+    })
+    a.gate2 = frame(a.layer, {Name = "GateInner", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 1})
+    round(a.gate2)
+    a.gate2Stroke = make("UIStroke", a.gate2, {Color = white, Thickness = 2, Transparency = 1})
+    a.gate2Grad = make("UIGradient", a.gate2Stroke, {
+        Color = ColorSequence.new({ck(0, violet), ck(0.5, white), ck(1, violet)}),
+        Transparency = NumberSequence.new({nk(0, 0), nk(0.4, 0.9), nk(0.6, 0.9), nk(1, 0)}),
+    })
+
+    -- 3D stage: floor, summoning circle, the army
+    a.vp = make("ViewportFrame", a.layer, {
+        Name = "ShadowArmy", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ImageTransparency = 1,
+        Ambient = rgb(70, 50, 130), LightColor = rgb(170, 140, 255), LightDirection = Vector3.new(0.35, -1, -0.8),
+        ZIndex = 2,
+    })
+    a.cam = make("Camera", a.vp, {FieldOfView = 50, CFrame = CFrame.new(0, 2.2, 15)})
+    a.vp.CurrentCamera = a.cam
+    local function part(props, parent)
+        props.Anchored, props.CanCollide, props.CanQuery, props.CanTouch, props.CastShadow = true, false, false, false, false
+        return make("Part", parent or a.vp, props)
+    end
+    part({Name = "Floor", Size = Vector3.new(700, 1, 700), CFrame = CFrame.new(0, -0.5, -120),
+        Color = rgb(16, 11, 30), Material = Enum.Material.SmoothPlastic})
+
+    a.sigilC = Vector3.new(0, 0.03, -3)
+    a.sigil = {}
+    local function ring(R, n, kind)
+        for i = 1, n do
+            local ang = (i / n) * math.pi * 2
+            local arc = R * math.pi * 2 / n
+            local p = part({Size = Vector3.new(kind == "outer" and 0.16 or 0.1, 0.04, arc * 1.06),
+                Material = Enum.Material.Neon, Color = kind == "outer" and violet or shadowBlue, Transparency = 1})
+            a.sigil[#a.sigil + 1] = {part = p, R = R, a = ang, u = i / n, dir = kind == "outer" and 1 or -1, ring = true}
+        end
+    end
+    ring(8, 64, "outer")
+    ring(7.4, 48, "outer")
+    ring(5.2, 40, "inner")
+    for i = 1, 8 do -- spokes
+        local ang = (i / 8) * math.pi * 2
+        local p = part({Size = Vector3.new(0.1, 0.04, 2.3), Material = Enum.Material.Neon, Color = violet, Transparency = 1})
+        a.sigil[#a.sigil + 1] = {part = p, R = 6.3, a = ang, u = i / 8, dir = -1, spoke = true}
+    end
+
+    -- Army: silhouettes of the player's own avatar (blocky stand-ins if that fails)
+    local avatar = X.bootAriseAvatar()
+    local template = avatar and avatar:Clone() or X.bootAriseDummy()
+    template.Archivable = true
+    X.bootArisePrep(template, true)
+
+    local function addEyes(m, col, list, wisps)
+        local head = m:FindFirstChild("Head")
+        if not head then return end
+        local hcf, hs = head.CFrame, head.Size
+        for _, side in ipairs({-1, 1}) do
+            list[#list + 1] = part({Name = "Eye", Size = Vector3.new(hs.X * 0.16, hs.Y * 0.07, 0.06),
+                Material = Enum.Material.Neon, Color = col, Transparency = 1,
+                CFrame = hcf * CFrame.new(side * hs.X * 0.2, hs.Y * 0.06, -hs.Z * 0.5 - 0.03)}, m)
+            wisps[#wisps + 1] = part({Name = "EyeWisp", Size = Vector3.new(0.05, 0.05, hs.Z * 1.2),
+                Material = Enum.Material.Neon, Color = col, Transparency = 1,
+                CFrame = hcf * CFrame.new(side * hs.X * 0.36, hs.Y * 0.12, -hs.Z * 0.05) * CFrame.Angles(0.15, side * 0.55, 0)}, m)
+        end
+    end
+    local function place(m, scale)
+        if scale and scale ~= 1 then pcall(function() m:ScaleTo(scale) end) end
+        m:PivotTo(CFrame.new())
+        local bcf, bsz = m:GetBoundingBox()
+        return -(bcf.Position.Y - bsz.Y * 0.5), bsz.Y
+    end
+
+    local rowsSpec = {
+        {n = 2, z = 1.0, sp = 7.0}, {n = 3, z = -3.0, sp = 4.4}, {n = 4, z = -7.0, sp = 4.1},
+        {n = 5, z = -11.0, sp = 3.9}, {n = 6, z = -15.0, sp = 3.7},
+    }
+    local slots = {}
+    for ri, rs in ipairs(rowsSpec) do
+        for j = 1, rs.n do
+            slots[#slots + 1] = {x = (j - (rs.n + 1) / 2) * rs.sp + rng:NextNumber(-0.5, 0.5),
+                z = rs.z + rng:NextNumber(-0.6, 0.6), row = ri}
+        end
+    end
+    a.soldiers = {}
+    local function soldier(m, x, z, row, scale, at, eyeCol, eyeDelay)
+        local lift, height = place(m, scale)
+        local s = {model = m, eyes = {}, wisps = {}, row = row, at = at, depth = height + 1.5, eyeDelay = eyeDelay}
+        addEyes(m, eyeCol, s.eyes, s.wisps)
+        s.base = CFrame.new(x, lift, z) * CFrame.Angles(0, math.pi + rng:NextNumber(-0.18, 0.18), 0)
+        m.Parent = a.vp
+        s.pool = part({Name = "Pool", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.05, 3.2 * scale, 3.2 * scale),
+            CFrame = CFrame.new(x, 0.04, z) * CFrame.Angles(0, 0, math.pi / 2),
+            Material = Enum.Material.Neon, Color = violet, Transparency = 1})
+        m:PivotTo(s.base * CFrame.new(0, -s.depth, 0))
+        a.soldiers[#a.soldiers + 1] = s
+        return s
+    end
+    local count = math.min(cfg.soldiers, #slots)
+    for i = 1, count do
+        local sl = slots[i]
+        local m = template:Clone()
+        local scale = 1 + (sl.row - 1) * 0.07 + rng:NextNumber(0, 0.1)
+        soldier(m, sl.x, sl.z, sl.row, scale, FX.ARISE.RISE + (sl.row - 1) * 0.17 + rng:NextNumber(0, 0.08),
+            (i % 4 == 0) and violet or shadowBlue, sl.row * 0.07 + rng:NextNumber(0, 0.05))
+    end
+    template:Destroy()
+    -- You, in front: your real avatar, standing from the start, eyes lit first
+    local me = avatar or X.bootAriseDummy()
+    X.bootArisePrep(me, avatar == nil)
+    a.monarch = soldier(me, 0, 5.0, 0, 1, -10, rgb(180, 140, 255), -0.18)
+
+    -- Ground fog, black smoke, rising embers (2D, over the 3D stage)
+    a.fog = {}
+    for i = 1, 6 do
+        local f = frame(a.layer, {Name = "Fog" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = (i % 2 == 0) and rgb(90, 60, 200) or rgb(40, 25, 90), ZIndex = 3})
+        round(f)
+        make("UIGradient", f, {Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0.2), nk(1, 1)})})
+        a.fog[i] = {frame = f, x = rng:NextNumber(0, 1), y = 0.62 + rng:NextNumber(0, 0.3),
+            sp = rng:NextNumber(0.02, 0.06) * ((i % 2 == 0) and 1 or -1), size = rng:NextNumber(0.6, 1.1),
+            alpha = rng:NextNumber(0.18, 0.32)}
+    end
+    a.smoke = {}
+    local smokeTex = "rbxasset://textures/particles/smoke_main.dds"
+    for i = 1, cfg.smoke do
+        local dark = i % 3 ~= 0
+        local img = make("ImageLabel", a.layer, {Name = "Smoke" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundTransparency = 1, Image = smokeTex, ImageTransparency = 1,
+            ImageColor3 = dark and rgb(8, 4, 18) or rgb(120, 80, 230), ZIndex = 4})
+        a.smoke[i] = {img = img, x = rng:NextNumber(-0.05, 1.05), y = rng:NextNumber(0.55, 1.1),
+            vy = rng:NextNumber(0.03, 0.09), size = rng:NextNumber(0.25, 0.55), rot = rng:NextNumber(0, 360),
+            spin = rng:NextNumber(-25, 25), alpha = dark and rng:NextNumber(0.35, 0.6) or rng:NextNumber(0.15, 0.3)}
+    end
+    a.embers = {}
+    for i = 1, cfg.embers do
+        local f = frame(a.layer, {Name = "Ember" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundColor3 = (i % 3 == 0) and white or ((i % 2 == 0) and violet or shadowBlue),
+            BackgroundTransparency = 1, ZIndex = 5})
+        round(f)
+        a.embers[i] = {frame = f, x = rng:NextNumber(0, 1), y = rng:NextNumber(0.3, 1.1),
+            vy = rng:NextNumber(0.06, 0.2), ph = rng:NextNumber(0, 6.28), s = rng:NextInteger(2, 5),
+            alpha = rng:NextNumber(0.4, 0.95)}
+    end
+
+    -- Vignette
+    a.vig = frame(a.layer, {Name = "Vignette", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 6})
+    round(a.vig)
+    a.vigStroke = make("UIStroke", a.vig, {Color = Color3.new(0, 0, 0), Transparency = 0.25})
+
+    -- Shockwaves from the gate
+    a.shocks = {}
+    for i, col in ipairs({white, violet, shadowBlue}) do
+        local f = frame(a.layer, {Name = "AriseShock" .. i, AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 7})
+        round(f)
+        a.shocks[i] = {frame = f, stroke = make("UIStroke", f, {Color = col, Thickness = 3, Transparency = 1})}
+    end
+
+    -- Text
+    local function text(name, str, size, y, color, z, font)
+        return make("TextLabel", a.layer, {
+            Name = name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, y),
+            Size = UDim2.new(1, 0, 0, size + 16), BackgroundTransparency = 1, Text = str, TextSize = size,
+            Font = font or Enum.Font.GothamBlack, TextColor3 = color, TextTransparency = 1,
+            TextStrokeColor3 = deepViolet, TextStrokeTransparency = 1, ZIndex = z or 9,
+        })
+    end
+    a.whisper = text("Whisper", "a r i s e", 18, 0.70, rgb(200, 180, 255), 9, Enum.Font.GothamMedium)
+    a.whisper.MaxVisibleGraphemes = 0
+    a.titleBlue = text("TitleBlue", "ARISE", 92, 0.70, shadowBlue, 8)
+    a.titleViolet = text("TitleViolet", "ARISE", 92, 0.70, violet, 8)
+    a.title = text("Title", "ARISE", 92, 0.70, white, 9)
+    make("UIGradient", a.title, {Rotation = 90,
+        Color = ColorSequence.new({ck(0, white), ck(0.6, rgb(215, 200, 255)), ck(1, rgb(140, 100, 255))})})
+    a.titleStroke = make("UIStroke", a.title, {Color = violet, Thickness = 2, Transparency = 1})
+    a.titleScales = {}
+    for _, l in ipairs({a.titleBlue, a.titleViolet, a.title}) do
+        a.titleScales[#a.titleScales + 1] = make("UIScale", l, {Scale = 1})
+    end
+    a.subJp = text("SubJp", "起きろ", 22, 0.785, rgb(205, 190, 255), 9, Enum.Font.GothamBold)
+    a.subEn = text("SubEn", "S H A D O W   E X T R A C T I O N", 13, 0.83, C.ice, 9, Enum.Font.GothamBold)
+
+    a.pin = frame(a.layer, {Name = "Pinpoint", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        BackgroundColor3 = white, BackgroundTransparency = 1, ZIndex = 12})
+    round(a.pin)
+    a.dark = frame(a.layer, {Name = "ShadowPulse", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 12})
+    a.flash = frame(a.layer, {Name = "AriseFlash", Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(225, 210, 255), ZIndex = 13})
+end
+
+function X.bootDrawArise(c)
+    local o, FX = c.o, X.bootFx
+    local a = o.arise
+    if not a then return end
+    local A, V, win, lerp = FX.ARISE, FX.VOID, FX.win, FX.lerp
+    local r, rm = c.raw, c.rm
+    local reduced = rm < 1
+
+    local vis = 1 - win(r, V.IMPACT - 0.02, 0.25)
+    a.layer.Visible = vis > 0.001
+    if not a.layer.Visible then return end
+
+    local w, h, maxd = c.w, c.h, c.maxDim
+    local cx, cy = w * 0.5, h * FX.GEMSCREENY
+    local unit = math.min(w, h)
+    local burst = FX.decay(r - A.NAME, 3)
+    local collapseLin = math.clamp((r - A.COLLAPSE) / (V.IMPACT - A.COLLAPSE), 0, 1)
+    local collapse = collapseLin * collapseLin * collapseLin
+    local keep = 1 - collapse
+    local freeze = win(r, A.FREEZE, 0.08) * (1 - win(r, A.NAME - 0.02, 0.04))
+    local dts = c.dt * (1 - 0.97 * freeze)
+    a.t += dts
+    local t = a.t
+    local open = win(r, 0, 0.35)
+
+    -- Sound
+    local drone = o.sounds and o.sounds.drone
+    if drone then
+        drone.Volume = (FX.SOUNDVOL.drone or 0.5) * vis * c.live
+            * (1 - 0.95 * freeze) * math.clamp((r + (V.PRE or 0)) / 0.4, 0, 1)
+    end
+    X.bootCue("ariseDrone", "drone")
+    if r >= A.SIGIL then X.bootCue("ariseSigil", "ignite") end
+    if r >= A.EYES then X.bootCue("ariseEyes", "whoosh") end
+    if r >= A.FREEZE then X.bootCue("ariseFreeze", "lock") end
+    if r >= A.NAME - 2.75 / X.boot.pace then X.bootCue("ariseRiseFx", "rise") end
+    if r >= A.NAME then
+        X.bootCue("ariseName", "slam")
+        X.bootCue("ariseVoice", "arise")
+    end
+    if r >= A.COLLAPSE then X.bootCue("ariseCollapse", "whoosh") end
+
+    -- Pre-roll: shadow pool from the player's feet
+    local PRE = V.PRE or 0
+    local floodOn = PRE > 0 and r < 0.05
+    a.flood.Visible = floodOn
+    if floodOn then
+        if not a.floodAt then
+            local ok, at = pcall(function()
+                local char = player.Character
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                local cam = workspace.CurrentCamera
+                if hrp and cam then
+                    local p, onScreen = cam:WorldToViewportPoint(hrp.Position - Vector3.new(0, 2.5, 0))
+                    if onScreen then return Vector2.new(p.X, p.Y) end
+                end
+                return nil
+            end)
+            a.floodAt = (ok and at) or Vector2.new(cx, h * 0.62)
+        end
+        local dx, dy = a.floodAt.X, a.floodAt.Y
+        local k = math.clamp((r + PRE * 0.7) / (PRE * 0.7), 0, 1)
+        k = k * k
+        local reach = 2 * math.sqrt(math.max(dx, w - dx) ^ 2 + math.max(dy, h - dy) ^ 2) + 24
+        local d = reach * k * 1.2
+        a.flood.Position = UDim2.fromOffset(dx, dy)
+        a.flood.Size = UDim2.fromOffset(d, d * (0.25 + 0.75 * k))
+        a.floodRim.Thickness = 2 + 4 * k
+        a.floodRim.Transparency = d > 1 and 0.15 or 1
+    end
+
+    -- Back glow, gate
+    local sceneK = open * vis
+    local glowK = sceneK * keep
+    a.backGlow.Size = UDim2.fromOffset(w * 1.7, h * 1.0)
+    a.backGlow.Position = UDim2.fromOffset(cx + math.sin(t * 0.4) * 12 * rm, h * 0.46)
+    a.backGlow.BackgroundTransparency = 1 - math.min(1, (0.55 + 0.25 * win(r, A.EYES, 0.5) + 0.3 * burst)) * glowK
+    if a.backdrop then a.backdrop.ImageTransparency = 1 - 0.55 * glowK end
+    local gateGrow = FX.outExpo((r - A.SIGIL) / 0.9)
+    local gateD = math.max(0, unit * 0.42 * gateGrow * (1 + 0.25 * burst) * (1 - 0.985 * collapse))
+    a.gate.Size = UDim2.fromOffset(gateD, gateD * 0.92)
+    a.gateStroke.Thickness = 3 + 5 * burst + 8 * collapse + 1.5 * math.sin(t * 5)
+    a.gateStroke.Transparency = 1 - 0.95 * sceneK * (gateGrow > 0.01 and 1 or 0)
+    a.gateGrad.Rotation = (t * 90 * (1 + 4 * collapse)) % 360
+    a.gate2.Size = UDim2.fromOffset(gateD * 0.72, gateD * 0.66)
+    a.gate2Stroke.Transparency = 1 - 0.8 * sceneK * (gateGrow > 0.01 and 1 or 0)
+    a.gate2Grad.Rotation = (-t * 160 * (1 + 4 * collapse)) % 360
+    a.gateCore.Size = UDim2.fromOffset(gateD * 0.95, gateD * 0.87)
+    a.gateCore.BackgroundTransparency = 1 - math.min(1, (0.45 + 0.4 * burst + 0.5 * collapse)) * sceneK * gateGrow
+    a.gateCoreGrad.Rotation = (t * 40) % 360
+
+    -- 3D stage
+    a.vp.ImageTransparency = 1 - sceneK * (1 - 0.9 * collapse)
+    local push = win(r, 0, 3.0)
+    local camShake = 0.22 * burst * (reduced and 0 or 1)
+    local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 2.2 + 0.25 * math.sin(t * 0.7) * rm, 15 - 3.5 * push)
+    a.cam.CFrame = CFrame.lookAt(camPos, Vector3.new(0, 2.6 + 1.2 * collapse, -4))
+        * CFrame.new(math.sin(r * 90) * camShake, math.cos(r * 77) * camShake, 0)
+    a.cam.FieldOfView = 50 - 5 * push - 4 * burst
+
+    local sig = win(r, A.SIGIL, 0.55)
+    local sigPulse = 1 + 0.8 * burst
+    for _, s in ipairs(a.sigil) do
+        local on = math.clamp((sig * 1.15 - s.u) * 8, 0, 1)
+        local ang = s.a + s.dir * t * 0.18
+        local pos = a.sigilC + Vector3.new(math.cos(ang) * s.R, 0, math.sin(ang) * s.R)
+        if s.spoke then
+            s.part.CFrame = CFrame.lookAt(pos, a.sigilC + Vector3.new(0, 0.03, 0))
+        else
+            s.part.CFrame = CFrame.lookAt(pos, pos + Vector3.new(-math.sin(ang), 0, math.cos(ang)))
+        end
+        local flick = 0.75 + 0.25 * math.sin(t * 7 + s.u * 20)
+        s.part.Transparency = 1 - math.min(1, on * flick * sigPulse * 0.9) * keep * sceneK
+    end
+
+    for _, s in ipairs(a.soldiers) do
+        local kk = math.clamp((r - s.at) / 0.7, 0, 1)
+        kk = 1 - (1 - kk) ^ 3
+        if r >= s.at and s.row > 0 then X.bootCue("ariseRow" .. s.row, "thump") end
+        local snap = 0.3 * FX.pulse01(math.clamp((r - A.NAME) / 0.3, 0, 1))
+        local sink = collapseLin ^ 1.6 * s.depth
+        local y = -s.depth * (1 - kk) + snap - sink
+        local lean = math.rad(-30 * (1 - kk) + 6 * collapseLin)
+        local sway = math.sin(t * 1.3 + s.depth) * 0.02 * rm
+        s.model:PivotTo(s.base * CFrame.new(0, y, 0) * CFrame.Angles(lean + sway, 0, 0))
+        local emerge = (kk > 0 and kk < 1) and 1 or 0
+        s.pool.Transparency = 1 - math.min(1, (0.25 + 0.6 * emerge * (1 - kk) + 0.4 * burst)) * keep * sceneK
+            * ((r >= s.at - 0.15) and 1 or 0)
+        local eyeK = win(r, A.EYES + s.eyeDelay, 0.12) * vis
+        local flare = (s.row == 0) and (1 + freeze) or (1 - 0.5 * freeze)
+        for _, e in ipairs(s.eyes) do e.Transparency = 1 - math.min(1, eyeK * flare) end
+        for _, wp in ipairs(s.wisps) do
+            wp.Transparency = 1 - math.min(1, eyeK * (0.3 + 0.5 * burst + 0.5 * collapse + 0.4 * freeze))
+        end
+    end
+
+    -- Fog, smoke, embers
+    for _, f in ipairs(a.fog) do
+        local d = maxd * f.size
+        local x = ((f.x + t * f.sp) % 1.4) - 0.2
+        local px, py = x * w, f.y * h
+        px, py = lerp(px, cx, collapse), lerp(py, cy, collapse)
+        f.frame.Size = UDim2.fromOffset(d * (1 - 0.8 * collapse), d * 0.28 * (1 - 0.8 * collapse))
+        f.frame.Position = UDim2.fromOffset(px, py)
+        f.frame.BackgroundTransparency = 1 - f.alpha * sceneK * (1 + burst)
+    end
+    local smokeK = win(r, A.RISE - 0.1, 0.6) * vis
+    for _, s in ipairs(a.smoke) do
+        s.y -= dts * s.vy * (1 + 2 * burst)
+        s.rot += dts * s.spin
+        if s.y < 0.35 and collapse <= 0 then
+            s.y = 1.05 + a.rng:NextNumber(0, 0.1)
+            s.x = a.rng:NextNumber(-0.05, 1.05)
+        end
+        local d = unit * s.size * (1.3 - s.y * 0.4)
+        local px, py = s.x * w, s.y * h
+        px, py = lerp(px, cx, collapse), lerp(py, cy, collapse)
+        s.img.Size = UDim2.fromOffset(d * (1 - 0.85 * collapse), d * (1 - 0.85 * collapse))
+        s.img.Position = UDim2.fromOffset(px, py)
+        s.img.Rotation = s.rot + collapse * 400
+        local fadeTop = math.clamp((s.y - 0.35) / 0.3, 0, 1)
+        s.img.ImageTransparency = 1 - s.alpha * smokeK * fadeTop
+    end
+    local emberK = win(r, A.RISE, 0.5) * vis
+    for _, e in ipairs(a.embers) do
+        e.y -= dts * e.vy * (1 + 3 * burst)
+        if e.y < 0.15 and collapse <= 0 then
+            e.y = 1.05
+            e.x = a.rng:NextNumber(0, 1)
+        end
+        local px = e.x * w + math.sin(t * 2 + e.ph) * 14
+        local py = e.y * h
+        px, py = lerp(px, cx, collapse), lerp(py, cy, collapse)
+        e.frame.Position = UDim2.fromOffset(px, py)
+        e.frame.Size = UDim2.fromOffset(e.s, e.s)
+        e.frame.BackgroundTransparency = 1 - e.alpha * emberK * (0.6 + 0.4 * math.sin(t * 9 + e.ph))
+            * math.clamp((e.y - 0.15) / 0.2, 0, 1)
+    end
+
+    a.vig.Size = UDim2.fromOffset(maxd * 1.25, maxd * 1.0)
+    a.vigStroke.Thickness = maxd * 0.6
+    a.vigStroke.Transparency = 1 - 0.75 * sceneK
+
+    -- Shockwaves
+    for i, sh in ipairs(a.shocks) do
+        local st = (r - A.NAME - (i - 1) * 0.05) / 0.8
+        if st > 0 and st < 1 then
+            local d = 60 + maxd * 1.3 * FX.outExpo(st)
+            sh.frame.Size = UDim2.fromOffset(d, d * 0.9)
+            sh.stroke.Thickness = 7 * (1 - st) + 1
+            sh.stroke.Transparency = 1 - (i == 1 and 0.85 or 0.6) * (1 - st) * rm * vis
+        else
+            sh.stroke.Transparency = 1
+        end
+    end
+
+    -- Whisper, then the slam
+    local wK = win(r, A.FREEZE, 0.05) * (1 - win(r, A.NAME - 0.03, 0.03)) * vis
+    a.whisper.MaxVisibleGraphemes = math.max(0, math.floor((r - A.FREEZE) * 30))
+    a.whisper.TextTransparency = 1 - 0.85 * wK
+    local shown = (r >= A.NAME and 1 or 0) * (1 - win(r, A.COLLAPSE - 0.1, 0.35)) * vis
+    local scale = lerp(2.6, 1, FX.outBack((r - A.NAME) / 0.35)) * (1 + 0.04 * math.max(0, r - A.NAME))
+    for _, s in ipairs(a.titleScales) do s.Scale = scale end
+    a.title.TextTransparency = 1 - shown
+    a.title.TextStrokeTransparency = 1 - shown * 0.4
+    a.titleStroke.Transparency = 1 - shown * 0.8
+    local off = (4 + 16 * burst) * (reduced and 0.3 or 1)
+    local jitter = reduced and 0 or (math.sin(r * 131) * 3 * burst)
+    a.titleBlue.Position = UDim2.new(0.5, -off + jitter, 0.70, 0)
+    a.titleViolet.Position = UDim2.new(0.5, off - jitter, 0.70, 0)
+    a.titleBlue.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
+    a.titleViolet.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
+    a.subJp.TextTransparency = 1 - shown * win(r, A.NAME + 0.12, 0.3)
+    a.subEn.TextTransparency = 1 - 0.85 * shown * win(r, A.NAME + 0.22, 0.3)
+
+    -- Pinpoint where the gate pinches shut
+    local pinT = math.clamp((r - (V.IMPACT - 0.18)) / 0.18, 0, 1)
+    local pinS = 4 + 26 * FX.pulse01(pinT)
+    a.pin.Size = UDim2.fromOffset(pinS, pinS)
+    a.pin.BackgroundTransparency = 1 - FX.pulse01(pinT) * vis
+
+    -- Shadow pulse right after the slam, then the flash
+    local since = r - A.NAME
+    local pulse = not reduced and (since >= 0.04 and since < 0.10)
+    a.dark.BackgroundTransparency = pulse and 0.15 or (1 - 0.55 * freeze * vis)
+    local slamFlash = 0.8 * FX.decay(since, 7)
+    local openFlash = 0.25 * FX.decay(r, 10)
+    a.flash.BackgroundTransparency = 1 - math.clamp(slamFlash + openFlash, 0, 0.85) * rm * vis
+
+    local shake = (12 * burst + 12 * collapse) * (reduced and 0 or 1)
+    a.layer.Position = UDim2.fromOffset(math.sin(r * 97) * shake, math.cos(r * 83) * shake)
+end
 
 -- Real game state for the information overload. Every read is guarded; any
 -- missing piece is simply left out.
@@ -7581,7 +8195,7 @@ function X.bootDrawWorld(c)
     o.sky.BackgroundTransparency = 1 - win(e, 0, 0.5)
 
     -- Ignition
-    local voidOn = o.void ~= nil
+    local voidOn = o.void ~= nil or o.arise ~= nil
     if e >= 0.05 and not voidOn then X.bootCue("ignite") end
     local ig = voidOn and 0 or win(e, 0.02, 0.25) * (1 - win(e, 0.55, 0.3))
     local flicker = 0.75 + 0.25 * math.sin(e * 60)
@@ -8016,7 +8630,7 @@ function X.bootDraw(raw, fade, dt)
     c.gemIn    = win(e, 1.45, 0.35)
     c.assemble = FX.outExpo((e - 1.55) / 0.70)
 
-    X.bootDrawVoid(c)
+    if o.arise then X.bootDrawArise(c) else X.bootDrawVoid(c) end
     X.bootDrawWorld(c)
     X.bootDrawEmblem(c)
     X.bootDrawTitle(c)
