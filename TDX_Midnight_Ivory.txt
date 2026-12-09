@@ -7039,12 +7039,12 @@ function X.bootAriseMonarchPoses(t)
             rShZ = 0.14, lShZ = -0.14, rEl = 0.2, lEl = 0.2, rHip = 0.05, lHip = -0.05,
         },
         charge = {
-            waist = 0.0, neck = -0.05, waistY = 0.35, rShX = 0.5, rShZ = 1.0, rEl = 2.0, rWr = 0.4,
+            waist = -0.1, neck = -0.1, waistY = 0.4 + 0.03 * sin(t * 30), rShX = 1.25, rShZ = 0.5, rEl = 2.1, rWr = 0.5,
             lShX = 0.15, lShZ = -0.25, lEl = 0.4, rHip = 0.1, lHip = -0.1, rKn = -0.15, drop = 0.01,
         },
         command = {
-            waist = 0.1, neck = 0.2, waistY = -0.15, rShX = 1.4, rShZ = 1.3, rEl = 0.05, rWr = -0.25,
-            lShX = 0.1, lShZ = -0.5, lEl = 0.35,
+            waist = 0.18, neck = 0.3, waistY = -0.2, rShX = 2.6, rShZ = 0.35, rEl = 0.05, rWr = -0.3,
+            lShX = 0.2, lShZ = -0.7, lEl = 0.5,
             rHip = 0.3, lHip = -0.15, rKn = -0.2, lKn = -0.1, drop = 0.015,
         },
     }
@@ -7192,6 +7192,7 @@ function X.bootBuildArise(o, tierName)
         end
     end
     a.soldiers = {}
+    a.debris = {}
     local function soldier(m, x, z, row, scale, at, eyeCol, eyeDelay)
         local lift, height = place(m, scale)
         local s = {model = m, eyes = {}, wisps = {}, row = row, at = at, depth = height + 1.5, eyeDelay = eyeDelay,
@@ -7207,6 +7208,17 @@ function X.bootBuildArise(o, tierName)
             CFrame = CFrame.new(x, 0.04, z) * CFrame.Angles(0, 0, math.pi / 2),
             Material = Enum.Material.Neon, Color = violet, Transparency = 1})
         m:PivotTo(s.base * CFrame.new(0, -s.depth, 0))
+        if row > 0 then
+            s.debris = {}
+            for k = 1, 5 do
+                local ang = rng:NextNumber(0, math.pi * 2)
+                s.debris[k] = {part = part({Name = "Debris", Size = Vector3.one * rng:NextNumber(0.2, 0.45),
+                    Color = (k % 2 == 0) and rgb(30, 18, 60) or violet,
+                    Material = (k % 2 == 0) and Enum.Material.Slate or Enum.Material.Neon, Transparency = 1}),
+                    v = Vector3.new(math.cos(ang) * rng:NextNumber(2, 4), rng:NextNumber(5, 9), math.sin(ang) * rng:NextNumber(2, 4)),
+                    spin = rng:NextNumber(4, 10), x = x, z = z}
+            end
+        end
         a.soldiers[#a.soldiers + 1] = s
         return s
     end
@@ -7229,6 +7241,49 @@ function X.bootBuildArise(o, tierName)
         end
     end
     a.monarch.isMonarch = true
+
+    -- Shadow aura on the monarch's right hand: charges from the eye ignition,
+    -- surges in the silence, bursts outward on the ARISE slam. Built from neon
+    -- parts because ViewportFrames do not render particles or lights.
+    do
+        local aura = {flames = {}, shards = {}, rings = {}, sparks = {}}
+        aura.hand = me:FindFirstChild("RightHand") or me:FindFirstChild("Right Arm")
+        aura.r6 = aura.hand ~= nil and aura.hand.Name == "Right Arm"
+        local function neon(props)
+            props.Material = props.Material or Enum.Material.Neon
+            props.Transparency = 1
+            return part(props)
+        end
+        aura.core = neon({Name = "AuraCore", Shape = Enum.PartType.Ball, Size = Vector3.one * 0.6, Color = rgb(235, 220, 255)})
+        aura.glow = neon({Name = "AuraGlow", Shape = Enum.PartType.Ball, Size = Vector3.one * 1.2, Color = violet})
+        aura.shell = neon({Name = "AuraShell", Shape = Enum.PartType.Ball, Size = Vector3.one * 2, Color = rgb(70, 30, 170),
+            Material = Enum.Material.ForceField})
+        for i = 1, 14 do
+            aura.flames[i] = {part = neon({Name = "AuraFlame", Size = Vector3.new(0.12, 0.7, 0.12),
+                Color = (i % 3 == 0) and shadowBlue or violet}),
+                ang = rng:NextNumber(0, math.pi * 2), rad = rng:NextNumber(0.25, 0.6),
+                sp = rng:NextNumber(4, 9) * ((i % 2 == 0) and 1 or -1), ph = rng:NextNumber(0, 1),
+                len = rng:NextNumber(0.6, 1.4)}
+        end
+        for i = 1, 10 do
+            aura.sparks[i] = {part = neon({Name = "AuraSpark", Size = Vector3.one * 0.1, Color = white}),
+                ang = rng:NextNumber(0, math.pi * 2), tilt = rng:NextNumber(-1.2, 1.2),
+                rad = rng:NextNumber(0.7, 1.2), sp = rng:NextNumber(3, 6)}
+        end
+        for i = 1, 28 do
+            local dir = Vector3.new(rng:NextNumber(-1, 1), rng:NextNumber(-0.4, 1), rng:NextNumber(-1, 1))
+            if dir.Magnitude < 0.05 then dir = Vector3.yAxis end
+            aura.shards[i] = {part = neon({Name = "AuraShard", Size = Vector3.new(0.14, 0.14, 1.4),
+                Color = (i % 4 == 0) and white or ((i % 2 == 0) and violet or shadowBlue)}),
+                dir = dir.Unit, dist = rng:NextNumber(9, 22), delay = rng:NextNumber(0, 0.06)}
+        end
+        for i, col in ipairs({white, violet, shadowBlue}) do
+            aura.rings[i] = {part = neon({Name = "AuraRing", Shape = Enum.PartType.Cylinder,
+                Size = Vector3.new(0.05, 1, 1), Color = col}), delay = (i - 1) * 0.05,
+                tilt = (i == 2) and 0.5 or ((i == 3) and -0.4 or 0)}
+        end
+        a.aura = aura
+    end
     local nAnim = 0
     for _, sd in ipairs(a.soldiers) do if sd.rig and sd.rig.animated then nAnim += 1 end end
     local diag = string.format("[TDX] Arise: %d of %d figures are animated (avatar joints found: %s)",
@@ -7416,9 +7471,28 @@ function X.bootDrawArise(c)
     local punch = FX.outExpo(math.clamp((r - A.NAME) / 0.25, 0, 1)) * (1 - collapseLin)
     local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 4.2 - 1.2 * low + 0.2 * math.sin(t * 0.7) * rm,
         19 + back - 3.0 * push - 1.2 * punch)
-    a.cam.CFrame = CFrame.lookAt(camPos, Vector3.new(0, 2.4 + 0.6 * low + 1.2 * collapse, -5))
-        * CFrame.new(math.sin(r * 90) * camShake, math.cos(r * 77) * camShake, 0)
-    a.cam.FieldOfView = fovFit - 3 * push - 3 * burst
+    local wideLook = Vector3.new(0, 2.4 + 0.6 * low + 1.2 * collapse, -5)
+    -- Shot 1 (rise): slow orbit around the army while it climbs out.
+    local orbit = (1 - win(r, A.EYES - 0.1, 0.4)) * rm
+    local oang = math.rad(-22 + 30 * win(r, 0, 1.4)) * orbit
+    camPos = Vector3.new(0, camPos.Y, -5) + CFrame.Angles(0, oang, 0) * (camPos - Vector3.new(0, camPos.Y, -5))
+    -- Shot 2 (eyes -> silence): push in to a close-up on your face and hand.
+    local hp = a.handPos or Vector3.new(1, 3.5, 3.2)
+    local headP = a.headPos or Vector3.new(0, 4.5, 3.2)
+    local close = win(r, A.EYES + 0.15, 0.35) * (1 - win(r, A.NAME - 0.04, 0.05)) * rm
+    local closeFocus = headP:Lerp(hp, 0.55)
+    local closePos = closeFocus + Vector3.new(-3.2 + 0.4 * math.sin(t * 0.8), 0.6, 6.5 - 0.8 * win(r, A.FREEZE, 0.3))
+    -- Shot 3 (ARISE): snap back to a low hero shot, with a hard shake.
+    local hero = (r >= A.NAME - 0.04) and 1 or 0
+    local heroPos = Vector3.new(0.6 * math.sin(t * 0.6) * rm, 1.6 + 0.6 * collapseLin, 15 + back - 2.2 * punch)
+    local heroLook = Vector3.new(0, 3.4 + 1.2 * collapse, -4)
+    local pos = camPos:Lerp(closePos, close)
+    local look = wideLook:Lerp(closeFocus, close)
+    if hero > 0 then pos, look = heroPos, heroLook end
+    a.cam.CFrame = CFrame.lookAt(pos, look)
+        * CFrame.new(math.sin(r * 90) * camShake * 1.6, math.cos(r * 77) * camShake * 1.6, 0)
+        * CFrame.Angles(0, 0, math.sin(r * 61) * 0.02 * burst * (reduced and 0 or 1))
+    a.cam.FieldOfView = lerp(fovFit - 3 * push, 38, close) - (hero > 0 and (6 * burst - 4) or 0)
 
     local sig = win(r, A.SIGIL, 0.55)
     local sigPulse = 1 + 0.8 * burst
@@ -7449,7 +7523,17 @@ function X.bootDrawArise(c)
             local pose
             if s.isMonarch then
                 local M = X.bootAriseMonarchPoses(t)
-                pose = ariseMix(M.stand, M.awake, win(r, A.EYES - 0.2, 0.25))
+                local walkK = 1 - win(r, A.RISE + 0.55, 0.3)
+                local stepT = t * 7.5
+                local walkPose = {
+                    waist = -0.06, neck = -0.2, waistY = 0.08 * math.sin(stepT),
+                    rHip = 0.55 * math.sin(stepT), lHip = -0.55 * math.sin(stepT),
+                    rKn = -0.7 * math.max(0, -math.sin(stepT)), lKn = -0.7 * math.max(0, math.sin(stepT)),
+                    rShX = -0.45 * math.sin(stepT), lShX = 0.45 * math.sin(stepT), rShZ = 0.1, lShZ = -0.1,
+                    rEl = 0.3, lEl = 0.3, drop = 0.02 * math.abs(math.cos(stepT)),
+                }
+                pose = ariseMix(M.stand, walkPose, walkK)
+                pose = ariseMix(pose, M.awake, win(r, A.EYES - 0.2, 0.25))
                 pose = ariseMix(pose, M.charge, win(r, A.FREEZE - 0.1, 0.25))
                 pose = ariseMix(pose, M.command, FX.outBack(math.clamp((r - A.NAME + 0.03) / 0.14, 0, 1)))
                 pose = ariseMix(pose, M.awake, 0.6 * win(r, A.COLLAPSE + 0.1, 0.3))
@@ -7463,11 +7547,40 @@ function X.bootDrawArise(c)
                 pose = ariseMix(pose, P.sink, collapseLin ^ 0.6)
             end
             local drop = (pose.drop or 0) * (s.height or 5)
-            X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, 0) * CFrame.Angles(lean + sway, 0, 0), pose)
+            local walkZ = 0
+            if s.isMonarch then
+                -- walk in from behind the sigil (local -Z faces the camera after the pi turn)
+                walkZ = 3.5 * (1 - FX.outExpo(math.clamp((r + (V.PRE or 0)) / (A.RISE + 0.85 + (V.PRE or 0)), 0, 1)))
+            else
+                -- soldiers glance toward you while they wait, then lock on
+                local look = win(r, s.at + 0.9, 0.3) * (1 - win(r, A.NAME, 0.1))
+                local toward = math.clamp(-s.base.Position.X * 0.08, -0.6, 0.6)
+                pose.neckY = (pose.neckY or 0) + toward * look
+                -- emergence jitter: shoulders twitch while clawing out
+                local claw = (kk > 0 and kk < 1) and 1 or 0
+                pose.waistY = (pose.waistY or 0) + 0.25 * math.sin(t * 17 + s.ph) * claw
+            end
+            X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, walkZ) * CFrame.Angles(lean + sway, 0, 0), pose)
+            if s.isMonarch then
+                local head = s.model:FindFirstChild("Head")
+                if head then a.headPos = head.Position end
+            end
         else
             s.model:PivotTo(s.base * CFrame.new(0, y, 0) * CFrame.Angles(lean + sway, 0, 0))
         end
         local emerge = (kk > 0 and kk < 1) and 1 or 0
+        if s.debris then
+            local dt0 = r - s.at
+            for _, d in ipairs(s.debris) do
+                if dt0 > 0 and dt0 < 0.9 then
+                    local p = Vector3.new(d.x, 0.2, d.z) + d.v * dt0 * 0.9 + Vector3.new(0, -14 * dt0 * dt0, 0)
+                    d.part.CFrame = CFrame.new(p) * CFrame.Angles(dt0 * d.spin, dt0 * d.spin * 0.7, 0)
+                    d.part.Transparency = (p.Y < 0) and 1 or (1 - (1 - dt0 / 0.9) * vis)
+                else
+                    d.part.Transparency = 1
+                end
+            end
+        end
         s.pool.Transparency = 1 - math.min(1, (0.25 + 0.6 * emerge * (1 - kk) + 0.4 * burst)) * keep * sceneK
             * ((r >= s.at - 0.15) and 1 or 0)
         local eyeK = win(r, A.EYES + s.eyeDelay, 0.12) * vis
@@ -7476,6 +7589,77 @@ function X.bootDrawArise(c)
         for _, wp in ipairs(s.wisps) do
             wp.Transparency = 1 - math.min(1, eyeK * (0.3 + 0.5 * burst + 0.5 * collapse + 0.4 * freeze))
         end
+    end
+
+    -- Monarch's hand aura (after posing, so it follows the hand)
+    local aura = a.aura
+    if aura and aura.hand then
+        local hcf = aura.hand.CFrame
+        local hpos = aura.r6 and (hcf * CFrame.new(0, -aura.hand.Size.Y * 0.5, 0)).Position or hcf.Position
+        a.handPos = hpos
+        local charge = win(r, A.EYES - 0.25, 0.7)
+        local surge = freeze
+        local bt = r - A.NAME
+        local burstOn = bt >= 0
+        local after = burstOn and (0.45 * (1 - collapseLin)) or 0
+        local level = burstOn and after or (charge * (0.7 + 0.5 * surge))
+        local flick = 0.85 + 0.15 * math.sin(t * 23) + 0.1 * math.sin(t * 37)
+        local pre = burstOn and 0 or (0.5 * FX.pulse01(math.clamp((r - (A.NAME - 0.12)) / 0.12, 0, 1)))
+        local flashK = burstOn and FX.decay(bt, 6) or 0
+        local base = CFrame.new(hpos)
+        local coreS = (0.35 + 0.55 * level + 0.4 * pre) * flick + 6 * flashK
+        aura.core.Size = Vector3.one * math.max(0.05, coreS)
+        aura.core.CFrame = base
+        aura.core.Transparency = 1 - math.min(1, (level * 0.95 + flashK)) * vis
+        local glowS = (0.8 + 1.1 * level + 0.8 * pre) * (0.92 + 0.08 * math.sin(t * 11)) + 12 * flashK
+        aura.glow.Size = Vector3.one * glowS
+        aura.glow.CFrame = base
+        aura.glow.Transparency = 1 - math.min(0.85, level * 0.55 + 0.7 * flashK) * vis
+        aura.shell.Size = Vector3.one * (1.6 + 1.6 * level + 1.2 * surge + 18 * (burstOn and FX.outExpo(math.min(1, bt / 0.5)) or 0))
+        aura.shell.CFrame = base * CFrame.Angles(t * 2, t * 3, 0)
+        aura.shell.Transparency = 1 - math.min(1, level * 0.9 + (burstOn and 0.9 * (1 - math.min(1, bt / 0.5)) or 0)) * vis
+        for _, f in ipairs(aura.flames) do
+            local life = (t * 1.6 + f.ph) % 1
+            local ang = f.ang + t * f.sp
+            local rr = f.rad * (1 + 0.6 * level + 0.5 * surge) * (1 - 0.5 * life)
+            local up = life * (1.4 + 1.6 * level + 1.2 * surge)
+            local p = hpos + Vector3.new(math.cos(ang) * rr, up, math.sin(ang) * rr)
+            local len = f.len * (0.6 + 0.8 * level + 0.6 * surge) * (1 - life)
+            f.part.Size = Vector3.new(0.1 + 0.08 * level, math.max(0.05, len), 0.1 + 0.08 * level)
+            f.part.CFrame = CFrame.new(p) * CFrame.Angles(0, ang, 0.25 * math.sin(t * 6 + f.ph * 6))
+            f.part.Transparency = 1 - math.min(1, level * 1.1 * math.sin(life * math.pi)) * vis
+        end
+        for _, sp in ipairs(aura.sparks) do
+            local ang = sp.ang + t * sp.sp
+            local rr = sp.rad * (1 + level)
+            local off = CFrame.Angles(sp.tilt, ang, 0) * Vector3.new(rr, 0, 0)
+            sp.part.CFrame = CFrame.new(hpos + off)
+            sp.part.Transparency = 1 - math.min(1, level * (0.6 + 0.4 * math.sin(t * 15 + sp.ang * 5))) * vis
+        end
+        for _, sh in ipairs(aura.shards) do
+            local k = burstOn and math.clamp((bt - sh.delay) / 0.7, 0, 1) or 0
+            if k > 0 and k < 1 then
+                local d = sh.dist * FX.outExpo(k)
+                local p = hpos + sh.dir * d
+                sh.part.Size = Vector3.new(0.16 * (1 - k) + 0.04, 0.16 * (1 - k) + 0.04, 0.4 + 2.6 * (1 - k))
+                sh.part.CFrame = CFrame.lookAt(p, p + sh.dir)
+                sh.part.Transparency = 1 - (1 - k) * vis
+            else
+                sh.part.Transparency = 1
+            end
+        end
+        for _, rg in ipairs(aura.rings) do
+            local k = burstOn and math.clamp((bt - rg.delay) / 0.75, 0, 1) or 0
+            if k > 0 and k < 1 then
+                local d = 1 + 34 * FX.outExpo(k)
+                rg.part.Size = Vector3.new(0.06, d, d)
+                rg.part.CFrame = CFrame.new(hpos) * CFrame.Angles(rg.tilt, 0, math.pi / 2)
+                rg.part.Transparency = 1 - 0.9 * (1 - k) * vis
+            else
+                rg.part.Transparency = 1
+            end
+        end
+        if burstOn then X.bootCue("ariseAuraBurst", "slam") end
     end
 
     -- Fog, smoke, embers
@@ -9034,82 +9218,141 @@ function X.bootBuildShatter(w, h)
     local cfg = FX.VOIDTIERS[tierName] or FX.VOIDTIERS.mid
     local rng = Random.new(4242)
     local cx, cy = w * 0.5, h * FX.GEMSCREENY
-    local reach = math.sqrt(math.max(cx, w - cx) ^ 2 + math.max(cy, h - cy) ^ 2) + 40
-    local sh = {cx = cx, cy = cy, reach = reach, shards = {}, cracks = {}, rings = {}}
+    local reach = math.sqrt(math.max(cx, w - cx) ^ 2 + math.max(cy, h - cy) ^ 2) + 60
+    local sh = {cx = cx, cy = cy, reach = reach, shards = {}, cracks = {}, glints = {}, rings = {}}
     sh.layer = make("Frame", b.overlay, {
         Name = "VoidShatter", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
         BorderSizePixel = 0, ZIndex = 50,
     })
-    -- Shell rectangle: shards over the panel are clearer glass so it shows through
+    local arise = b.objects.arise ~= nil
+    local glassA = arise and rgb(26, 14, 52) or rgb(16, 20, 46)
+    local glassB = arise and rgb(70, 40, 140) or rgb(40, 60, 120)
     local sp, ss = shell.AbsolutePosition, shell.AbsoluteSize
     local rootPos = b.objects.root and b.objects.root.AbsolutePosition or Vector2.zero
     local sx0, sy0 = sp.X - rootPos.X, sp.Y - rootPos.Y
     local function overPanel(x, y)
         return ss.X > 0 and x > sx0 and x < sx0 + ss.X and y > sy0 and y < sy0 + ss.Y
     end
-    local function shard(x, y, sw, shh, rot, dist)
-        local f = make("Frame", sh.layer, {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(x, y),
-            Size = UDim2.fromOffset(sw, shh), Rotation = rot, BorderSizePixel = 0,
-            BackgroundColor3 = C.void, BackgroundTransparency = 1, Visible = false, ZIndex = 50,
+
+    -- Hard-edged gradient keeps the top-left half of a frame: a right triangle.
+    local HALF = NumberSequence.new({nk(0, 0), nk(0.5, 0), nk(0.501, 1), nk(1, 1)})
+    local function rightTri(parent, R, A, Cp, origin, color)
+        local u, v = A - R, Cp - R
+        local a, bl = u.Magnitude, v.Magnitude
+        if a < 0.75 or bl < 0.75 then return end
+        if u.X * v.Y - u.Y * v.X < 0 then u, v, a, bl = v, u, bl, a end
+        local centre = R + (u + v) * 0.5 - origin
+        local f = make("Frame", parent, {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(centre.X, centre.Y),
+            Size = UDim2.fromOffset(a + 1.5, bl + 1.5), Rotation = math.deg(math.atan2(u.Y, u.X)),
+            BorderSizePixel = 0, BackgroundColor3 = color, BackgroundTransparency = 0, ZIndex = 50,
         })
-        make("UIGradient", f, {
-            Rotation = rng:NextNumber(0, 360),
-            Color = ColorSequence.new({ck(0, rgb(30, 36, 70)), ck(0.45, C.void), ck(1, rgb(14, 10, 40))}),
+        make("UIGradient", f, {Rotation = 45, Transparency = HALF})
+        return f
+    end
+
+    -- One glass shard = a triangle, split along its altitude into two right triangles,
+    -- both inside one pivot so the shard moves and spins as a single piece.
+    local function shard(p1, p2, p3, ring)
+        local e = {{p1, p2, p3}, {p2, p3, p1}, {p3, p1, p2}}
+        table.sort(e, function(x, y) return (x[1] - x[2]).Magnitude > (y[1] - y[2]).Magnitude end)
+        local A, B, Cp = e[1][1], e[1][2], e[1][3]
+        local ab = B - A
+        local tproj = math.clamp((Cp - A):Dot(ab) / math.max(1e-3, ab:Dot(ab)), 0, 1)
+        local H = A + ab * tproj
+        local G = (p1 + p2 + p3) / 3
+        local pivot = make("Frame", sh.layer, {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(G.X, G.Y),
+            Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, BorderSizePixel = 0,
+            Visible = false, ZIndex = 50,
         })
-        local stroke = make("UIStroke", f, {Color = rgb(190, 235, 255), Thickness = 1.5, Transparency = 1})
-        local dx, dy = x - cx, y - cy
-        local len = math.max(1, math.sqrt(dx * dx + dy * dy))
-        local speed = rng:NextNumber(500, 1100) * (1.3 - 0.6 * dist)
+        local scale = make("UIScale", pivot, {Scale = 1})
+        local shade = rng:NextNumber(0, 1)
+        local color = glassA:Lerp(glassB, shade * 0.6)
+        local halves = {}
+        halves[#halves + 1] = rightTri(pivot, H, A, Cp, G, color)
+        halves[#halves + 1] = rightTri(pivot, H, B, Cp, G, color)
+        local d = G - Vector2.new(cx, cy)
+        local dist = d.Magnitude / reach
+        local dir = d.Magnitude > 1 and d.Unit or Vector2.new(0, -1)
+        local area = math.abs((p2 - p1).X * (p3 - p1).Y - (p2 - p1).Y * (p3 - p1).X) * 0.5
+        local mass = math.clamp(math.sqrt(area) / (reach * 0.12), 0.35, 1.6)
+        local speed = rng:NextNumber(260, 520) * (1.25 - 0.7 * dist) / mass
         sh.shards[#sh.shards + 1] = {
-            frame = f, stroke = stroke, x = x, y = y, rot = rot,
-            vx = dx / len * speed + rng:NextNumber(-80, 80), vy = dy / len * speed - rng:NextNumber(0, 250),
-            spin = rng:NextNumber(-420, 420), delay = dist * 0.10 + rng:NextNumber(0, 0.03),
-            base = overPanel(x, y) and 0.55 or 0.02,
+            pivot = pivot, scale = scale, halves = halves, color = color, x = G.X, y = G.Y,
+            vx = dir.X * speed + rng:NextNumber(-60, 60), vy = dir.Y * speed - rng:NextNumber(40, 220),
+            spin = rng:NextNumber(-260, 260) / mass, delay = dist * 0.16 + rng:NextNumber(0, 0.025),
+            pop = rng:NextNumber(0.1, 0.45) * (1.2 - dist), glintPh = rng:NextNumber(0, 6.28),
+            base = overPanel(G.X, G.Y) and 0.55 or 0, dist = dist,
         }
     end
-    -- Centre piece, then rings of tangent shards (rings get wider toward the edge)
-    local N = cfg.shardRings or 4
-    local r0 = reach * 0.06
-    shard(cx, cy, r0 * 2.3, r0 * 2.3, rng:NextNumber(0, 90), 0)
+
+    -- Fracture mesh: radial cracks from the impact, rings of concentric cracks between them.
+    local N = math.max(3, (cfg.shardRings or 4) + 1)
+    local M = 9 + 2 * N
+    local spokes = {}
+    for j = 1, M do spokes[j] = (j - 1) / M * math.pi * 2 + rng:NextNumber(-0.18, 0.18) end
+    local centre = Vector2.new(cx, cy)
+    local verts = {}
     for k = 1, N do
-        local a0 = r0 + (reach - r0) * ((k - 1) / N) ^ 1.3
-        local a1 = r0 + (reach - r0) * (k / N) ^ 1.3
-        local mid = (a0 + a1) * 0.5
-        local count = 5 + 3 * k
-        local off = rng:NextNumber(0, math.pi * 2)
-        for j = 1, count do
-            local a = off + (j - 0.5) / count * math.pi * 2 + rng:NextNumber(-0.06, 0.06)
-            local arc = mid * math.pi * 2 / count
-            shard(cx + math.cos(a) * mid, cy + math.sin(a) * mid,
-                arc * 1.3, (a1 - a0) * 1.25, math.deg(a) + 90 + rng:NextNumber(-6, 6), k / N)
+        verts[k] = {}
+        local rk = reach * 1.15 * (k / N) ^ 1.5
+        for j = 1, M do
+            local ang = spokes[j] + rng:NextNumber(-0.08, 0.08) * k
+            local rr = rk * rng:NextNumber(0.86, 1.12)
+            verts[k][j] = centre + Vector2.new(math.cos(ang), math.sin(ang)) * rr
         end
     end
-    -- Cracks: jagged radial lines and concentric fractures
-    for i = 1, 14 do
-        local a = (i / 14) * 360 + rng:NextNumber(-10, 10)
+    local function crack(P, Q, delay, bright)
+        local mid, d = (P + Q) * 0.5, Q - P
         local f = make("Frame", sh.layer, {
-            AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromOffset(cx, cy), Rotation = a,
-            Size = UDim2.fromOffset(0, (i % 3 == 0) and 3 or 2), BackgroundColor3 = Color3.new(1, 1, 1),
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(mid.X, mid.Y),
+            Size = UDim2.fromOffset(d.Magnitude + 1, bright and 2 or 1),
+            Rotation = math.deg(math.atan2(d.Y, d.X)), BackgroundColor3 = rgb(225, 245, 255),
             BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 52,
         })
-        make("UIGradient", f, {Transparency = NumberSequence.new({nk(0, 0), nk(0.7, 0.2), nk(1, 1)})})
-        sh.cracks[i] = {frame = f, len = reach * rng:NextNumber(0.55, 1.05), delay = rng:NextNumber(0, 0.35)}
+        sh.cracks[#sh.cracks + 1] = {frame = f, delay = delay, peak = bright and 0.05 or 0.35}
     end
-    for k = 1, 3 do
+    for j = 1, M do
+        local j2 = j % M + 1
+        shard(centre, verts[1][j], verts[1][j2], 0)
+        crack(centre, verts[1][j], 0, true)
+        for k = 1, N - 1 do
+            local a1, b1, a2, b2 = verts[k][j], verts[k][j2], verts[k + 1][j], verts[k + 1][j2]
+            if rng:NextNumber() < 0.5 then
+                shard(a1, b1, b2, k); shard(a1, b2, a2, k)
+                if k <= 2 then crack(a1, b2, k / N * 0.8 + 0.1, false) end
+            else
+                shard(a1, b1, a2, k); shard(b1, b2, a2, k)
+                if k <= 2 then crack(b1, a2, k / N * 0.8 + 0.1, false) end
+            end
+            crack(a1, a2, k / N * 0.7, true)
+            crack(a1, b1, (k - 0.5) / N * 0.8 + 0.15, false)
+        end
+    end
+    -- Impact point: a bright crushed spot
+    sh.impact = make("Frame", sh.layer, {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(cx, cy),
+        Size = UDim2.fromOffset(10, 10), BackgroundColor3 = Color3.new(1, 1, 1),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 53,
+    })
+    make("UICorner", sh.impact, {CornerRadius = UDim.new(1, 0)})
+    make("UIGradient", sh.impact, {Transparency = NumberSequence.new({nk(0, 0.2), nk(1, 0.2)})})
+    -- Glitter: tiny glass dust thrown out on the break
+    for i = 1, 40 do
+        local ang = rng:NextNumber(0, math.pi * 2)
         local f = make("Frame", sh.layer, {
             AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(cx, cy),
-            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 52, Rotation = k * 23,
+            Size = UDim2.fromOffset(2, 2), Rotation = 45, BackgroundColor3 = rgb(230, 245, 255),
+            BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 53,
         })
-        make("UICorner", f, {CornerRadius = UDim.new(1, 0)})
-        local st = make("UIStroke", f, {Color = rgb(200, 240, 255), Thickness = 1.5, Transparency = 1})
-        make("UIGradient", st, {Transparency = NumberSequence.new({
-            nk(0, 0), nk(0.2, 1), nk(0.35, 0.2), nk(0.55, 1), nk(0.7, 0), nk(0.85, 1), nk(1, 0)})})
-        sh.rings[k] = {frame = f, stroke = st, d = reach * 2 * (0.12 + 0.17 * k)}
+        local spd = rng:NextNumber(250, 900)
+        sh.glints[i] = {frame = f, vx = math.cos(ang) * spd, vy = math.sin(ang) * spd - rng:NextNumber(0, 200),
+            s = rng:NextInteger(2, 4), ph = rng:NextNumber(0, 6.28)}
     end
     sh.flash = make("Frame", sh.layer, {
         Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1),
-        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 53,
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 54,
     })
     b.shatter = sh
     return sh
@@ -9128,40 +9371,56 @@ function X.bootDrawShatter(t)
         sh = X.bootBuildShatter(math.max(1, size.X), math.max(1, size.Y))
     end
     if t < 0 then
+        -- Cracks race outward from the impact along the fracture lines.
         local k = math.clamp((t + crackT) / crackT, 0, 1)
         if k > 0 then X.bootCue("shatterCrack", o.sounds and o.sounds.shatter and "lock" or nil) end
         for _, cr in ipairs(sh.cracks) do
-            local g = FX.outExpo(math.clamp((k - cr.delay) / (1 - cr.delay), 0, 1))
-            cr.frame.Size = UDim2.fromOffset(cr.len * g, cr.frame.Size.Y.Offset)
-            cr.frame.BackgroundTransparency = g > 0 and 0.1 or 1
+            local g = math.clamp((k - cr.delay) * 6, 0, 1)
+            cr.frame.BackgroundTransparency = 1 - (1 - cr.peak) * g
         end
-        for i, rg in ipairs(sh.rings) do
-            local g = math.clamp(k * 3 - (i - 1) * 0.8, 0, 1)
-            rg.frame.Size = UDim2.fromOffset(rg.d, rg.d)
-            rg.stroke.Transparency = 1 - 0.85 * g
-        end
-        sh.flash.BackgroundTransparency = 1 - 0.12 * k
+        local ip = FX.outExpo(k)
+        sh.impact.Size = UDim2.fromOffset(6 + 30 * ip, 6 + 30 * ip)
+        sh.impact.BackgroundTransparency = 1 - 0.9 * k
+        sh.flash.BackgroundTransparency = 1 - 0.06 * k
         return false
     end
     X.bootCue("shatterBreak", (o.sounds and o.sounds.shatter) and "shatter" or "impact")
-    -- The scene behind is gone; only the glass remains
     o.root.GroupTransparency = 1
-    for _, cr in ipairs(sh.cracks) do cr.frame.BackgroundTransparency = 1 end
-    for _, rg in ipairs(sh.rings) do rg.stroke.Transparency = 1 end
-    sh.flash.BackgroundTransparency = 1 - 0.35 * FX.decay(t, 14)
-    local fly, done, g = FX.SHATTERFLY, true, 1600
+    local crackFade = math.clamp(t / 0.08, 0, 1)
+    for _, cr in ipairs(sh.cracks) do
+        cr.frame.BackgroundTransparency = 1 - (1 - cr.peak) * (1 - crackFade)
+    end
+    sh.impact.BackgroundTransparency = 1 - 0.9 * FX.decay(t, 18)
+    sh.impact.Size = UDim2.fromOffset(36 + 400 * t, 36 + 400 * t)
+    sh.flash.BackgroundTransparency = 1 - 0.3 * FX.decay(t, 16)
+    local fly, done, g = FX.SHATTERFLY + 0.25, true, 2200
     for _, s in ipairs(sh.shards) do
         local tt = math.max(0, t - s.delay)
         local life = math.clamp(tt / fly, 0, 1)
         if life < 1 then done = false end
-        local f = s.frame
-        f.Visible = life < 1
-        if f.Visible then
-            f.Position = UDim2.fromOffset(s.x + s.vx * tt, s.y + s.vy * tt + 0.5 * g * tt * tt)
-            f.Rotation = s.rot + s.spin * tt
-            f.BackgroundTransparency = s.base + (1 - s.base) * life ^ 1.6
-            s.stroke.Transparency = 0.25 + 0.75 * life
+        local pv = s.pivot
+        pv.Visible = life < 1
+        if pv.Visible then
+            -- a short hold while the crack lets go, then the piece drops away
+            local held = tt < 0.03 and 0 or (tt - 0.03)
+            pv.Position = UDim2.fromOffset(s.x + s.vx * held, s.y + s.vy * held + 0.5 * g * held * held)
+            pv.Rotation = s.spin * held
+            -- tumbling toward the camera: grows a little, glints as it turns
+            s.scale.Scale = 1 + s.pop * math.sin(math.min(1, held * 2.2) * math.pi * 0.5) - 0.25 * life ^ 2
+            local glint = math.max(0, math.sin(held * 9 + s.glintPh)) ^ 6
+            local col = s.color:Lerp(Color3.fromRGB(220, 235, 255), 0.75 * glint)
+            local tr = s.base + (1 - s.base) * life ^ 2.2
+            for _, half in ipairs(s.halves) do
+                half.BackgroundColor3 = col
+                half.BackgroundTransparency = tr
+            end
         end
+    end
+    for _, gl in ipairs(sh.glints) do
+        local life = math.clamp(t / 0.7, 0, 1)
+        gl.frame.Position = UDim2.fromOffset(sh.cx + gl.vx * t, sh.cy + gl.vy * t + 0.5 * g * t * t)
+        gl.frame.Size = UDim2.fromOffset(gl.s, gl.s)
+        gl.frame.BackgroundTransparency = 1 - (1 - life) * (0.5 + 0.5 * math.sin(t * 40 + gl.ph))
     end
     return done
 end
