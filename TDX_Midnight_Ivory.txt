@@ -112,7 +112,95 @@ end
 -- Bind to live TDX client modules. Asserts the contracts we call later.
 -- -----------------------------------------------------------------------------
 local API
-local loaded, loadError = pcall(function()
+local INTRO_ONLY = false
+
+-- Quick look for TDX match modules (lobby and other games do not have them).
+local function looksLikeTDXMatch()
+    local ps = player:FindFirstChild("PlayerScripts") or player:WaitForChild("PlayerScripts", 3)
+    local client = ps and (ps:FindFirstChild("Client") or ps:WaitForChild("Client", 3))
+    local shared = RS:FindFirstChild("TDX_Shared") or RS:WaitForChild("TDX_Shared", 3)
+    local game_ = client and (client:FindFirstChild("GameClass") or client:WaitForChild("GameClass", 3))
+    return client ~= nil and shared ~= nil and game_ ~= nil
+end
+
+-- Pop-up: "Not in a TDX match. Play the intro?" Returns true for Play.
+local function askPlayIntro()
+    local pop = Instance.new("ScreenGui")
+    pop.Name = "TDXIntroPrompt"
+    pop.ResetOnSpawn = false
+    pop.IgnoreGuiInset = true
+    pop.DisplayOrder = 1000
+    local box = Instance.new("Frame")
+    box.AnchorPoint = Vector2.new(0.5, 0.5)
+    box.Position = UDim2.fromScale(0.5, 0.5)
+    box.Size = UDim2.fromOffset(360, 170)
+    box.BackgroundColor3 = Color3.fromRGB(14, 16, 26)
+    box.BorderSizePixel = 0
+    box.Parent = pop
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 14)
+    local st = Instance.new("UIStroke", box)
+    st.Color = Color3.fromRGB(120, 130, 200)
+    st.Transparency = 0.4
+    local title = Instance.new("TextLabel")
+    title.BackgroundTransparency = 1
+    title.Position = UDim2.fromOffset(20, 16)
+    title.Size = UDim2.new(1, -40, 0, 24)
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 18
+    title.TextColor3 = Color3.fromRGB(240, 236, 225)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Text = "Not in a TDX match"
+    title.Parent = box
+    local body = Instance.new("TextLabel")
+    body.BackgroundTransparency = 1
+    body.Position = UDim2.fromOffset(20, 44)
+    body.Size = UDim2.new(1, -40, 0, 54)
+    body.Font = Enum.Font.Gotham
+    body.TextSize = 14
+    body.TextWrapped = true
+    body.TextColor3 = Color3.fromRGB(190, 192, 210)
+    body.TextXAlignment = Enum.TextXAlignment.Left
+    body.TextYAlignment = Enum.TextYAlignment.Top
+    body.Text = "The panel only works inside a TDX match. Do you want to play the intro cutscene anyway?"
+    body.Parent = box
+    local choice = Instance.new("BindableEvent")
+    local function btn(text, x, color, value)
+        local b = Instance.new("TextButton")
+        b.Position = UDim2.new(x, x == 0 and 20 or 6, 1, -54)
+        b.Size = UDim2.new(0.5, -26, 0, 38)
+        b.BackgroundColor3 = color
+        b.BorderSizePixel = 0
+        b.AutoButtonColor = true
+        b.Font = Enum.Font.GothamMedium
+        b.TextSize = 15
+        b.TextColor3 = Color3.fromRGB(245, 245, 250)
+        b.Text = text
+        b.Parent = box
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+        b.Activated:Connect(function() choice:Fire(value) end)
+    end
+    btn("Play intro", 0, Color3.fromRGB(88, 76, 200), true)
+    btn("No thanks", 0.5, Color3.fromRGB(44, 46, 62), false)
+    pop.Parent = playerGui
+    local answer = choice.Event:Wait()
+    pop:Destroy()
+    choice:Destroy()
+    return answer
+end
+
+-- Stand-in for the TDX modules in intro-only mode: every field and call is a no-op.
+local function makeStub()
+    local stub
+    stub = setmetatable({}, {
+        __index = function() return stub end,
+        __call = function() return nil end,
+    })
+    return stub
+end
+
+local loaded, loadError = false, "Not in a TDX match."
+if looksLikeTDXMatch() then
+loaded, loadError = pcall(function()
     local client = child(child(player, "PlayerScripts"), "Client")
     local common = child(child(RS, "TDX_Shared"), "Common")
     local gameModule = child(client, "GameClass")
@@ -156,10 +244,15 @@ local loaded, loadError = pcall(function()
         "TDX client contract changed."
     )
 end)
+end
 
 if not loaded then
     warn("[TDX] " .. tostring(loadError))
-    return
+    if not askPlayIntro() then
+        return
+    end
+    INTRO_ONLY = true
+    API = makeStub()
 end
 
 problem = existingProblem()
@@ -5940,6 +6033,11 @@ end
 
 function X.bootFinish(failed)
     local b = X.boot
+    if INTRO_ONLY then
+        X.bootDestroy()
+        if S.alive then pcall(cleanup, true) end
+        return
+    end
     if not b.active and not b.running and not b.overlay then
         if S.alive then
             shell.Visible = true
@@ -8541,7 +8639,7 @@ function X.bootDrawScreen(c)
     -- Portal: crystal -> real panel rectangle
     local raw = math.clamp((e - 4.55) / 0.50, 0, 1)
     local target = shell.AbsoluteSize
-    if raw > 0 and not b.skipAt and target.X > 0 and target.Y > 0 then
+    if raw > 0 and not b.skipAt and not INTRO_ONLY and target.X > 0 and target.Y > 0 then
         local m = FX.outExpo(raw)
     local rootPos = o.root.AbsolutePosition
     local tx = shell.AbsolutePosition.X - rootPos.X
@@ -8823,7 +8921,7 @@ function X.bootTick()
 
     if (elapsed >= 5.20 + lead or b.skipAt ~= nil) and not b.revealing then
         b.revealing = true
-        shell.Visible = true
+        if not INTRO_ONLY then shell.Visible = true end
     end
 
     local last = b.lastElapsed or elapsed
@@ -10246,6 +10344,7 @@ connect(RunService.Heartbeat, function(dt)
 
     X.bootTickSafely()
     if not S.alive then return end
+    if INTRO_ONLY then return end
 
     if not S.faulted then
         guarded(function()
@@ -10355,6 +10454,13 @@ end)
 destroyTransition()
 fit()
 updateThemeButtons()
+
+if INTRO_ONLY then
+    shell.Visible = false
+    S.alive = true
+    X.bootStart()
+    return
+end
 
 guarded(sampleDisplay)
 
