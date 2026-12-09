@@ -6764,7 +6764,7 @@ function X.bootArisePrep(model, shadow)
         if p:IsA("BasePart") then
             p.Anchored, p.CanCollide, p.CanQuery, p.CanTouch, p.CastShadow = true, false, false, false, false
             if shadow then
-                p.Color = Color3.fromRGB(7, 5, 14)
+                p.Color = Color3.fromRGB(24, 16, 44)
                 p.Material = Enum.Material.SmoothPlastic
                 p.Reflectance = 0
                 if p:IsA("MeshPart") then pcall(function() p.TextureID = "" end) end
@@ -7122,7 +7122,7 @@ function X.bootBuildArise(o, tierName)
     -- 3D stage: floor, summoning circle, the army
     a.vp = make("ViewportFrame", a.layer, {
         Name = "ShadowArmy", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ImageTransparency = 1,
-        Ambient = rgb(70, 50, 130), LightColor = rgb(170, 140, 255), LightDirection = Vector3.new(0.35, -1, -0.8),
+        Ambient = rgb(105, 85, 170), LightColor = rgb(200, 175, 255), LightDirection = Vector3.new(-0.45, -0.7, -0.9),
         ZIndex = 2,
     })
     a.cam = make("Camera", a.vp, {FieldOfView = 50, CFrame = CFrame.new(0, 2.2, 15)})
@@ -7255,12 +7255,13 @@ function X.bootBuildArise(o, tierName)
             return part(props)
         end
         aura.core = neon({Name = "AuraCore", Shape = Enum.PartType.Ball, Size = Vector3.one * 0.6, Color = rgb(235, 220, 255)})
-        aura.glow = neon({Name = "AuraGlow", Shape = Enum.PartType.Ball, Size = Vector3.one * 1.2, Color = violet})
+        aura.glow = neon({Name = "AuraGlow", Shape = Enum.PartType.Ball, Size = Vector3.one * 1.2, Color = violet,
+            Material = Enum.Material.ForceField})
         aura.shell = neon({Name = "AuraShell", Shape = Enum.PartType.Ball, Size = Vector3.one * 2, Color = rgb(70, 30, 170),
             Material = Enum.Material.ForceField})
         for i = 1, 14 do
-            aura.flames[i] = {part = neon({Name = "AuraFlame", Size = Vector3.new(0.12, 0.7, 0.12),
-                Color = (i % 3 == 0) and shadowBlue or violet}),
+            aura.flames[i] = {part = neon({Name = "AuraFlame", Size = Vector3.new(0.06, 0.7, 0.06),
+                Color = (i % 3 == 0) and shadowBlue or ((i % 2 == 0) and rgb(120, 60, 255) or rgb(60, 20, 140))}),
                 ang = rng:NextNumber(0, math.pi * 2), rad = rng:NextNumber(0.25, 0.6),
                 sp = rng:NextNumber(4, 9) * ((i % 2 == 0) and 1 or -1), ph = rng:NextNumber(0, 1),
                 len = rng:NextNumber(0.6, 1.4)}
@@ -7481,7 +7482,7 @@ function X.bootDrawArise(c)
     local headP = a.headPos or Vector3.new(0, 4.5, 3.2)
     local close = win(r, A.EYES + 0.15, 0.35) * (1 - win(r, A.NAME - 0.04, 0.05)) * rm
     local closeFocus = headP:Lerp(hp, 0.55)
-    local closePos = closeFocus + Vector3.new(-3.2 + 0.4 * math.sin(t * 0.8), 0.6, 6.5 - 0.8 * win(r, A.FREEZE, 0.3))
+    local closePos = closeFocus + Vector3.new(-4.2 + 0.5 * math.sin(t * 0.8), 1.0, 11 - 1.2 * win(r, A.FREEZE, 0.3))
     -- Shot 3 (ARISE): snap back to a low hero shot, with a hard shake.
     local hero = (r >= A.NAME - 0.04) and 1 or 0
     local heroPos = Vector3.new(0.6 * math.sin(t * 0.6) * rm, 1.6 + 0.6 * collapseLin, 15 + back - 2.2 * punch)
@@ -7492,7 +7493,7 @@ function X.bootDrawArise(c)
     a.cam.CFrame = CFrame.lookAt(pos, look)
         * CFrame.new(math.sin(r * 90) * camShake * 1.6, math.cos(r * 77) * camShake * 1.6, 0)
         * CFrame.Angles(0, 0, math.sin(r * 61) * 0.02 * burst * (reduced and 0 or 1))
-    a.cam.FieldOfView = lerp(fovFit - 3 * push, 38, close) - (hero > 0 and (6 * burst - 4) or 0)
+    a.cam.FieldOfView = lerp(fovFit - 3 * push, 44, close) - (hero > 0 and (6 * burst - 4) or 0)
 
     local sig = win(r, A.SIGIL, 0.55)
     local sigPulse = 1 + 0.8 * burst
@@ -7607,17 +7608,17 @@ function X.bootDrawArise(c)
         local pre = burstOn and 0 or (0.5 * FX.pulse01(math.clamp((r - (A.NAME - 0.12)) / 0.12, 0, 1)))
         local flashK = burstOn and FX.decay(bt, 6) or 0
         local base = CFrame.new(hpos)
-        local coreS = (0.35 + 0.55 * level + 0.4 * pre) * flick + 6 * flashK
+        local coreS = (0.18 + 0.22 * level + 0.2 * pre) * flick + 2.5 * flashK
         aura.core.Size = Vector3.one * math.max(0.05, coreS)
         aura.core.CFrame = base
-        aura.core.Transparency = 1 - math.min(1, (level * 0.95 + flashK)) * vis
-        local glowS = (0.8 + 1.1 * level + 0.8 * pre) * (0.92 + 0.08 * math.sin(t * 11)) + 12 * flashK
+        aura.core.Transparency = 1 - math.min(1, (level * 0.9 + flashK)) * vis
+        local glowS = (0.5 + 0.5 * level + 0.4 * pre) * (0.92 + 0.08 * math.sin(t * 11)) + 5 * flashK
         aura.glow.Size = Vector3.one * glowS
         aura.glow.CFrame = base
-        aura.glow.Transparency = 1 - math.min(0.85, level * 0.55 + 0.7 * flashK) * vis
-        aura.shell.Size = Vector3.one * (1.6 + 1.6 * level + 1.2 * surge + 18 * (burstOn and FX.outExpo(math.min(1, bt / 0.5)) or 0))
+        aura.glow.Transparency = 1 - math.min(0.6, level * 0.3 + 0.5 * flashK) * vis
+        aura.shell.Size = Vector3.one * (1.0 + 0.8 * level + 0.6 * surge + 18 * (burstOn and FX.outExpo(math.min(1, bt / 0.5)) or 0))
         aura.shell.CFrame = base * CFrame.Angles(t * 2, t * 3, 0)
-        aura.shell.Transparency = 1 - math.min(1, level * 0.9 + (burstOn and 0.9 * (1 - math.min(1, bt / 0.5)) or 0)) * vis
+        aura.shell.Transparency = 1 - math.min(1, level * 0.5 + (burstOn and 0.35 * (1 - math.min(1, bt / 0.3)) ^ 2 or 0)) * vis
         for _, f in ipairs(aura.flames) do
             local life = (t * 1.6 + f.ph) % 1
             local ang = f.ang + t * f.sp
@@ -7625,7 +7626,7 @@ function X.bootDrawArise(c)
             local up = life * (1.4 + 1.6 * level + 1.2 * surge)
             local p = hpos + Vector3.new(math.cos(ang) * rr, up, math.sin(ang) * rr)
             local len = f.len * (0.6 + 0.8 * level + 0.6 * surge) * (1 - life)
-            f.part.Size = Vector3.new(0.1 + 0.08 * level, math.max(0.05, len), 0.1 + 0.08 * level)
+            f.part.Size = Vector3.new(0.05 + 0.04 * level, math.max(0.05, len), 0.05 + 0.04 * level)
             f.part.CFrame = CFrame.new(p) * CFrame.Angles(0, ang, 0.25 * math.sin(t * 6 + f.ph * 6))
             f.part.Transparency = 1 - math.min(1, level * 1.1 * math.sin(life * math.pi)) * vis
         end
@@ -7652,9 +7653,9 @@ function X.bootDrawArise(c)
             local k = burstOn and math.clamp((bt - rg.delay) / 0.75, 0, 1) or 0
             if k > 0 and k < 1 then
                 local d = 1 + 34 * FX.outExpo(k)
-                rg.part.Size = Vector3.new(0.06, d, d)
+                rg.part.Size = Vector3.new(0.03, d, d)
                 rg.part.CFrame = CFrame.new(hpos) * CFrame.Angles(rg.tilt, 0, math.pi / 2)
-                rg.part.Transparency = 1 - 0.9 * (1 - k) * vis
+                rg.part.Transparency = 1 - 0.7 * (1 - k) ^ 1.5 * vis
             else
                 rg.part.Transparency = 1
             end
@@ -7727,7 +7728,7 @@ function X.bootDrawArise(c)
     a.whisper.MaxVisibleGraphemes = math.max(0, math.floor((r - A.FREEZE) * 30))
     a.whisper.TextTransparency = 1 - 0.85 * wK
     local shown = (r >= A.NAME and 1 or 0) * (1 - win(r, A.COLLAPSE - 0.1, 0.35)) * vis
-    local scale = lerp(2.6, 1, FX.outBack((r - A.NAME) / 0.35)) * (1 + 0.04 * math.max(0, r - A.NAME))
+    local scale = lerp(1.7, 1, FX.outBack((r - A.NAME) / 0.25)) * (1 + 0.04 * math.max(0, r - A.NAME))
     for _, s in ipairs(a.titleScales) do s.Scale = scale end
     a.title.TextTransparency = 1 - shown
     a.title.TextStrokeTransparency = 1 - shown * 0.4
@@ -7751,7 +7752,7 @@ function X.bootDrawArise(c)
     local since = r - A.NAME
     local pulse = not reduced and (since >= 0.04 and since < 0.10)
     a.dark.BackgroundTransparency = pulse and 0.15 or (1 - 0.55 * freeze * vis)
-    local slamFlash = 0.8 * FX.decay(since, 7)
+    local slamFlash = 0.45 * FX.decay(since, 9)
     local openFlash = 0.25 * FX.decay(r, 10)
     a.flash.BackgroundTransparency = 1 - math.clamp(slamFlash + openFlash, 0, 0.85) * rm * vis
 
