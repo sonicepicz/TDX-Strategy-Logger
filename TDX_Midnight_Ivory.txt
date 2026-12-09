@@ -6964,6 +6964,24 @@ end
 
 local ARISE_KEYS = {"waist", "waistY", "neck", "neckY", "lShX", "lShZ", "rShX", "rShZ", "lEl", "rEl",
     "lWr", "rWr", "lHip", "rHip", "lHipZ", "rHipZ", "lKn", "rKn", "lAn", "rAn", "drop"}
+-- Critically-damped follow on every joint: poses are targets, the body
+-- arrives at them with weight instead of popping between keyframes.
+local function ariseSmooth(s, target, dt, k)
+    local cur = s.cur
+    if not cur then
+        cur = {}
+        for _, key in ipairs(ARISE_KEYS) do cur[key] = target[key] or 0 end
+        s.cur = cur
+        return cur
+    end
+    local a = 1 - math.exp(-math.max(0, dt) * k)
+    for _, key in ipairs(ARISE_KEYS) do
+        local x = cur[key]
+        cur[key] = x + ((target[key] or 0) - x) * a
+    end
+    return cur
+end
+
 local function ariseMix(a, b, k)
     if k <= 0 then return a end
     if k >= 1 then return b end
@@ -6979,6 +6997,15 @@ end
 function X.bootArisePoses(t, ph, variant)
     local sin = math.sin
     local P = {}
+    -- First beat of the emergence: both hands burst up out of the ground
+    P.reach = {
+        waist = -0.25, neck = 0.6, neckY = 0.2 * sin(ph),
+        rShX = 2.95 + 0.12 * sin(t * 11 + ph), lShX = 2.75 + 0.12 * sin(t * 11 + ph + 2),
+        rShZ = 0.25, lShZ = -0.25,
+        rEl = 0.35 + 0.35 * sin(t * 13 + ph), lEl = 0.35 + 0.35 * sin(t * 13 + ph + 1.7),
+        rWr = -0.4, lWr = -0.4,
+        rHip = 0.5, lHip = 0.5, rKn = -0.9, lKn = -0.9,
+    }
     P.crawl = {
         waist = -0.7, neck = 0.25,
         rShX = 2.6 + 0.5 * sin(t * 9 + ph), lShX = 2.6 + 0.5 * sin(t * 9 + ph + math.pi),
@@ -7026,26 +7053,37 @@ function X.bootArisePoses(t, ph, variant)
     return P
 end
 
+-- The monarch's LEFT hand carries the greatsword, the RIGHT hand the aura.
+-- Left-arm values here are chosen so the blade reads correctly in each beat:
+-- dragged low, lifted across the body in the charge, driven point-first into
+-- the floor on the ARISE slam, then rested on while the army bows.
 function X.bootAriseMonarchPoses(t)
     local sin = math.sin
     local breathe = sin(t * 2)
     return {
         stand = {
-            waist = 0.03 + 0.02 * breathe, neck = -0.25, rShX = 0.05, lShX = 0.05,
-            rShZ = 0.1 + 0.02 * breathe, lShZ = -0.1 - 0.02 * breathe, rEl = 0.15, lEl = 0.15,
+            waist = 0.03 + 0.02 * breathe, neck = -0.25, rShX = 0.05, lShX = 0.18,
+            rShZ = 0.1 + 0.02 * breathe, lShZ = -0.16 - 0.02 * breathe, rEl = 0.15, lEl = 0.3,
+            lWr = 0.1,
         },
         awake = {
-            waist = 0.06 + 0.02 * breathe, neck = 0.05, rShX = 0.05, lShX = 0.05,
-            rShZ = 0.14, lShZ = -0.14, rEl = 0.2, lEl = 0.2, rHip = 0.05, lHip = -0.05,
+            waist = 0.06 + 0.02 * breathe, neck = 0.05, rShX = 0.05, lShX = 0.25,
+            rShZ = 0.14, lShZ = -0.18, rEl = 0.2, lEl = 0.35, rHip = 0.05, lHip = -0.05,
         },
         charge = {
-            waist = -0.1, neck = -0.1, waistY = 0.4 + 0.03 * sin(t * 30), rShX = 1.25, rShZ = 0.5, rEl = 2.1, rWr = 0.5,
-            lShX = 0.15, lShZ = -0.25, lEl = 0.4, rHip = 0.1, lHip = -0.1, rKn = -0.15, drop = 0.01,
+            waist = -0.12, neck = -0.1, waistY = 0.4 + 0.03 * sin(t * 30), rShX = 1.25, rShZ = 0.5, rEl = 2.1, rWr = 0.5,
+            lShX = 0.95, lShZ = -0.1, lEl = 1.25, lWr = 0.25,
+            rHip = 0.18, lHip = -0.12, rKn = -0.3, lKn = -0.1, drop = 0.025,
         },
         command = {
-            waist = 0.18, neck = 0.3, waistY = -0.2, rShX = 2.6, rShZ = 0.35, rEl = 0.05, rWr = -0.3,
-            lShX = 0.2, lShZ = -0.7, lEl = 0.5,
-            rHip = 0.3, lHip = -0.15, rKn = -0.2, lKn = -0.1, drop = 0.015,
+            waist = 0.22, neck = 0.32, waistY = -0.18, rShX = 2.75, rShZ = 0.3, rEl = 0.05, rWr = -0.3,
+            lShX = 0.72, lShZ = -0.28, lEl = 0.12, lWr = 0,
+            rHip = 0.42, lHip = -0.2, rKn = -0.45, lKn = -0.12, drop = 0.04,
+        },
+        rest = {
+            waist = 0.1 + 0.02 * breathe, neck = 0.0, waistY = -0.05, rShX = 0.15, rShZ = 0.18, rEl = 0.3,
+            lShX = 0.72, lShZ = -0.28, lEl = 0.12,
+            rHip = 0.2, lHip = -0.1, rKn = -0.2, lKn = -0.05, drop = 0.02,
         },
     }
 end
@@ -7289,39 +7327,86 @@ function X.bootBuildArise(o, tierName)
     -- Monarch's greatsword in the LEFT hand (the aura stays on the right).
     -- Built from parts because the viewport rig cannot carry Tools; each frame
     -- it is re-placed on the posed hand. Blade runs down local -Y from the grip.
+    -- Tapered three-section blade, ricasso, swept guard, wrapped grip; plus
+    -- floor sparks for the drag, afterimages for the slam and a crater for
+    -- the plant.
     do
-        local gs = {parts = {}}
+        local gs = {parts = {}, fullers = {}, edges = {}, sparks = {}, ghosts = {}, cracks = {}, hist = {}}
         gs.hand = me:FindFirstChild("LeftHand") or me:FindFirstChild("Left Arm")
         gs.r6 = gs.hand ~= nil and gs.hand.Name == "Left Arm"
         local k = (a.monarch.height or 5) / 5
-        local L, W, T = 2.75 * k, 0.46 * k, 0.09 * k
+        local L, W, T = 2.8 * k, 0.5 * k, 0.1 * k
         local guardY = -0.2 * k
-        local steel, trim = rgb(14, 10, 26), rgb(36, 24, 64)
+        local steel, trim, dark = rgb(16, 11, 30), rgb(44, 28, 80), rgb(8, 6, 14)
         local function piece(name, size, off, col, mat, shape)
             local pt = part({Name = name, Size = size, Color = col,
-                Material = mat or Enum.Material.SmoothPlastic, Reflectance = mat and 0 or 0.08,
+                Material = mat or Enum.Material.SmoothPlastic, Reflectance = mat and 0 or 0.1,
                 Shape = shape or Enum.PartType.Block})
             gs.parts[#gs.parts + 1] = {part = pt, off = off}
             return pt
         end
-        local bladeMid = guardY - L * 0.5
-        piece("GSBlade", Vector3.new(W, L, T), CFrame.new(0, bladeMid, 0), steel)
-        piece("GSTip", Vector3.new(W * 0.707, W * 0.707, T), CFrame.new(0, guardY - L, 0) * CFrame.Angles(0, 0, math.pi / 4), steel)
-        gs.fuller = piece("GSFuller", Vector3.new(W * 0.16, L * 0.86, T + 0.03 * k),
-            CFrame.new(0, guardY - L * 0.47, 0), violet, Enum.Material.Neon)
-        for _, side in ipairs({-1, 1}) do
-            piece("GSEdge", Vector3.new(0.04 * k, L * 0.96, T + 0.01 * k),
-                CFrame.new(side * W * 0.5, bladeMid - L * 0.02, 0), rgb(70, 40, 160), Enum.Material.Neon)
+        -- Blade: three sections narrowing toward the point
+        local secs = {{w = 1.0, from = 0.0, to = 0.36}, {w = 0.86, from = 0.36, to = 0.68}, {w = 0.7, from = 0.68, to = 0.9}}
+        local ricH = 0.18 * k
+        local top = guardY - ricH
+        for _, sc in ipairs(secs) do
+            local len = L * (sc.to - sc.from)
+            local mid = top - L * (sc.from + sc.to) * 0.5
+            piece("GSBlade", Vector3.new(W * sc.w, len + 0.02 * k, T), CFrame.new(0, mid, 0), steel)
+            for _, side in ipairs({-1, 1}) do
+                gs.edges[#gs.edges + 1] = piece("GSEdge", Vector3.new(0.035 * k, len + 0.02 * k, T + 0.012 * k),
+                    CFrame.new(side * W * sc.w * 0.5, mid, 0), rgb(90, 55, 200), Enum.Material.Neon)
+            end
+            if sc.to <= 0.68 then
+                gs.fullers[#gs.fullers + 1] = piece("GSFuller", Vector3.new(W * 0.15, len * 0.94, T + 0.03 * k),
+                    CFrame.new(0, mid, 0), violet, Enum.Material.Neon)
+            end
         end
-        piece("GSGuard", Vector3.new(W * 2.5, 0.17 * k, 0.24 * k), CFrame.new(0, guardY, 0), trim)
+        -- Point: a diamond that starts where the last section ends
+        local tipW = W * 0.7
+        local tipBase = top - L * 0.9
+        piece("GSTip", Vector3.new(tipW * 0.707, tipW * 0.707, T), CFrame.new(0, tipBase - tipW * 0.2, 0) * CFrame.Angles(0, 0, math.pi / 4), steel)
+        gs.tipY = tipBase - tipW * 0.55
+        -- Ricasso band and the guard (swept wings with gems)
+        piece("GSRicasso", Vector3.new(W * 1.06, ricH, T + 0.04 * k), CFrame.new(0, guardY - ricH * 0.5, 0), trim)
+        piece("GSGuard", Vector3.new(W * 1.3, 0.2 * k, 0.26 * k), CFrame.new(0, guardY, 0), trim)
         for _, side in ipairs({-1, 1}) do
-            piece("GSGuardGem", Vector3.one * 0.15 * k, CFrame.new(side * W * 1.25, guardY, 0) * CFrame.Angles(0, 0, math.pi / 4),
-                shadowBlue, Enum.Material.Neon)
+            piece("GSGuardWing", Vector3.new(W * 1.0, 0.13 * k, 0.2 * k),
+                CFrame.new(side * W * 1.05, guardY + 0.07 * k, 0) * CFrame.Angles(0, 0, side * 0.32), trim)
+            gs.edges[#gs.edges + 1] = piece("GSGuardGem", Vector3.one * 0.15 * k,
+                CFrame.new(side * W * 1.55, guardY + 0.22 * k, 0) * CFrame.Angles(0, 0, math.pi / 4), shadowBlue, Enum.Material.Neon)
         end
-        piece("GSGrip", Vector3.new(0.15 * k, 0.95 * k, 0.15 * k), CFrame.new(0, guardY + 0.55 * k, 0), rgb(8, 6, 14))
-        piece("GSPommel", Vector3.one * 0.27 * k, CFrame.new(0, guardY + 1.08 * k, 0), trim, nil, Enum.PartType.Ball)
-        -- Held low and angled forward/outward so the tip trails just above the floor
-        gs.tilt = CFrame.Angles(0.5, 0, -0.55)
+        gs.core = piece("GSCore", Vector3.new(0.17 * k, 0.17 * k, T + 0.08 * k),
+            CFrame.new(0, guardY, 0) * CFrame.Angles(0, 0, math.pi / 4), violet, Enum.Material.Neon)
+        -- Grip with wraps, and a pommel gem
+        piece("GSGrip", Vector3.new(0.15 * k, 0.95 * k, 0.15 * k), CFrame.new(0, guardY + 0.58 * k, 0), dark)
+        for i = 1, 3 do
+            piece("GSWrap", Vector3.new(0.18 * k, 0.05 * k, 0.18 * k), CFrame.new(0, guardY + (0.25 + 0.25 * i) * k, 0) * CFrame.Angles(0, 0, 0.2), trim)
+        end
+        piece("GSPommel", Vector3.one * 0.27 * k, CFrame.new(0, guardY + 1.12 * k, 0), trim, nil, Enum.PartType.Ball)
+        gs.edges[#gs.edges + 1] = piece("GSPommelGem", Vector3.one * 0.12 * k, CFrame.new(0, guardY + 1.12 * k, -0.12 * k), shadowBlue, Enum.Material.Neon, Enum.PartType.Ball)
+
+        -- Afterimages of the blade for the slam swing
+        for i = 1, 4 do
+            gs.ghosts[i] = part({Name = "GSGhost", Size = Vector3.new(W * 0.9, L * 0.95, T * 0.6),
+                Material = Enum.Material.Neon, Color = (i % 2 == 0) and shadowBlue or violet, Transparency = 1})
+        end
+        gs.ghostOff = CFrame.new(0, top - L * 0.48, 0)
+        -- Floor sparks while the point drags
+        for i = 1, 10 do
+            gs.sparks[i] = {part = part({Name = "GSSpark", Size = Vector3.new(0.06, 0.06, 0.28) * math.max(0.7, k),
+                Material = Enum.Material.Neon, Color = (i % 3 == 0) and white or rgb(190, 150, 255), Transparency = 1}),
+                ph = rng:NextNumber(0, 1), ang = rng:NextNumber(-0.9, 0.9), sp = rng:NextNumber(1.6, 3.2)}
+        end
+        -- Crater on the plant: a shock ring and cracks spreading across the floor
+        gs.ring = part({Name = "GSPlantRing", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.04, 1, 1),
+            Material = Enum.Material.Neon, Color = violet, Transparency = 1})
+        for i = 1, 7 do
+            gs.cracks[i] = {part = part({Name = "GSCrack", Size = Vector3.new(0.08, 0.03, 1),
+                Material = Enum.Material.Neon, Color = (i % 2 == 0) and shadowBlue or violet, Transparency = 1}),
+                ang = (i / 7) * math.pi * 2 + rng:NextNumber(-0.25, 0.25), len = rng:NextNumber(2.2, 4.2) * k}
+        end
+        gs.k = k
         a.greatsword = gs
     end
     local nAnim = 0
@@ -7561,45 +7646,64 @@ function X.bootDrawArise(c)
         local sway = math.sin(t * 1.3 + s.depth) * 0.02 * rm
         if animated then
             local pose
+            local walkZ = 0
             if s.isMonarch then
                 local M = X.bootAriseMonarchPoses(t)
-                local walkK = 1 - win(r, A.RISE + 0.55, 0.3)
-                local stepT = t * 7.5
+                -- walk in from behind the sigil (local -Z faces the camera after the pi turn)
+                local walkU = math.clamp((r + (V.PRE or 0)) / (A.RISE + 0.85 + (V.PRE or 0)), 0, 1)
+                walkZ = 3.5 * (1 - FX.outExpo(walkU))
+                -- Foot-locked gait: the step phase follows distance walked, so the
+                -- feet never slide and the stride slows naturally as he arrives.
+                local stepT = (3.5 - walkZ) * 2.3
+                local stride = math.clamp(walkZ / 1.2, 0, 1)
+                local sp = math.sin(stepT)
                 local walkPose = {
-                    waist = -0.06, neck = -0.2, waistY = 0.08 * math.sin(stepT),
-                    rHip = 0.55 * math.sin(stepT), lHip = -0.55 * math.sin(stepT),
-                    rKn = -0.7 * math.max(0, -math.sin(stepT)), lKn = -0.7 * math.max(0, math.sin(stepT)),
-                    rShX = -0.45 * math.sin(stepT), lShX = 0.45 * math.sin(stepT), rShZ = 0.1, lShZ = -0.1,
-                    rEl = 0.3, lEl = 0.3, drop = 0.02 * math.abs(math.cos(stepT)),
+                    waist = -0.08, neck = -0.18, waistY = -0.1 * sp * stride,
+                    neckY = 0.06 * sp * stride,
+                    rHip = 0.6 * sp * stride, lHip = -0.6 * sp * stride,
+                    rKn = -(0.15 + 0.85 * math.max(0, math.cos(stepT))) * stride,
+                    lKn = -(0.15 + 0.85 * math.max(0, -math.cos(stepT))) * stride,
+                    rAn = 0.2 * math.max(0, -sp) * stride, lAn = 0.2 * math.max(0, sp) * stride,
+                    rShX = -0.5 * sp * stride, lShX = 0.2 + 0.12 * sp * stride,
+                    rShZ = 0.1, lShZ = -0.18, rEl = 0.3 + 0.2 * math.max(0, sp) * stride, lEl = 0.35,
+                    drop = 0.025 * math.abs(math.cos(stepT)) * stride,
                 }
+                local walkK = 1 - win(r, A.RISE + 0.55, 0.3)
                 pose = ariseMix(M.stand, walkPose, walkK)
                 pose = ariseMix(pose, M.awake, win(r, A.EYES - 0.2, 0.25))
                 pose = ariseMix(pose, M.charge, win(r, A.FREEZE - 0.1, 0.25))
                 pose = ariseMix(pose, M.command, FX.outBack(math.clamp((r - A.NAME + 0.03) / 0.14, 0, 1)))
-                pose = ariseMix(pose, M.awake, 0.6 * win(r, A.COLLAPSE + 0.1, 0.3))
+                pose = ariseMix(pose, M.rest, win(r, A.NAME + 0.45, 0.4))
             else
                 local P = X.bootArisePoses(t, s.ph, s.variant)
+                -- hands first, then the body hauls itself out, then it settles
+                local up = math.clamp(kk / 0.55, 0, 1)
+                pose = ariseMix(P.reach, P.crawl, up * up * (3 - 2 * up))
                 local settle = math.clamp((r - s.at - 0.55) / 0.35, 0, 1)
-                pose = ariseMix(P.crawl, P.hunch, settle * settle * (3 - 2 * settle))
+                pose = ariseMix(pose, P.hunch, settle * settle * (3 - 2 * settle))
                 pose = ariseMix(pose, P.alert, win(r, A.EYES + s.eyeDelay - 0.04, 0.1))
                 pose = ariseMix(pose, P.roar, FX.outBack(math.clamp((r - A.NAME - s.row * 0.025) / 0.12, 0, 1)))
                 pose = ariseMix(pose, P.kneel, win(r, A.NAME + 0.3 + s.row * 0.06 + s.kneelDelay, 0.22))
                 pose = ariseMix(pose, P.sink, collapseLin ^ 0.6)
-            end
-            local drop = (pose.drop or 0) * (s.height or 5)
-            local walkZ = 0
-            if s.isMonarch then
-                -- walk in from behind the sigil (local -Z faces the camera after the pi turn)
-                walkZ = 3.5 * (1 - FX.outExpo(math.clamp((r + (V.PRE or 0)) / (A.RISE + 0.85 + (V.PRE or 0)), 0, 1)))
-            else
                 -- soldiers glance toward you while they wait, then lock on
                 local look = win(r, s.at + 0.9, 0.3) * (1 - win(r, A.NAME, 0.1))
                 local toward = math.clamp(-s.base.Position.X * 0.08, -0.6, 0.6)
+                if pose == P.reach or pose == P.crawl or pose == P.hunch or pose == P.alert
+                    or pose == P.roar or pose == P.kneel or pose == P.sink then
+                    pose = ariseMix(pose, pose, 0.5) -- private copy before adding offsets
+                end
                 pose.neckY = (pose.neckY or 0) + toward * look
                 -- emergence jitter: shoulders twitch while clawing out
                 local claw = (kk > 0 and kk < 1) and 1 or 0
                 pose.waistY = (pose.waistY or 0) + 0.25 * math.sin(t * 17 + s.ph) * claw
             end
+            -- Weight: follow the target pose with a damped spring. Snappier on
+            -- the slam so the ARISE hit still lands on the frame.
+            local since = r - A.NAME
+            local rate = (since >= -0.05 and since < 0.3) and 34 or (s.isMonarch and 13 or 16)
+            if reduced then rate = rate * 1.5 end
+            pose = ariseSmooth(s, pose, dts, rate)
+            local drop = (pose.drop or 0) * (s.height or 5)
             X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, walkZ) * CFrame.Angles(lean + sway, 0, 0), pose)
             if s.isMonarch then
                 local head = s.model:FindFirstChild("Head")
@@ -7702,16 +7806,96 @@ function X.bootDrawArise(c)
         if burstOn then X.bootCue("ariseAuraBurst", "slam") end
     end
 
-    -- Monarch's greatsword (after posing, so it follows the left hand)
+    -- Monarch's greatsword (after posing, so it follows the left hand).
+    -- The grip is locked to the hand; the blade's ORIENTATION is a weighted
+    -- spring toward the beat's target, so it swings, lags and settles like a
+    -- heavy weapon instead of being glued at a fixed angle.
     local gs = a.greatsword
     if gs and gs.hand then
         local hcf = gs.hand.CFrame
         local grip = gs.r6 and (hcf * CFrame.new(0, -gs.hand.Size.Y * 0.45, 0)) or (hcf * CFrame.new(0, -gs.hand.Size.Y * 0.1, 0))
-        local base = grip * gs.tilt
+        local gripPos = grip.Position
+        local handRot = grip - gripPos
+        local yaw = a.monarch and (a.monarch.base - a.monarch.base.Position) or CFrame.identity
+        -- Beat targets
+        local dragRot = handRot * CFrame.Angles(0.75, 0, -0.5)           -- point trailing on the floor
+        local raiseRot = handRot * CFrame.Angles(0.15, 0, -0.3)          -- lifted across the body
+        local plantRot = yaw * CFrame.Angles(-0.1, 0, 0.05)               -- point straight down, in front
+        local raiseK = win(r, A.FREEZE - 0.1, 0.25)
+        local plantAt = A.NAME + 0.05
+        local plantK = FX.outExpo(math.clamp((r - (A.NAME - 0.02)) / 0.07, 0, 1))
+        local target = dragRot:Lerp(raiseRot, raiseK):Lerp(plantRot, plantK)
+        local rate = (r >= A.NAME - 0.03 and r < A.NAME + 0.15) and 45 or 9
+        if not gs.rot then gs.rot = target end
+        gs.rot = gs.rot:Lerp(target, 1 - math.exp(-dts * rate))
+        local base = CFrame.new(gripPos) * gs.rot
+        -- Impact shudder after the plant, pivoting on the buried point
+        local hitT = r - plantAt
+        if hitT >= 0 and not reduced then
+            local sh = 0.06 * math.sin(hitT * 70) * FX.decay(hitT, 9)
+            local tipOff = CFrame.new(0, gs.tipY, 0)
+            base = base * tipOff * CFrame.Angles(sh * 0.4, 0, sh) * tipOff:Inverse()
+        end
         for _, gp in ipairs(gs.parts) do gp.part.CFrame = base * gp.off end
-        if gs.fuller then
-            local glow = math.min(1, 0.35 + 0.4 * win(r, A.EYES, 0.3) + 0.6 * burst)
-            gs.fuller.Transparency = 1 - glow
+        local tipPos = (base * CFrame.new(0, gs.tipY, 0)).Position
+
+        -- Glow: fuller and edges wake with the eyes, flare on the slam
+        local glow = math.min(1, 0.3 + 0.35 * win(r, A.EYES, 0.3) + 0.35 * raiseK * (0.8 + 0.2 * math.sin(t * 18)) + 0.7 * burst)
+        for _, fp in ipairs(gs.fullers) do fp.Transparency = 1 - glow * vis end
+        for _, ep in ipairs(gs.edges) do ep.Transparency = 1 - math.min(1, 0.25 + 0.6 * glow) * vis end
+        if gs.core then gs.core.Transparency = 1 - math.min(1, 0.4 + 0.6 * glow) * vis end
+        if hitT >= 0 then X.bootCue("ariseSwordPlant", "impact") end
+
+        -- Afterimages along the slam swing
+        table.insert(gs.hist, 1, base)
+        if #gs.hist > 9 then gs.hist[10] = nil end
+        local ghostK = (r >= A.NAME - 0.06 and r < A.NAME + 0.3) and (1 - math.clamp((r - A.NAME) / 0.3, 0, 1)) or 0
+        for i, gp in ipairs(gs.ghosts) do
+            local hcf2 = gs.hist[i * 2 + 1]
+            if hcf2 and ghostK > 0 and not reduced then
+                gp.CFrame = hcf2 * gs.ghostOff
+                gp.Transparency = 1 - ghostK * (0.55 - i * 0.1) * vis
+            else
+                gp.Transparency = 1
+            end
+        end
+
+        -- Sparks where the point scrapes the floor during the walk-in
+        local dragging = (1 - raiseK) * (1 - plantK) * (tipPos.Y < 0.45 and 1 or 0)
+        local moving = math.clamp(3.5 * (1 - FX.outExpo(math.clamp((r + (V.PRE or 0)) / (A.RISE + 0.85 + (V.PRE or 0)), 0, 1))) / 0.6, 0, 1)
+        local floorP = Vector3.new(tipPos.X, 0.06, tipPos.Z)
+        for _, spk in ipairs(gs.sparks) do
+            local life = (t * spk.sp + spk.ph) % 1
+            local dir = Vector3.new(math.sin(spk.ang) * 0.9, 0, -math.cos(spk.ang))
+            local p = floorP + dir * life * 1.3 + Vector3.new(0, life * 1.1 - life * life * 1.4, 0)
+            spk.part.CFrame = CFrame.lookAt(p, p + dir + Vector3.new(0, 0.6 - life * 1.2, 0))
+            spk.part.Transparency = 1 - (1 - life) * dragging * moving * vis
+        end
+
+        -- Crater: shock ring and cracks where the point went in
+        if hitT >= 0 then
+            if not gs.plantP then gs.plantP = floorP end
+            local rk = math.clamp(hitT / 0.55, 0, 1)
+            if rk < 1 then
+                local d = 0.5 + 9 * gs.k * FX.outExpo(rk)
+                gs.ring.Size = Vector3.new(0.04, d, d)
+                gs.ring.CFrame = CFrame.new(gs.plantP + Vector3.new(0, 0.04, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+                gs.ring.Transparency = 1 - 0.85 * (1 - rk) ^ 1.5 * vis
+            else
+                gs.ring.Transparency = 1
+            end
+            local ck = FX.outExpo(math.clamp(hitT / 0.25, 0, 1))
+            for _, cr in ipairs(gs.cracks) do
+                local len = cr.len * ck
+                local dir = Vector3.new(math.cos(cr.ang), 0, math.sin(cr.ang))
+                local mid = gs.plantP + dir * (len * 0.5) + Vector3.new(0, 0.035, 0)
+                cr.part.Size = Vector3.new(0.08 * gs.k, 0.03, math.max(0.05, len))
+                cr.part.CFrame = CFrame.lookAt(mid, mid + dir)
+                cr.part.Transparency = 1 - math.min(1, 0.9 * (0.5 + 0.5 * FX.decay(hitT, 2.5)) + 0.4 * burst) * keep * vis
+            end
+        else
+            gs.ring.Transparency = 1
+            for _, cr in ipairs(gs.cracks) do cr.part.Transparency = 1 end
         end
     end
 
