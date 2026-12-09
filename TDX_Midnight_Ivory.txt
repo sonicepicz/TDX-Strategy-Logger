@@ -6751,12 +6751,22 @@ function X.bootBuildVoid(o, tierName)
     end
 
     -- The Six Eyes: a slit that tears open on a blazing iris, then swallows us
+    -- Soft glow: stacked pills, each shorter and narrower, so it fades out
+    -- vertically as well as horizontally (a single frame left a hard edge).
     v.sixGlow = frame(v.layer, {
-        Name = "SixEyesGlow", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        BackgroundColor3 = rgb(80, 190, 255), ZIndex = 9,
+        Name = "SixEyesGlow", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 9,
     })
-    round(v.sixGlow)
-    make("UIGradient", v.sixGlow, {Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0.35), nk(1, 1)})})
+    v.sixGlowLayers = {}
+    for k = 1, 5 do
+        local layer = frame(v.sixGlow, {
+            Name = "GlowLayer" .. k, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.fromScale(1 - 0.1 * (k - 1), 1 - 0.2 * (k - 1)),
+            BackgroundColor3 = rgb(80, 190, 255), ZIndex = 9,
+        })
+        round(layer)
+        make("UIGradient", layer, {Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0), nk(1, 1)})})
+        v.sixGlowLayers[k] = layer
+    end
     v.slit = frame(v.layer, {
         Name = "SixEyesSlit", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
         ClipsDescendants = true, ZIndex = 10,
@@ -6875,7 +6885,8 @@ function X.bootDrawVoid(c)
     local collapse = math.clamp((r - V.COLLAPSE) / (V.IMPACT - V.COLLAPSE), 0, 1)
     collapse = collapse * collapse * collapse
     local keep = 1 - collapse
-    local inside = win(r, V.OPEN, 0.5)
+    -- Starts during the zoom so there is no dead black beat inside the pupil.
+    local inside = win(r, V.ZOOM + 0.10, 0.45)
     local pull = (0.25 + 1.4 * win(r, V.OPEN, 1.1) + 2.5 * burst + 6 * collapse) * (0.4 + 0.6 * rm)
     -- Time stop: the world nearly freezes for a held breath before the name
     local freeze = win(r, V.FREEZE, 0.08) * (1 - win(r, V.NAME - 0.02, 0.04))
@@ -6918,8 +6929,13 @@ function X.bootDrawVoid(c)
         v.lashTop.BackgroundTransparency = 1 - 0.9 * lashA
         v.lashBot.BackgroundTransparency = 1 - 0.9 * lashA
         local glowS = slitW * 1.3
-        v.sixGlow.Size = UDim2.fromOffset(glowS, math.max(4, slitH * 2.2))
-        v.sixGlow.BackgroundTransparency = 1 - 0.55 * tear * (1 - zoomT)
+        -- Keep the glow clear of the top letterbox bar so it is never cut flat.
+        local roomAbove = math.max(4, (cy - c.bar * h) * 2 - 8)
+        v.sixGlow.Size = UDim2.fromOffset(glowS, math.clamp(slitH * 1.8, 4, roomAbove))
+        local glowA = 0.55 * tear * (1 - zoomT)
+        for _, layer in ipairs(v.sixGlowLayers) do
+            layer.BackgroundTransparency = 1 - glowA * 0.22
+        end
     end
 
     -- Ink: the pupil becomes the whole world
@@ -7041,10 +7057,13 @@ function X.bootDrawVoid(c)
 
     -- Information flood (builds after the name, peaks into the collapse)
     local floodVis = win(r, V.NAME + 0.25, 0.4) * vis
+    -- Rows that cross the title band step back while the name is on screen.
+    local titleOn = (r >= V.NAME and 1 or 0) * (1 - win(r, V.COLLAPSE - 0.1, 0.35))
     for _, f in ipairs(v.flood) do
         local x = 0.5 + f.dir * ((r * f.sp * 0.6 * (1 + 3 * collapse)) % 1 - 0.5) * 0.66
         f.label.Position = UDim2.fromScale(x, f.y)
-        f.label.TextTransparency = 1 - floodVis * (0.25 + 0.35 * collapse) * (v.negative and 0 or 1)
+        local band = (f.y > 0.58 and f.y < 0.86) and (1 - 0.9 * titleOn) or 1
+        f.label.TextTransparency = 1 - floodVis * band * (0.25 + 0.35 * collapse) * (v.negative and 0 or 1)
     end
 
     -- Time-stop tint + heartbeat on the ring
@@ -7101,7 +7120,11 @@ function X.bootDrawVoid(c)
     -- Name slam on a brush stroke
     local shown = (r >= V.NAME and 1 or 0) * (1 - win(r, V.COLLAPSE - 0.1, 0.35)) * vis
     local brushK = FX.outExpo((r - V.NAME + 0.04) / 0.25)
-    v.brush.Size = UDim2.new(1.15 * brushK, 0, 0, 120 * c.scale)
+    -- Tall enough that the cyan edge runs under "UNLIMITED VOID", not through it
+    -- (+10 px covers the -3 degree tilt across the text width).
+    local enBottom = 0.79 * h + (15 + 12) * 0.5
+    local brushH = math.max(120 * c.scale, 2 * (enBottom + 10 - 0.71 * h))
+    v.brush.Size = UDim2.new(1.15 * brushK, 0, 0, brushH)
     v.brush.BackgroundTransparency = 1 - 0.85 * shown * brushK
     v.brushEdge.BackgroundTransparency = 1 - 0.8 * shown * brushK
     local scale = lerp(2.4, 1, FX.outBack((r - V.NAME) / 0.35))
@@ -7501,7 +7524,16 @@ function X.bootDrawScreen(c)
     -- Skip button
     local skipGain = win(c.raw, 0.50, 0.25)
     local sideInset = math.max(24, math.floor(c.w * 0.06))
-    local bottomInset = math.max(28, math.floor(c.h * 0.05))
+    -- Sit fully inside the bottom letterbox bar when it is tall enough,
+    -- otherwise fully above it; never straddling its edge.
+    local barPx = c.bar * c.h
+    local skipH = o.skip.AbsoluteSize.Y > 0 and o.skip.AbsoluteSize.Y or 44
+    local bottomInset
+    if barPx >= skipH + 8 then
+        bottomInset = math.floor((barPx - skipH) * 0.5)
+    else
+        bottomInset = math.floor(barPx + math.max(12, c.h * 0.03))
+    end
     o.skip.Position = UDim2.new(1, -sideInset, 1, -bottomInset)
     o.skip.Visible = c.raw >= 0.50 and c.fade < 1
     o.skip.BackgroundTransparency = 1 - 0.25 * skipGain * live
