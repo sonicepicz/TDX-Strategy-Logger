@@ -5743,9 +5743,10 @@ FX.VOID = {
     ZOOM     = 0.70,  -- camera falls into the pupil
     OPEN     = 0.95,  -- inside the void: streams, glyphs, nebulae
     EYE      = 1.35,  -- cosmic eye opens over the accretion disk
-    NAME     = 1.95,  -- 無量空処 slam + flash + negative frames
-    COLLAPSE = 2.75,  -- everything is dragged into the eye
-    IMPACT   = 3.15,  -- eye pinches shut; the crystal's impact fires here
+    FREEZE   = 1.75,  -- time stops: a held breath before the name
+    NAME     = 2.10,  -- 無量空処 slam + flash + negative frames
+    COLLAPSE = 2.95,  -- everything is dragged into the eye
+    IMPACT   = 3.35,  -- eye pinches shut; the crystal's impact fires here
 }
 FX.VOIDTIERS = {
     high = {stream = 420, disk = 240, lines = 44},
@@ -6672,6 +6673,72 @@ function X.bootBuildVoid(o, tierName)
     v.pin = disc(v.layer, "Pinpoint", white, 0, 7, centre)
     v.pin.BackgroundTransparency = 1
 
+    -- Gargantua: the eye becomes a black hole. Front disk band (Doppler-bright on
+    -- the left) and the lensed back of the disk bent over the top and bottom.
+    local warmWhite, deepGold = Color3.fromRGB(255, 246, 225), Color3.fromRGB(255, 170, 70)
+    v.lens = frame(v.layer, {
+        Name = "LensedArc", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromOffset(0, 0), Rotation = -8, ZIndex = 4,
+    })
+    round(v.lens)
+    v.lensStroke = make("UIStroke", v.lens, {Color = warmWhite, Thickness = 8, Transparency = 1})
+    make("UIGradient", v.lensStroke, {
+        Rotation = 90,
+        Color = ColorSequence.new({ck(0, warmWhite), ck(0.5, deepGold), ck(1, deepGold)}),
+        Transparency = NumberSequence.new({nk(0, 0), nk(0.3, 0.25), nk(0.42, 1), nk(0.58, 1), nk(0.72, 0.5), nk(1, 0.35)}),
+    })
+    v.band = frame(v.layer, {
+        Name = "DiskBand", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        BackgroundColor3 = white, Rotation = -8, ZIndex = 6,
+    })
+    round(v.band)
+    make("UIGradient", v.band, {
+        Color = ColorSequence.new({ck(0, deepGold), ck(0.3, warmWhite), ck(0.5, white), ck(0.75, deepGold), ck(1, Color3.fromRGB(180, 80, 40))}),
+        Transparency = NumberSequence.new({nk(0, 1), nk(0.12, 0.35), nk(0.3, 0.02), nk(0.5, 0.1), nk(0.8, 0.45), nk(1, 1)}),
+    })
+    v.bandCore = frame(v.band, {
+        Name = "BandCore", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.new(1, 0, 0.18, 0), BackgroundColor3 = white, BackgroundTransparency = 1, ZIndex = 6,
+    })
+    make("UIGradient", v.bandCore, {Transparency = NumberSequence.new({nk(0, 1), nk(0.3, 0), nk(0.7, 0.4), nk(1, 1)})})
+
+    -- Information flood: endless rows of text pouring through the victim's mind
+    v.flood = {}
+    local floodChars = "無量空処領域展開術式∞ΣπλΩΔ∫01SEEFEELKNOWEVERYTHINGNOTHING"
+    local chars = {}
+    for _, cp in utf8.codes(floodChars) do chars[#chars + 1] = utf8.char(cp) end
+    for i = 1, 9 do
+        local parts = {}
+        for k = 1, 90 do parts[k] = chars[rng:NextInteger(1, #chars)] end
+        local lbl = make("TextLabel", v.layer, {
+            Name = "Flood" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.08 + (i - 1) * 0.105),
+            Size = UDim2.new(3, 0, 0, 18), BackgroundTransparency = 1,
+            Text = table.concat(parts, " "), Font = Enum.Font.Code, TextSize = 14,
+            TextColor3 = (i % 3 == 0) and C.violet or C.ice, TextTransparency = 1, ZIndex = 5,
+        })
+        v.flood[i] = {label = lbl, y = 0.08 + (i - 1) * 0.105, dir = (i % 2 == 0) and 1 or -1, sp = rng:NextNumber(0.5, 1.4)}
+    end
+
+    -- Time-stop tint (the held breath before the name)
+    v.freezeTint = frame(v.layer, {
+        Name = "FreezeTint", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(10, 14, 30), ZIndex = 7,
+    })
+
+    -- Domain barrier sealing in from the screen edges at the very start
+    v.barrier = frame(v.layer, {
+        Name = "Barrier", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromOffset(0, 0), ZIndex = 11,
+    })
+    round(v.barrier)
+    v.barrierStroke = make("UIStroke", v.barrier, {Color = Color3.new(0, 0, 0), Thickness = 0, Transparency = 0})
+    v.barrierRim = frame(v.layer, {
+        Name = "BarrierRim", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
+        Size = UDim2.fromOffset(0, 0), ZIndex = 11,
+    })
+    round(v.barrierRim)
+    v.barrierRimStroke = make("UIStroke", v.barrierRim, {Color = C.violet, Thickness = 2, Transparency = 1})
+
     -- Chromatic shockwaves at the name slam
     v.shocks = {}
     for i, col in ipairs({white, C.red, C.cyan}) do
@@ -6810,6 +6877,10 @@ function X.bootDrawVoid(c)
     local keep = 1 - collapse
     local inside = win(r, V.OPEN, 0.5)
     local pull = (0.25 + 1.4 * win(r, V.OPEN, 1.1) + 2.5 * burst + 6 * collapse) * (0.4 + 0.6 * rm)
+    -- Time stop: the world nearly freezes for a held breath before the name
+    local freeze = win(r, V.FREEZE, 0.08) * (1 - win(r, V.NAME - 0.02, 0.04))
+    local dts = dt * (1 - 0.97 * freeze)
+    if r >= V.FREEZE then X.bootCue("voidFreeze", "lock") end
 
     -- Cues (reuse the existing sound slots)
     if r >= V.SLIT then X.bootCue("voidSlit", "ignite") end
@@ -6872,8 +6943,8 @@ function X.bootDrawVoid(c)
     v.cam.FieldOfView = 75 + 25 * (1 - inside) - 12 * collapse
     v.cam.CFrame = CFrame.Angles(0, 0, r * 0.35 * rm + collapse * 2.2)
     for _, p in ipairs(v.stream) do
-        p.r -= dt * p.sp * pull * (0.35 + p.r)
-        p.a += dt * p.spin * pull / (p.r + 0.18)
+        p.r -= dts * p.sp * pull * (0.35 + p.r)
+        p.a += dts * p.spin * pull / (p.r + 0.18)
         if p.r < 0.02 then
             if collapse > 0 then
                 p.r = 0.02
@@ -6893,7 +6964,7 @@ function X.bootDrawVoid(c)
     local grow = FX.outExpo((r - V.EYE + 0.1) / 1.0) * (1 - 0.92 * collapse)
     local spinUp = (0.4 + 1.6 * win(r, V.OPEN, 1.2) + 3 * burst + 10 * collapse) * (0.4 + 0.6 * rm)
     for _, p in ipairs(v.disk) do
-        p.a += dt * spinUp * p.w
+        p.a += dts * spinUp * p.w
         local rr = math.max(0.05, p.r * grow)
         local pos = v.diskCF * Vector3.new(math.cos(p.a) * rr, 0, math.sin(p.a) * rr)
         local ahead = v.diskCF * Vector3.new(math.cos(p.a + 0.2) * rr, 0, math.sin(p.a + 0.2) * rr)
@@ -6903,7 +6974,7 @@ function X.bootDrawVoid(c)
 
     local linesVis = win(r, V.OPEN + 0.1, 0.4) * vis
     for _, l in ipairs(v.lines) do
-        l.d -= dt * l.sp * pull * 0.5
+        l.d -= dts * l.sp * pull * 0.5
         if l.d < 0.03 then
             if collapse > 0 then
                 l.d = 0
@@ -6922,8 +6993,8 @@ function X.bootDrawVoid(c)
 
     local glyphVis = win(r, V.OPEN + 0.2, 0.5) * vis
     for _, gl in ipairs(v.glyphs) do
-        gl.d -= dt * gl.sp * pull * 0.35
-        gl.a += dt * 0.6 * pull / (gl.d + 0.2)
+        gl.d -= dts * gl.sp * pull * 0.35
+        gl.a += dts * 0.6 * pull / (gl.d + 0.2)
         if gl.d < 0.04 then
             if collapse > 0 then
                 gl.d = 0
@@ -6957,6 +7028,41 @@ function X.bootDrawVoid(c)
     local pinS = 4 + 26 * FX.pulse01(pinT)
     v.pin.Size = UDim2.fromOffset(pinS, pinS)
     v.pin.BackgroundTransparency = 1 - FX.pulse01(pinT) * vis
+
+    -- Gargantua
+    local bh = win(r, V.EYE + 0.15, 0.45) * vis * (1 - collapse)
+    v.band.Size = UDim2.fromOffset(eyeS * 4.4, math.max(2, eyeS * 0.2))
+    v.band.Rotation = -8 + 1.5 * math.sin(r * 2.3) * rm
+    v.band.BackgroundTransparency = 1 - 0.95 * bh
+    v.bandCore.BackgroundTransparency = 1 - 0.8 * bh
+    v.lens.Size = UDim2.fromOffset(eyeS * 1.5, eyeS * 1.5)
+    v.lensStroke.Thickness = math.max(1, eyeS * 0.11)
+    v.lensStroke.Transparency = 1 - 0.9 * bh
+
+    -- Information flood (builds after the name, peaks into the collapse)
+    local floodVis = win(r, V.NAME + 0.25, 0.4) * vis
+    for _, f in ipairs(v.flood) do
+        local x = 0.5 + f.dir * ((r * f.sp * 0.6 * (1 + 3 * collapse)) % 1 - 0.5) * 0.66
+        f.label.Position = UDim2.fromScale(x, f.y)
+        f.label.TextTransparency = 1 - floodVis * (0.25 + 0.35 * collapse) * (v.negative and 0 or 1)
+    end
+
+    -- Time-stop tint + heartbeat on the ring
+    v.freezeTint.BackgroundTransparency = 1 - 0.45 * freeze * vis
+    v.eyeRing.Thickness += 3 * freeze * math.abs(math.sin(r * 22))
+
+    -- Domain barrier closing in from the edges, sealing us inside
+    local seal = FX.outExpo(r / 0.32)
+    local barrierOn = r < V.SLIT + 0.25
+    v.barrier.Visible, v.barrierRim.Visible = barrierOn, barrierOn
+    if barrierOn then
+        local barrierD = maxd * (2.4 - 2.0 * seal)
+        v.barrier.Size = UDim2.fromOffset(barrierD, barrierD)
+        v.barrierStroke.Thickness = maxd * 1.2
+        v.barrierStroke.Transparency = win(r, V.SLIT, 0.25)
+        v.barrierRim.Size = UDim2.fromOffset(barrierD, barrierD)
+        v.barrierRimStroke.Transparency = 1 - 0.8 * FX.pulse01(math.clamp(r / 0.4, 0, 1))
+    end
 
     -- Shockwaves
     for i, sh in ipairs(v.shocks) do
