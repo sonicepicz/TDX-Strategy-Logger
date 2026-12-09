@@ -6750,7 +6750,8 @@ function X.bootArisePrep(model, shadow)
         if d:IsA("BaseScript") or d:IsA("ModuleScript") or d:IsA("Sound") or d:IsA("ParticleEmitter")
             or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Light") or d:IsA("ForceField")
             or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") or d:IsA("BillboardGui")
-            or d:IsA("SurfaceGui") or d:IsA("Highlight") or d:IsA("Constraint") then
+            or d:IsA("SurfaceGui") or d:IsA("Highlight")
+            or (d:IsA("Constraint") and d.ClassName ~= "AnimationConstraint" and d.ClassName ~= "RigidConstraint") then
             pcall(function() d:Destroy() end)
         elseif shadow and (d:IsA("Decal") or d:IsA("Texture") or d:IsA("Clothing")
             or d:IsA("ShirtGraphic") or d:IsA("BodyColors") or d:IsA("SurfaceAppearance")) then
@@ -6836,10 +6837,47 @@ function X.bootAriseRig(m)
     local root = m:FindFirstChild("HumanoidRootPart") or m.PrimaryPart
     if not root then return nil end
     local motors = {}
+    -- 1) R15 from the body's rig attachments. Works whatever joint type the
+    --    avatar uses (Motor6D or the newer AnimationConstraint joints).
+    local R15 = {
+        LowerTorso = {"Root", "HumanoidRootPart", "RootRigAttachment"},
+        UpperTorso = {"Waist", "LowerTorso", "WaistRigAttachment"},
+        Head = {"Neck", "UpperTorso", "NeckRigAttachment"},
+        LeftUpperArm = {"LeftShoulder", "UpperTorso", "LeftShoulderRigAttachment"},
+        LeftLowerArm = {"LeftElbow", "LeftUpperArm", "LeftElbowRigAttachment"},
+        LeftHand = {"LeftWrist", "LeftLowerArm", "LeftWristRigAttachment"},
+        RightUpperArm = {"RightShoulder", "UpperTorso", "RightShoulderRigAttachment"},
+        RightLowerArm = {"RightElbow", "RightUpperArm", "RightElbowRigAttachment"},
+        RightHand = {"RightWrist", "RightLowerArm", "RightWristRigAttachment"},
+        LeftUpperLeg = {"LeftHip", "LowerTorso", "LeftHipRigAttachment"},
+        LeftLowerLeg = {"LeftKnee", "LeftUpperLeg", "LeftKneeRigAttachment"},
+        LeftFoot = {"LeftAnkle", "LeftLowerLeg", "LeftAnkleRigAttachment"},
+        RightUpperLeg = {"RightHip", "LowerTorso", "RightHipRigAttachment"},
+        RightLowerLeg = {"RightKnee", "RightUpperLeg", "RightKneeRigAttachment"},
+        RightFoot = {"RightAnkle", "RightLowerLeg", "RightAnkleRigAttachment"},
+    }
+    for p1Name, spec in pairs(R15) do
+        local p1, p0 = m:FindFirstChild(p1Name), m:FindFirstChild(spec[2])
+        local a1 = p1 and p1:IsA("BasePart") and p1:FindFirstChild(spec[3])
+        local a0 = p0 and p0:IsA("BasePart") and p0:FindFirstChild(spec[3])
+        if a0 and a1 and a0:IsA("Attachment") and a1:IsA("Attachment") then
+            motors[p1] = {name = spec[1], p0 = p0, p1 = p1, c0 = a0.CFrame, c1inv = a1.CFrame:Inverse()}
+        end
+    end
+    -- 2) Anything else (R6, extra parts): Motor6D, then AnimationConstraint.
     for _, d in ipairs(m:GetDescendants()) do
-        if d:IsA("Motor6D") and d.Part0 and d.Part1
+        if d:IsA("Motor6D") and d.Part0 and d.Part1 and not motors[d.Part1]
             and d.Part0:IsDescendantOf(m) and d.Part1:IsDescendantOf(m) then
             motors[d.Part1] = {name = d.Name, p0 = d.Part0, p1 = d.Part1, c0 = d.C0, c1inv = d.C1:Inverse()}
+        elseif d.ClassName == "AnimationConstraint" then
+            pcall(function()
+                local a0, a1 = d.Attachment0, d.Attachment1
+                local p0, p1 = a0 and a0.Parent, a1 and a1.Parent
+                if p0 and p1 and p0:IsA("BasePart") and p1:IsA("BasePart") and not motors[p1]
+                    and p0:IsDescendantOf(m) and p1:IsDescendantOf(m) then
+                    motors[p1] = {name = d.Name, p0 = p0, p1 = p1, c0 = a0.CFrame, c1inv = a1.CFrame:Inverse()}
+                end
+            end)
         end
     end
     local done, order = {[root] = true}, {}
@@ -6856,8 +6894,14 @@ function X.bootAriseRig(m)
     end
     local weldOf = {}
     for _, d in ipairs(m:GetDescendants()) do
-        if (d:IsA("JointInstance") and not d:IsA("Motor6D")) or d:IsA("WeldConstraint") then
-            local p0, p1 = d.Part0, d.Part1
+        if (d:IsA("JointInstance") and not d:IsA("Motor6D")) or d:IsA("WeldConstraint")
+            or d.ClassName == "RigidConstraint" then
+            local p0, p1
+            if d.ClassName == "RigidConstraint" then
+                pcall(function() p0, p1 = d.Attachment0.Parent, d.Attachment1.Parent end)
+            elseif not d:IsA("Motor6D") then
+                pcall(function() p0, p1 = d.Part0, d.Part1 end)
+            end
             if p0 and p1 then
                 if done[p0] and not done[p1] then weldOf[p1] = p0
                 elseif done[p1] and not done[p0] then weldOf[p0] = p1 end
@@ -6878,7 +6922,9 @@ function X.bootAriseRig(m)
         end
     end
     for _, d in ipairs(m:GetDescendants()) do
-        if d:IsA("JointInstance") or d:IsA("WeldConstraint") then pcall(function() d:Destroy() end) end
+        if d:IsA("JointInstance") or d:IsA("WeldConstraint") or d:IsA("Constraint") then
+            pcall(function() d:Destroy() end)
+        end
     end
     rig.animated = #order > 0
     return rig
@@ -6942,14 +6988,16 @@ function X.bootArisePoses(t, ph, variant)
         rHip = 0.95, lHip = 0.35, rKn = -1.4, lKn = -0.7,
     }
     P.hunch = {
-        waist = -0.4 + 0.05 * sin(t * 2.2 + ph), neck = -0.6,
-        rShX = 0.3 + 0.05 * sin(t * 2.2 + ph), lShX = 0.25, rShZ = 0.15, lShZ = -0.15,
+        waist = -0.35 + 0.08 * sin(t * 2.2 + ph), neck = -0.5, neckY = 0.35 * sin(t * 1.1 + ph),
+        waistY = 0.2 * sin(t * 1.1 + ph),
+        rShX = 0.3 + 0.1 * sin(t * 2.2 + ph), lShX = 0.25, rShZ = 0.35 + 0.15 * sin(t * 2.2 + ph),
+        lShZ = -0.35 - 0.15 * sin(t * 2.2 + ph + 1),
         rEl = 0.45, lEl = 0.4, rWr = 0.3, lWr = 0.3,
         rHip = 0.25, lHip = 0.15, rKn = -0.4, lKn = -0.3, rAn = 0.15, lAn = 0.15, drop = 0.04,
     }
     P.alert = {
         waist = -0.12 + 0.025 * sin(t * 2.2 + ph), neck = 0.1, neckY = 0.15 * sin(ph),
-        rShX = 0.12, lShX = 0.1, rShZ = 0.18, lShZ = -0.18, rEl = 0.35, lEl = 0.35,
+        rShX = 0.3, lShX = 0.3, rShZ = 0.6, lShZ = -0.6, rEl = 1.1, lEl = 1.1, rWr = 0.4, lWr = 0.4,
         rHip = 0.12, lHip = 0.05, rKn = -0.2, lKn = -0.12, drop = 0.015,
     }
     if variant == 1 then
@@ -6960,8 +7008,8 @@ function X.bootArisePoses(t, ph, variant)
         }
     else
         P.roar = {
-            waist = 0.2, neck = 0.38, rShX = 0.45, lShX = 0.45, rShZ = 0.95, lShZ = -0.95,
-            rEl = 1.25, lEl = 1.25, rWr = -0.4, lWr = -0.4,
+            waist = 0.25, neck = 0.45, rShX = 0.6, lShX = 0.6, rShZ = 1.6, lShZ = -1.6,
+            rEl = 0.9, lEl = 0.9, rWr = -0.4, lWr = -0.4,
             rHip = 0.2, lHip = -0.05, rHipZ = 0.18, lHipZ = -0.18, rKn = -0.4, lKn = -0.25, drop = 0.04,
         }
     end
@@ -6991,12 +7039,12 @@ function X.bootAriseMonarchPoses(t)
             rShZ = 0.14, lShZ = -0.14, rEl = 0.2, lEl = 0.2, rHip = 0.05, lHip = -0.05,
         },
         charge = {
-            waist = 0.0, neck = -0.05, waistY = 0.25, rShX = 0.8, rShZ = 0.45, rEl = 1.6, rWr = 0.4,
+            waist = 0.0, neck = -0.05, waistY = 0.35, rShX = 0.5, rShZ = 1.0, rEl = 2.0, rWr = 0.4,
             lShX = 0.15, lShZ = -0.25, lEl = 0.4, rHip = 0.1, lHip = -0.1, rKn = -0.15, drop = 0.01,
         },
         command = {
-            waist = 0.1, neck = 0.15, waistY = -0.12, rShX = 1.7, rShZ = 0.12, rEl = 0.05, rWr = -0.25,
-            lShX = 0.1, lShZ = -0.4, lEl = 0.35,
+            waist = 0.1, neck = 0.2, waistY = -0.15, rShX = 1.4, rShZ = 1.3, rEl = 0.05, rWr = -0.25,
+            lShX = 0.1, lShZ = -0.5, lEl = 0.35,
             rHip = 0.3, lHip = -0.15, rKn = -0.2, lKn = -0.1, drop = 0.015,
         },
     }
@@ -7181,6 +7229,11 @@ function X.bootBuildArise(o, tierName)
         end
     end
     a.monarch.isMonarch = true
+    local nAnim = 0
+    for _, sd in ipairs(a.soldiers) do if sd.rig and sd.rig.animated then nAnim += 1 end end
+    local diag = string.format("[TDX] Arise: %d of %d figures are animated (avatar joints found: %s)",
+        nAnim, #a.soldiers, tostring(a.monarch.rig and #a.monarch.rig.order or 0))
+    if nAnim == 0 then warn(diag) else print(diag) end
 
     -- Ground fog, black smoke, rising embers (2D, over the 3D stage)
     a.fog = {}
