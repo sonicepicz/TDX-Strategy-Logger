@@ -7133,8 +7133,8 @@ function X.bootBuildArise(o, tierName)
     end
 
     local rowsSpec = {
-        {n = 2, z = 1.0, sp = 7.0}, {n = 3, z = -3.0, sp = 4.4}, {n = 4, z = -7.0, sp = 4.1},
-        {n = 5, z = -11.0, sp = 3.9}, {n = 6, z = -15.0, sp = 3.7},
+        {n = 2, z = 0.5, sp = 9.0}, {n = 4, z = -3.5, sp = 4.6}, {n = 5, z = -7.5, sp = 4.4},
+        {n = 6, z = -11.5, sp = 4.2}, {n = 7, z = -15.5, sp = 4.0},
     }
     local slots = {}
     for ri, rs in ipairs(rowsSpec) do
@@ -7174,7 +7174,12 @@ function X.bootBuildArise(o, tierName)
     -- You, in front: your real avatar, standing from the start, eyes lit first
     local me = avatar or X.bootAriseDummy()
     X.bootArisePrep(me, avatar == nil)
-    a.monarch = soldier(me, 0, 5.0, 0, 1, -10, rgb(180, 140, 255), -0.18)
+    a.monarch = soldier(me, 0, 3.2, 0, 1, -10, rgb(180, 140, 255), -0.18)
+    for _, p in ipairs(me:GetDescendants()) do
+        if p:IsA("BasePart") and p.Name ~= "Eye" and p.Name ~= "EyeWisp" then
+            p.Color = p.Color:Lerp(rgb(20, 12, 40), 0.55)
+        end
+    end
     a.monarch.isMonarch = true
 
     -- Ground fog, black smoke, rising embers (2D, over the 3D stage)
@@ -7349,13 +7354,18 @@ function X.bootDrawArise(c)
     a.vp.ImageTransparency = 1 - sceneK * (1 - 0.9 * collapse)
     local push = win(r, 0, 3.0)
     local camShake = 0.22 * burst * (reduced and 0 or 1)
+    -- Frame the whole army on any screen shape: wide/short screens get a
+    -- wider field of view and a camera further back, so heads are never cut off.
+    local aspect = math.max(1, w / math.max(1, h))
+    local fovFit = math.clamp(46 + (aspect - 1.6) * 10, 46, 62)
+    local back = 4 + math.max(0, aspect - 1.6) * 3
     local low = 1 - win(r, A.EYES - 0.3, 0.6)
     local punch = FX.outExpo(math.clamp((r - A.NAME) / 0.25, 0, 1)) * (1 - collapseLin)
-    local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 2.2 - 1.1 * low + 0.25 * math.sin(t * 0.7) * rm,
-        15 - 3.5 * push - 2.0 * punch)
-    a.cam.CFrame = CFrame.lookAt(camPos, Vector3.new(0, 2.6 + 0.9 * low + 1.2 * collapse - 0.3 * punch, -4))
+    local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 4.2 - 1.2 * low + 0.2 * math.sin(t * 0.7) * rm,
+        19 + back - 3.0 * push - 1.2 * punch)
+    a.cam.CFrame = CFrame.lookAt(camPos, Vector3.new(0, 2.4 + 0.6 * low + 1.2 * collapse, -5))
         * CFrame.new(math.sin(r * 90) * camShake, math.cos(r * 77) * camShake, 0)
-    a.cam.FieldOfView = 50 - 5 * push - 4 * burst
+    a.cam.FieldOfView = fovFit - 3 * push - 3 * burst
 
     local sig = win(r, A.SIGIL, 0.55)
     local sigPulse = 1 + 0.8 * burst
