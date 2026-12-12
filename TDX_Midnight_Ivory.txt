@@ -1,4 +1,138 @@
 -- =============================================================================
+-- READ FIRST — NOTE TO ANY WRITER (human or AI)
+-- =============================================================================
+-- Every update to this script MUST add a patch-notes entry below before the
+-- file is handed back. This applies to William, Claude, and any other AI or
+-- person who edits it. No exceptions, however small the change.
+--
+--   • Add the new entry at the TOP of the PATCH NOTES list (newest first).
+--   • Format:  vX.Y  (YYYY-MM-DD)  — author
+--              then one line per change: what changed and why, plus anything
+--              the user should test or watch for.
+--   • Bump the version: X for big reworks, Y for fixes and small features.
+--   • Never delete or rewrite older entries; correct them with a new entry.
+--   • If you change behaviour described in the COMMENTARY section, update it.
+--   • Keep this note intact and at the very top of the file.
+--
+-- =============================================================================
+-- COMMENTARY — what this script is
+-- =============================================================================
+-- TDX Midnight + Ivory is a single client-side LocalScript for Roblox Tower
+-- Defense X. It builds a draggable control panel with two themes (MIDNIGHT
+-- and IVORY, with optional automatic switching) and drives four gameplay
+-- helpers from one shared Heartbeat worker:
+--
+--   • Upgrades     — upgrades the selected tower to a chosen path preset;
+--                    Auto mode upgrades newly placed towers on its own.
+--   • Placement    — places N towers of a chosen type around your character,
+--                    then upgrades each one to the chosen paths.
+--   • Targeting    — bulk-sets targeting modes (First/Last/Strongest/...)
+--                    by percentage or exact count, with coloured marks on
+--                    each tower; "Clear marks" removes those marks.
+--   • Simulation   — a fixture that exercises the upgrade logic without
+--                    firing any real purchase.
+--
+-- Safety contract: a request whose outcome is unknown is never re-sent;
+-- automation stops on input-state changes, missing cash or tower limits.
+-- Speed tuning lives in X.FAST (search for "X.FAST =").
+--
+-- =============================================================================
+-- NOTES FOR THE NEXT EDITOR (AI or human) — read before changing code
+-- =============================================================================
+-- Structure
+--   • ~11k lines. Search by name, do not scroll. Key anchors:
+--     "X.FAST ="            speed tuning (per-frame budget / step caps)
+--     "function X.sendUpgrade"   the ONLY real upgrade dispatch for the
+--                           selected-tower job (sim branch above it)
+--     "local function nextStep"  picks side + batch size for upgrades
+--     "local function advanceJobOnce" / "tickJob"  upgrade job state machine
+--     "function X.tickPlacement" placement state machine (scan -> place-wait
+--                           -> spawn-wait -> upgrade-next/-wait)
+--     "function X.tickTargetBatch" bulk targeting; "local function
+--                           tickTargeting" auto targeting (mode picker)
+--     "function X.handleCommand" + "dispatch = function"  button commands
+--     "connect(RunService.Heartbeat"  the single worker loop (bottom of file)
+--   • Most functions are `local function` and must be DEFINED ABOVE their
+--     first use. A forward reference to a local declared later is nil at
+--     runtime (this broke v2.0's cash reader). Prefer X.<name> for anything
+--     shared across distant sections.
+--   • Two themes (MIDNIGHT / IVORY) build SEPARATE views that share dispatch.
+--     A new in-panel button must be added in BOTH view builders (search
+--     "v.target, v.targetOutline = button" to see both). Buttons parented to
+--     `shell` (like the side Clear marks button) appear in both themes once.
+--
+-- Safety contract (do not weaken)
+--   • A request whose outcome is unknown is never re-sent; the code moves to
+--     an "uncertain" state and waits for the user. Keep that for any new
+--     remote you add.
+--   • Simulation mode must never reach a real remote. Every real call sits
+--     behind an X.sim.enabled check.
+--
+-- Game API assumptions (unverified across TDX builds)
+--   • TowerUpgradeRequest:FireServer(hash, path, count) buys `count` levels.
+--     Placement used it before v2.0; the selected-tower job uses it since
+--     v2.0/v2.2. If TDX changes it, upgrades break first. Check here.
+--   • Targeting is set by writing tower.QueryTypeIndex (0-based) and calling
+--     tower:_QueryTypeChanged(). Mode names come from CustomQueryOptions or
+--     X.targeting.baseModes. Healers / random-path towers have no modes.
+--   • X.selected() is API.UI.GetCurrentTower(); it returns nil when the tower
+--     menu is closed. Since v2.2, nil does NOT cancel an upgrade job.
+--
+-- Testing
+--   • Nothing here has an automated test. Use the in-panel Simulation mode
+--     for upgrade logic; placement and targeting can only be tested in a
+--     real match. Say plainly in the patch notes what was not tested.
+--
+-- =============================================================================
+-- PATCH NOTES (newest first)
+-- =============================================================================
+-- v2.3  (2026-12-12)  — Claude
+--   • Added "NOTES FOR THE NEXT EDITOR" above: where things live, the
+--     define-before-use trap, the two-theme button rule, the safety contract,
+--     game API assumptions and how to test. No code changes.
+--
+-- v2.2  (2026-12-12)  — Claude
+--   • Selected-tower upgrades (the 2-5 / 5-2 etc. preset buttons, manual and
+--     Auto) keep going when you close the tower's in-game menu. They stop only
+--     if you select a DIFFERENT tower, cancel, or a safety rule trips.
+--     Real upgrades are now always sent by tower hash (TowerUpgradeRequest),
+--     so the menu does not need to be open. Simulation is unchanged.
+--   • Auto targeting (the button below AUTO) no longer blind-cycles C. Each
+--     click steps: Off -> Strongest -> Weakest -> First -> Last -> Random ->
+--     Off. The chosen mode is set directly, once per tower, on the tower you
+--     select and on every tower you place after turning it on (towers that
+--     already existed are left alone unless you select them). Towers without
+--     that mode are skipped; an unknown result stops auto targeting.
+--     Changing the mode re-applies it to the tower you select next.
+--
+-- v2.1  (2026-12-12)  — Claude
+--   • Added commentary, patch notes and the standing note to writers above.
+--   • Fixed a mistake from v2.0 where the cash reader used by upgrades was
+--     declared out of order and could fail on load.
+--
+-- v2.0  (2026-12-12)  — Claude
+--   • Placement much faster: works through many candidate spots per frame on
+--     a time budget (X.FAST) and moves straight on when a placement or
+--     upgrade is confirmed instead of waiting a frame.
+--   • Tower-config lookups during placement are cached; the occupied-spot
+--     refresh runs every 1.0s instead of 0.6s.
+--   • Placement upgrades buy the largest affordable batch of levels in one
+--     request instead of dropping to one level when cash is short.
+--   • Selected-tower upgrades buy all remaining levels on a side in one
+--     request when affordable (TowerUpgradeRequest), else the largest
+--     affordable batch. TEST THIS FIRST in a match; if the game rejects it,
+--     revert X.sendUpgrade to one level per request (API.Upgrade:Fire).
+--   • Bulk targeting: up to 12 towers per frame, no fixed gap between them.
+--   • New "Clear marks" button on the panel's right edge. Clears every
+--     targeting / cycle highlight, including stray marks from older runs;
+--     hidden while the panel is collapsed.
+--   • Safety rules unchanged.
+--
+-- v1.x  (to 2026-12-01)  — earlier versions
+--   • Base panel, themes, upgrades, placement, bulk targeting, simulation.
+--     History before v2.0 was not recorded in patch-note form.
+--
+-- =============================================================================
 -- TDX / MIDNIGHT + IVORY
 -- =============================================================================
 -- Single LocalScript application for Tower Defense X client automation + UI.
@@ -34,6 +168,16 @@
 --     distance (air units), fallback to newest local tower of the same type.
 --   • Spawn wait 12s. Candidates pack near the character (footprint spacing),
 --     nearest-first.
+--
+-- Speed pass (2026-12-12)
+--   • Placement works through candidates on a per-frame time budget and moves
+--     straight on when a placement/upgrade confirms (no frame wait).
+--   • Placement upgrades buy the largest affordable batch of levels per request.
+--   • Selected-tower upgrades buy all remaining levels on a side in one request
+--     when affordable (TowerUpgradeRequest), else the largest affordable batch.
+--   • Bulk targeting: several towers per frame, no fixed gap.
+--   • "Clear marks" side button on the panel's right edge (also sweeps stray
+--     marks left by an older run).
 --
 -- Bulk targeting
 --   • Each mode has editable absolute count (#) and percentage (%).
@@ -301,6 +445,9 @@ local S = {
     outstanding = false,
     auto = false,
     targetAuto = false,
+    targetMode = "Strongest",   -- v2.2: mode applied by auto targeting
+    targetBaseline = {},        -- towers that existed when auto targeting turned on
+    targetScanAt = 0,
     collapsed = false,
     closing = false,
     connections = {},
@@ -3770,7 +3917,7 @@ function X.startTargetBatch()
     }
     target.job = job
     target.status = string.format(
-        "Preflight passed. Queued %d %s towers: %s. One request every 0.20s; no automatic retries.",
+        "Preflight passed. Queued %d %s towers: %s. Fast mode: several towers per frame; no automatic retries.",
         job.total, job.towerType, job.allocationSummary)
     message(target.status)
     X.event("Targeting batch queued", target.status)
@@ -3851,7 +3998,7 @@ function X.tickTargetBatch(_dt)
         job.failed = job.failed + 1
         job.processed = job.processed + 1
         job.nextIndex = job.nextIndex + 1
-        job.nextAt = now + 0.006
+        job.nextAt = now
         job.lastError = tostring(preflightFailure)
         target.status = string.format(
             "%d / %d  |  %s skipped  |  %d submitted  |  %d failed",
@@ -3866,7 +4013,7 @@ function X.tickTargetBatch(_dt)
         job.already = job.already + 1
         job.processed = job.processed + 1
         job.nextIndex = job.nextIndex + 1
-        job.nextAt = now + 0.006
+        job.nextAt = now
         target.status = string.format(
             "%d / %d  |  %s already set  |  %d submitted  |  %d failed",
             job.processed, job.total, item.mode, job.submitted, job.failed)
@@ -3885,7 +4032,7 @@ function X.tickTargetBatch(_dt)
         job.failed = job.failed + 1
         job.processed = job.processed + 1
         job.nextIndex = job.nextIndex + 1
-        job.nextAt = now + 0.006
+        job.nextAt = now
         job.lastError = tostring(assignFailure)
         target.status = "Local assignment failed before notification; tower skipped. "
             .. tostring(assignFailure)
@@ -3932,7 +4079,7 @@ function X.tickTargetBatch(_dt)
     job.submitted = job.submitted + 1
     job.processed = job.processed + 1
     job.nextIndex = job.nextIndex + 1
-    job.nextAt = now + 0.006
+    job.nextAt = now
     target.status = string.format(
         "%d / %d  |  %s request submitted  |  %d submitted  |  %d failed",
         job.processed, job.total, item.mode, job.submitted, job.failed)
@@ -4113,10 +4260,14 @@ function X.sendUpgrade(job, step)
         "Real dispatch blocked for simulation.")
     assert(API.Towers.GetTower(job.tower.Hash) == job.tower,
         "Real tower disappeared before dispatch.")
-    assert(API.UI.GetCurrentTower() == job.tower,
+    local selectedNow = API.UI.GetCurrentTower()
+    assert(selectedNow == job.tower or selectedNow == nil,
         "Real selection changed before dispatch.")
 
-    API.Upgrade:Fire(step.side, false)
+    -- v2.2: always target the tower by hash so the upgrade works with the
+    -- tower menu closed. One request buys the whole batch.
+    local count = math.max(1, math.floor(tonumber(step.count) or 1))
+    API.TowerUpgradeRequest:FireServer(job.tower.Hash, step.side, count)
 end
 
 local function current()
@@ -4213,20 +4364,45 @@ local function nextStep(tower, path)
         end
     end
 
-    if before + 1 > lh:GetMaxPossibleLevel(side) then
+    local maxLevel = lh:GetMaxPossibleLevel(side)
+    if before + 1 > maxLevel then
         return nil, "Path locked."
     end
 
-    local cost = lh:GetLevelUpgradeCost(side, 1,
-        tower.BuffHandler:GetDiscount(),
-        tower == X.sim.tower
-            and 1 or API.Game.GetTowerCostMultiplier(tower.Type),
-        tower:GetDynamicPriceScalingData())
+    local discount = tower.BuffHandler:GetDiscount()
+    local multiplier = tower == X.sim.tower
+        and 1 or API.Game.GetTowerCostMultiplier(tower.Type)
+    local scaling = tower:GetDynamicPriceScalingData()
+    local function price(count)
+        local value = lh:GetLevelUpgradeCost(side, count, discount, multiplier, scaling)
+        if type(value) ~= "number" or value ~= value or value < 0 or value == math.huge then
+            return nil
+        end
+        return value
+    end
 
-    if type(cost) ~= "number" or cost ~= cost or cost < 0 or cost == math.huge then
+    local cost = price(1)
+    if not cost then
         return nil, "Price unavailable."
     end
-    return {side = side, level = before + 1, cost = cost}
+
+    -- FAST: buy every remaining level on this side in one request when
+    -- affordable; otherwise the largest affordable batch (min 1).
+    -- Simulation stays single-level (its fixture prices ignore count).
+    local target = side == 1 and path.a or path.b
+    local wanted = math.max(1, math.min(target, maxLevel) - before)
+    local count = 1
+    if wanted > 1 and tower ~= X.sim.tower then
+        local balance = cash()
+        for tryN = wanted, 2, -1 do
+            local c = price(tryN)
+            if c and c <= balance then
+                count, cost = tryN, c
+                break
+            end
+        end
+    end
+    return {side = side, level = before + count, count = count, cost = cost}
 end
 
 local function finish(value, bad, state)
@@ -4292,7 +4468,11 @@ local function advanceJobOnce()
         return
     end
 
-    if X.selected() ~= tower and not job.cancelReason then
+    -- v2.2: closing the tower's in-game menu (selection = nil) no longer
+    -- stops the job; only selecting a DIFFERENT tower does.
+    local sel = X.selected()
+    local switched = sel ~= tower and (job.simulated or sel ~= nil)
+    if switched and not job.cancelReason then
         job.cancelReason = "Selection changed."
         X.event("Selection changed",
             "Selection changed; outstanding purchase must settle first.",
@@ -4352,6 +4532,7 @@ local function advanceJobOnce()
     local telemetry = S.upgradeTelemetry
     telemetry.current = X.levelText(tower)
     telemetry.next = string.format("Path %d -> %d", step.side, step.level)
+    -- (step.level may be several levels ahead when batch-buying.)
 
     local balance = cash()
     if balance < step.cost then
@@ -4362,9 +4543,12 @@ local function advanceJobOnce()
         return
     end
 
-    if X.selected() ~= tower then
-        finish("Selection changed.", false, "Selection changed")
-        return
+    do
+        local selNow = X.selected()
+        if selNow ~= tower and (job.simulated or selNow ~= nil) then
+            finish("Selection changed.", false, "Selection changed")
+            return
+        end
     end
 
     -- Register the request before invoking either dispatch branch.
@@ -4545,20 +4729,63 @@ local function tickAuto(dt)
     end
 end
 
-local function tickTargeting()
-    if not S.targetAuto or S.closing or S.uncertain or S.outstanding then return end
-    local tower = current()
-    if not tower or S.targeted[tower] or selectionProblem(tower) then return end
-    S.targeted[tower] = true
+-- v2.2: auto targeting sets the chosen mode (Strongest / Weakest / First /
+-- Last / Random) directly, once per tower: the tower you select, plus every
+-- tower you place after turning it on. No blind C cycling.
+local AUTO_TARGET_MODES = {"Strongest", "Weakest", "First", "Last", "Random"}
+X.AUTO_TARGET_MODES = AUTO_TARGET_MODES
 
+local function applyAutoTarget(tower)
+    S.targeted[tower] = true
     if X.sim.enabled then
         X.event("Simulation event",
             "Virtual targeting recorded; real Target API not called.", tower)
         return
     end
+    if not tower.OwnedByLocalPlayer then return end
+    if type(tower._QueryTypeChanged) ~= "function" then return end
+    local index, count = X.targetingModeIndex(tower, S.targetMode)
+    if index == nil or not count then return end -- tower has no such mode
+    local currentIndex = tonumber(tower.QueryTypeIndex)
+    if currentIndex and math.floor(currentIndex) % count == index then
+        pcall(X.markTargeted, tower, S.targetMode)
+        return
+    end
+    local okSet = pcall(function() tower.QueryTypeIndex = index end)
+    if not okSet then return end
+    local okNotify, failure = pcall(function() tower:_QueryTypeChanged() end)
+    if not okNotify then
+        -- Outcome unknown: stop instead of retrying.
+        S.targetAuto = false
+        message("Auto targeting stopped; one change had an unknown result. Check that tower in-game.", true)
+        warn("[TDX] Auto targeting notify failed: " .. tostring(failure))
+        return
+    end
+    pcall(X.markTargeted, tower, S.targetMode)
+end
 
-    API.Target:Fire()
-    pcall(X.markTargeted, tower, "Cycled")
+local function tickTargeting()
+    if not S.targetAuto or S.closing or S.uncertain or S.outstanding then return end
+    local tower = current()
+    if tower and not S.targeted[tower] and not selectionProblem(tower) then
+        applyAutoTarget(tower)
+        if not S.targetAuto then return end
+    end
+    local now = os.clock()
+    if now < S.targetScanAt then return end
+    S.targetScanAt = now + 0.2
+    if X.sim.enabled then return end
+    if workspace:GetAttribute("FPSMode") or API.Input.GetState() ~= "Normal" then return end
+    for _, item in pairs(X.towers()) do
+        if item and not S.targeted[item] and not S.targetBaseline[item]
+            and item.OwnedByLocalPlayer and X.exists(item) then
+            local okAlive, alive = pcall(function() return item:Alive() end)
+            if okAlive and alive then
+                applyAutoTarget(item)
+                if not S.targetAuto then return end
+            end
+        end
+    end
 end
 
 local function money(value)
@@ -4902,7 +5129,7 @@ local function renderView(v)
     set(v.cancel, "TextColor3", S.job and C.danger or C.muted)
 
     local autoText = S.auto and "Auto / On" or "Auto / Off"
-    local targetText = S.targetAuto and "Targeting / On - once per tower" or "Targeting / Off"
+    local targetText = S.targetAuto and ("Targeting / " .. tostring(S.targetMode)) or "Targeting / Off"
     set(v.auto, "Text", dark and string.upper(autoText) or autoText)
     set(v.target, "Text", dark and string.upper(targetText) or targetText)
     set(v.auto, "BackgroundColor3", S.auto and C.selected or C.surface)
@@ -5647,6 +5874,33 @@ connect(X.restoreButton.InputBegan, function(input)
     end
 end)
 
+-- Side button: clears targeting / cycle highlights from anywhere.
+X.sideClearMarks = make("TextButton", shell, {
+    Name = "SideClearMarks",
+    AnchorPoint = Vector2.new(0, 0),
+    Position = UDim2.new(1, 8, 0, 64),
+    Size = UDim2.fromOffset(46, 108),
+    BackgroundColor3 = palettes[T.current].surface,
+    BackgroundTransparency = 0.12,
+    BorderSizePixel = 0,
+    Text = "Clear\nmarks",
+    TextColor3 = palettes[T.current].text,
+    TextSize = 11,
+    TextWrapped = true,
+    Font = Enum.Font.GothamBold,
+    AutoButtonColor = true,
+    Active = true,
+    ZIndex = 40,
+})
+corner(X.sideClearMarks, 10)
+X.sideClearOutline = stroke(X.sideClearMarks, palettes[T.current].border, 0.2)
+
+connect(X.sideClearMarks.Activated, function()
+    if not S.alive then return end
+    pcall(X.handleCommand, "targetClearMarks")
+    pcall(render)
+end)
+
 connect(X.restoreButton.Activated, function()
     if S.alive and S.collapsed and not X.compactMoved then
         dispatch("collapse")
@@ -5690,6 +5944,11 @@ fit = function()
     end
 
     X.restoreButton.Visible = false
+    if X.sideClearMarks then
+        X.sideClearMarks.BackgroundColor3 = palettes[T.current].surface
+        X.sideClearMarks.TextColor3 = palettes[T.current].text
+        X.sideClearOutline.Color = palettes[T.current].border
+    end
     if X.compactVisibility then
         for object, visible in pairs(X.compactVisibility) do
             if object.Parent then object.Visible = visible end
@@ -5716,7 +5975,7 @@ fit = function()
     shellScale.Scale = scale
     shell.Size = UDim2.fromOffset(width, totalHeight)
     shell.Position = UDim2.fromOffset(
-        math.clamp(shell.Position.X.Offset, 0, math.max(0, size.X - width * scale)),
+        math.clamp(shell.Position.X.Offset, 0, math.max(0, size.X - (width + 56) * scale)),
         math.clamp(shell.Position.Y.Offset, 0,
             math.max(0, size.Y - totalHeight * scale - 7))
     )
@@ -10131,6 +10390,18 @@ local function placementTowerPosition(tower)
     return nil
 end
 
+X.towerConfigCache = X.towerConfigCache or {}
+local function placementCachedConfig(towerType)
+    local key = tostring(towerType)
+    local cached = X.towerConfigCache[key]
+    if cached == nil then
+        local ok, cfg = pcall(API.Resource.GetTowerConfig, towerType)
+        cached = (ok and type(cfg) == "table") and cfg or false
+        X.towerConfigCache[key] = cached
+    end
+    return cached or nil
+end
+
 function placementSyncOccupiedFromLive(defaultRadius)
     local p = X.placement
     table.clear(p.occupied)
@@ -10147,18 +10418,12 @@ function placementSyncOccupiedFromLive(defaultRadius)
             local pos = placementTowerPosition(tower)
             if pos then
                 local fp = defaultR
-                pcall(function()
-                    local cfg = API.Resource.GetTowerConfig(tower.Type)
-                    if cfg and cfg.Radius then
-                        fp = math.max(tonumber(cfg.Radius) or defaultR, 0.5)
-                    end
-                end)
+                local cfg = placementCachedConfig(tower.Type)
+                if cfg and cfg.Radius then
+                    fp = math.max(tonumber(cfg.Radius) or defaultR, 0.5)
+                end
                 placementRememberOccupied(pos, fp)
-                local kind = nil
-                pcall(function()
-                    local cfg = API.Resource.GetTowerConfig(tower.Type)
-                    if cfg then kind = cfg.PlacementType end
-                end)
+                local kind = cfg and cfg.PlacementType or nil
                 livePads[tower] = {
                     pos = pos,
                     radius = fp,
@@ -10229,6 +10494,13 @@ local function placementPruneAndSeedAfterConfirm(q, confirmedPos, confirmedRadiu
     q.candidates = keep
     q.candidateIndex = 1
 end
+
+-- FAST tuning: how much work the single worker may do per frame.
+X.FAST = {
+    frameBudget = 0.006,          -- seconds of work per frame per loop
+    placementStepsPerFrame = 48,  -- candidate probes / stage steps per frame
+    targetPerFrame = 12,          -- bulk-targeting towers per frame
+}
 
 -- Lightweight placement timing (optional diagnostics in status).
 X.placementMetrics = X.placementMetrics or {
@@ -10382,7 +10654,7 @@ function X.tickPlacement(_dt)
     end
     if q.stage == "scan" then
         local fp = tonumber(q.config.Radius) or 2
-        if not q._lastOccSync or os.clock() - q._lastOccSync > 0.6 then
+        if not q._lastOccSync or os.clock() - q._lastOccSync > 1.0 then
             pcall(placementSyncOccupiedFromLive, fp)
             q._lastOccSync = os.clock()
         end
@@ -10665,7 +10937,20 @@ function X.tickPlacement(_dt)
             local singleCost = q.tower.LevelHandler:GetLevelUpgradeCost(path, 1, discount, multiplier, dynamic)
             local levelsToBuy = levelsWanted
             if not wrapper.Stats:HasCash(upgradeCost) then
-                if singleCost and wrapper.Stats:HasCash(singleCost) then
+                -- FAST: largest affordable batch instead of dropping to 1.
+                local bestN = nil
+                for tryN = levelsWanted - 1, 2, -1 do
+                    local okC, c = pcall(function()
+                        return q.tower.LevelHandler:GetLevelUpgradeCost(path, tryN, discount, multiplier, dynamic)
+                    end)
+                    if okC and type(c) == "number" and wrapper.Stats:HasCash(c) then
+                        bestN, upgradeCost = tryN, c
+                        break
+                    end
+                end
+                if bestN then
+                    levelsToBuy = bestN
+                elseif singleCost and wrapper.Stats:HasCash(singleCost) then
                     levelsToBuy = 1
                     upgradeCost = singleCost
                 else
@@ -10818,6 +11103,22 @@ function X.handleCommand(command)
             count = count + 1
         end
         X.clearTargetMarks()
+        X.targetOutlineCount = 0
+        -- Also remove stray marks left by an earlier run of the panel.
+        pcall(function()
+            for _, item in ipairs(workspace:GetChildren()) do
+                if item.Name == "TDXTargetMarks" and item:IsA("Folder") then
+                    item:Destroy()
+                    count = count + 1
+                end
+            end
+            for _, item in ipairs(workspace:GetDescendants()) do
+                if item.Name == "TDXTargetOutline" and item:IsA("Highlight") then
+                    item:Destroy()
+                    count = count + 1
+                end
+            end
+        end)
         if count > 0 then
             X.targeting.status = string.format(
                 "Cleared %d targeting mark%s. Tower priority/mode in-game is unchanged.",
@@ -11017,9 +11318,29 @@ dispatch = function(command, argument)
                 message("Resolve the previous outcome before enabling targeting.", true)
                 return
             end
-            S.targetAuto = not S.targetAuto
+            -- v2.2: each click steps Off -> Strongest -> Weakest -> First
+            -- -> Last -> Random -> Off.
+            local order = X.AUTO_TARGET_MODES
+            if not S.targetAuto then
+                S.targetAuto = true
+                S.targetMode = order[1]
+                table.clear(S.targetBaseline)
+                for _, item in pairs(X.towers()) do
+                    S.targetBaseline[item] = true
+                end
+            else
+                local i = table.find(order, S.targetMode) or 0
+                if i >= #order then
+                    S.targetAuto = false
+                else
+                    S.targetMode = order[i + 1]
+                end
+            end
+            table.clear(S.targeted)
+            S.targetScanAt = 0
             message(S.targetAuto
-                and "Targeting: cycles C once per selected owned tower."
+                and ("Auto targeting: " .. S.targetMode
+                    .. " on the tower you select and every tower you place next.")
                 or "Automatic targeting disabled.")
         end
     end)
@@ -11040,7 +11361,7 @@ connect(UIS.InputChanged, function(input)
             math.clamp(
                 panelStart.X.Offset + delta.X,
                 0,
-                math.max(0, size.X - T.width * T.scale)
+                math.max(0, size.X - (T.width + (S.collapsed and 0 or 56)) * T.scale)
             ),
             math.clamp(
                 panelStart.Y.Offset + delta.Y,
@@ -11150,7 +11471,9 @@ connect(RunService.Heartbeat, function(dt)
                 warn("[TDX] " .. tostring(failure))
             end
 
-            for _ = 1, 10 do
+            -- FAST: time-budgeted inner loops (budget keeps frames smooth).
+            local budgetStart = os.clock()
+            for _ = 1, X.FAST.targetPerFrame do
                 if not X.targeting.job then break end
                 local batchOK, batchFailure = pcall(X.tickTargetBatch, dt)
                 if not batchOK then
@@ -11158,9 +11481,14 @@ connect(RunService.Heartbeat, function(dt)
                     warn("[TDX] Bulk targeting failed: " .. tostring(batchFailure))
                     break
                 end
+                if X.targeting.uncertain then break end
+                if os.clock() - budgetStart > X.FAST.frameBudget then break end
             end
-            for _ = 1, 6 do
-                if not X.placement.queue then break end
+            budgetStart = os.clock()
+            for _ = 1, X.FAST.placementStepsPerFrame do
+                local q0 = X.placement.queue
+                if not q0 then break end
+                local before = q0.stage
                 local placementOK, placementFailure = pcall(X.tickPlacement, dt)
                 if not placementOK then
                     local detail = tostring(placementFailure)
@@ -11168,10 +11496,15 @@ connect(RunService.Heartbeat, function(dt)
                     warn("[TDX] Automated placement failed: " .. detail)
                     break
                 end
-                local st = X.placement.queue and X.placement.queue.stage
-                if st == "place-wait" or st == "spawn-wait" or st == "upgrade-wait" or st == "upgrade-wait-cash" then
+                local q1 = X.placement.queue
+                local st = q1 and q1.stage
+                -- Only yield the frame when a wait stage made no progress;
+                -- a confirmation moves straight on to the next step.
+                if (st == "place-wait" or st == "spawn-wait" or st == "upgrade-wait" or st == "upgrade-wait-cash")
+                    and st == before and q1 == q0 then
                     break
                 end
+                if os.clock() - budgetStart > X.FAST.frameBudget then break end
             end
         end)
     elseif S.uncertain and not uncertainReadFailed and not S.busy then
