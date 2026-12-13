@@ -13,6 +13,46 @@
 --   • Never delete or rewrite older entries; correct them with a new entry.
 --   • If you change behaviour described in the COMMENTARY section, update it.
 --   • Keep this note intact and at the very top of the file.
+--   • Toggleable options: whenever you add, rename, remove or change the
+--     default of a setting the user can switch or tune by editing the file
+--     (true/false flags, timings, volumes, sound ids...), update the
+--     TOGGLEABLE OPTIONS list just below in the same edit: the setting's
+--     name, where it lives (a search anchor), its current default and one
+--     line on what it does. Keep this instruction in the note too.
+--
+-- =============================================================================
+-- TOGGLEABLE OPTIONS — switch or tune features here (search the anchor)
+-- =============================================================================
+-- Edit the value in the file, save, and re-run the script. Defaults shown.
+--
+-- Boss entrance — anchor "local BOSS_ENTRANCE ="
+--   Enabled = true          Boss entrance effect on/off.
+--   TestOnLoad = true       Plays a "TEST BOSS" preview once after loading.
+--                           Set to false once you've seen it.
+--   MiniBosses = true       Also show the effect for mini-bosses.
+--   HoldSeconds = 1.6       How long the boss name stays on screen.
+--   Dim = 0.55              How dark the screen gets (0 none, 1 black).
+--   CooldownSeconds = 6     Minimum gap between two entrances.
+--   Sound = nil             "rbxassetid://..." to play a sound; nil = silent.
+--   SoundVolume = 0.8       Volume of that sound.
+--   Tagline / MiniTagline   The small title above the name.
+--
+-- Themes — anchor "local THEME_SETTINGS ="
+--   Enabled = true          Theme system on/off.
+--   InitialTheme = "MIDNIGHT"   Starting theme: "MIDNIGHT" or "IVORY".
+--   Automatic = true        Switch between the themes on a timer.
+--   MidnightDuration = 30   Seconds on Midnight before switching.
+--   IvoryDuration = 30      Seconds on Ivory before switching.
+--   TransitionDuration = 2.2    Length of the sliced reveal, in seconds.
+--
+-- Speed — anchor "X.FAST ="
+--   frameBudget = 0.006     Seconds of work per frame; lower = smoother
+--                           game, slower automation.
+--   placementStepsPerFrame = 48   Placement steps per frame.
+--   targetPerFrame = 12     Towers retargeted per frame in bulk targeting.
+--
+-- Intro sounds — anchor "FX.SOUNDS ="
+--   Each entry is a sound id or nil (silent); volumes in "FX.SOUNDVOL =".
 --
 -- =============================================================================
 -- COMMENTARY — what this script is
@@ -31,6 +71,8 @@
 --                    each tower; "Clear marks" removes those marks.
 --   • Simulation   — a fixture that exercises the upgrade logic without
 --                    firing any real purchase.
+--   • Boss entrance — (v2.4) display only: dims the screen and shows a
+--                    boss's name when one spawns. Settings: BOSS_ENTRANCE.
 --
 -- Safety contract: a request whose outcome is unknown is never re-sent;
 -- automation stops on input-state changes, missing cash or tower limits.
@@ -86,6 +128,50 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v2.7  (2026-12-13)  — Claude
+--   • Added the TOGGLEABLE OPTIONS list near the top: every setting you can
+--     switch or tune by editing the file, with its search anchor, default
+--     and what it does. Added a rule to the READ FIRST note that anyone who
+--     adds or changes such a setting must update that list. No code changes.
+--
+-- v2.6  (2026-12-13)  — Claude
+--   • BOSS_ENTRANCE.TestOnLoad is now true, so a "TEST BOSS" entrance plays
+--     once, right after the intro and panel finish loading. It is only a
+--     preview; real boss detection still runs afterwards. Set it back to
+--     false once you have seen it.
+--
+-- v2.5  (2026-12-13)  — Claude
+--   • Boss entrance now uses TDX's own enemy list instead of guesses, taken
+--     from a decompile of the client: PlayerScripts.Client.GameClass.
+--     EnemyClass.GetEnemies() ({hash -> enemy}), and each enemy's IsBoss /
+--     IsMiniBoss flags (the same ones TDX uses for its boss health bar),
+--     DisplayName and HealthHandler:GetMaxHealth(). Corrects v2.4: the
+--     health-ratio guess, the "Boss in the name" check and the guessed
+--     module/folder names are gone.
+--   • Mini-bosses get the effect too with a "MINI-BOSS" tag
+--     (BOSS_ENTRANCE.MiniBosses = false turns that off). Fake enemies are
+--     skipped. When a boss and a mini-boss spawn together, the boss is shown.
+--   • If EnemyClass cannot be loaded, the effect turns itself off with one
+--     console warning. Still display only. Not yet tested in a live match.
+--
+-- v2.4  (2026-12-13)  — Claude
+--   • New: boss entrance effect. When a boss spawns, the screen dims for
+--     about two seconds, black bars slide in and the boss's name appears in
+--     big letters ("BOSS INCOMING" + name + max health), in the current
+--     theme's colours. Taps and clicks still go through to the game.
+--   • Display only: it reads enemies and never fires a remote or changes a
+--     tower, so the safety contract is untouched. Runs from the shared
+--     Heartbeat worker (X.tickBoss), scanning twice a second.
+--   • A boss is an enemy whose name contains "Boss", that carries an IsBoss
+--     flag, or whose max health is 8x the usual enemy's (after 5 ordinary
+--     enemies have been seen). Tune it in BOSS_ENTRANCE near the top.
+--   • UNVERIFIED: the script has never read enemies before, so where TDX
+--     keeps them is a guess (enemy module names / workspace folder names in
+--     BOSS_ENTRANCE). If no entrance ever plays on a boss wave, that list is
+--     the first thing to fix. Set TestOnLoad = true to preview the effect.
+--     Any error turns the feature off with a console warning; the rest of
+--     the panel keeps running. Not tested in a live match.
+--
 -- v2.3  (2026-12-12)  — Claude
 --   • Added "NOTES FOR THE NEXT EDITOR" above: where things live, the
 --     define-before-use trap, the two-theme button rule, the safety contract,
@@ -188,6 +274,26 @@
 --
 -- Reviewed statically; not runtime-tested inside every TDX build.
 -- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- Boss entrance effect (v2.4). When a boss spawns the screen dims briefly and
+-- its name appears in big letters. Display only; it never touches towers.
+-- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
+-- TDX uses to show its boss health bar.
+-- -----------------------------------------------------------------------------
+local BOSS_ENTRANCE = {
+    Enabled = true,
+    MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
+    TestOnLoad = true,       -- true = play a "TEST BOSS" preview once after load (set false after testing)
+    Tagline = "BOSS INCOMING",
+    MiniTagline = "MINI-BOSS",
+    HoldSeconds = 1.6,       -- how long the name stays fully on screen
+    Dim = 0.55,              -- 0 = no dimming, 1 = black screen
+    CooldownSeconds = 6,     -- at most one entrance per this many seconds
+    ScanInterval = 0.5,      -- seconds between enemy scans
+    Sound = nil,             -- e.g. "rbxassetid://..."; nil = silent
+    SoundVolume = 0.8,
+}
 
 -- -----------------------------------------------------------------------------
 -- Theme timing (seconds). Automatic alternates MIDNIGHT <-> IVORY.
@@ -10044,6 +10150,7 @@ cleanup = function(destroyGui)
     if X.placement.queue then X.placement.queue.stopRequested=true; X.placement.queue.stopReason="Panel closed; no further placement will be attempted." end
     pcall(API.Placement.HideTowerPreview)
     pcall(X.clearTargetMarks)
+    pcall(X.bossStop)
     S.alive, S.auto, S.targetAuto = false, false, false
     T.automatic = false
     dragInput = nil
@@ -11416,6 +11523,284 @@ connect(playerGui.ChildRemoved, function(item)
     end
 end)
 
+-- -----------------------------------------------------------------------------
+-- v2.4 Boss entrance effect (idea 74). Display only: reads enemies, never
+-- fires a remote, never changes towers. When a boss spawns the screen dims
+-- briefly and the boss's name slams in, in the current theme's colours.
+-- Settings: BOSS_ENTRANCE near the top of the file.
+-- -----------------------------------------------------------------------------
+X.boss = {
+    seen = {},            -- enemy hash -> true once looked at
+    lastShownAt = -math.huge,
+    scanAt = 0,
+    playing = nil,        -- the live overlay while an entrance is on screen
+    enemyClass = nil,     -- TDX's client EnemyClass module
+    loadTried = false,
+    tested = false,
+}
+
+-- Reads a value with pcall; returns nil on any error.
+local function bossTry(fn, ...)
+    local ok, value = pcall(fn, ...)
+    if ok then return value end
+    return nil
+end
+
+-- Loads TDX's client EnemyClass once (PlayerScripts.Client.GameClass.EnemyClass).
+-- EnemyClass.GetEnemies() returns {hash -> enemy}; each enemy has IsBoss,
+-- IsMiniBoss, DisplayName, Type, UniqueId and HealthHandler:GetMaxHealth().
+function X.bossEnemyClass()
+    local b = X.boss
+    if b.enemyClass or b.loadTried then return b.enemyClass end
+    b.loadTried = true
+    local ok, mod = pcall(function()
+        local client = player.PlayerScripts:FindFirstChild("Client")
+        local gameModule = client and client:FindFirstChild("GameClass")
+        local m = gameModule and gameModule:FindFirstChild("EnemyClass")
+        return m and require(m)
+    end)
+    if ok and type(mod) == "table" and type(mod.GetEnemies) == "function" then
+        b.enemyClass = mod
+    else
+        warn("[TDX] Boss entrance: EnemyClass not found; effect disabled.")
+        BOSS_ENTRANCE.Enabled = false
+    end
+    return b.enemyClass
+end
+
+-- Turns "GoldenKing_Boss" into "GOLDEN KING".
+function X.bossPrettyName(raw)
+    local s = tostring(raw or "")
+    s = s:gsub("[_%-]+", " ")
+    s = s:gsub("(%l)(%u)", "%1 %2")
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then s = "Unknown" end
+    return string.upper(s)
+end
+
+-- Plays the entrance: dim, letterbox bars, name slam, then fade out.
+function X.bossPlay(name, detail, tagline)
+    local b = X.boss
+    if b.playing then return end
+    local C = palettes[T.current] or palettes.MIDNIGHT
+    local cfg = BOSS_ENTRANCE
+    local reduced = bossTry(function()
+        return game:GetService("GuiService").ReducedMotionEnabled
+    end) == true
+
+    local overlay = Instance.new("ScreenGui")
+    overlay.Name = "TDXBossEntrance"
+    overlay.ResetOnSpawn = false
+    overlay.IgnoreGuiInset = true
+    overlay.DisplayOrder = gui.DisplayOrder + 5
+    overlay.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    b.playing = overlay
+
+    -- Nothing here takes input, so taps and clicks reach the game underneath.
+    local function layer(props)
+        props.Active = false
+        props.BorderSizePixel = 0
+        local f = make("Frame", overlay, props)
+        pcall(function() f.Interactable = false end)
+        return f
+    end
+
+    local dim = layer({
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 1,
+        ZIndex = 1,
+    })
+    local barTop = layer({
+        AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.fromScale(0, 0),
+        Size = UDim2.new(1, 0, 0.11, 0),
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        ZIndex = 2,
+    })
+    local barBottom = layer({
+        AnchorPoint = Vector2.new(0, 0),
+        Position = UDim2.fromScale(0, 1),
+        Size = UDim2.new(1, 0, 0.11, 0),
+        BackgroundColor3 = Color3.new(0, 0, 0),
+        ZIndex = 2,
+    })
+    local center = layer({
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.fromScale(0.5, 0.47),
+        Size = UDim2.fromScale(0.9, 0.3),
+        BackgroundTransparency = 1,
+        ZIndex = 3,
+    })
+    local scale = make("UIScale", center, {Scale = reduced and 1 or 1.35})
+
+    local function text(props)
+        props.BackgroundTransparency = 1
+        props.TextTransparency = 1
+        props.TextStrokeTransparency = 1
+        props.TextScaled = true
+        props.ZIndex = 4
+        local maxSize = props._max or 96
+        props._max = nil
+        local l = make("TextLabel", center, props)
+        make("UITextSizeConstraint", l, {MaxTextSize = maxSize, MinTextSize = 10})
+        return l
+    end
+    local tag = text({
+        Position = UDim2.fromScale(0, 0),
+        Size = UDim2.fromScale(1, 0.2),
+        Font = Enum.Font.GothamBold,
+        Text = tagline or cfg.Tagline,
+        TextColor3 = C.danger,
+        _max = 26,
+    })
+    local title = text({
+        Position = UDim2.fromScale(0, 0.2),
+        Size = UDim2.fromScale(1, 0.58),
+        Font = Enum.Font.GothamBlack,
+        Text = name,
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextStrokeColor3 = C.accent,
+    })
+    local rule = layer({
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.fromScale(0.5, 0.8),
+        Size = UDim2.new(0, 0, 0, 2),
+        BackgroundColor3 = C.accent,
+        ZIndex = 4,
+    })
+    rule.Parent = center
+    local sub = text({
+        Position = UDim2.fromScale(0, 0.84),
+        Size = UDim2.fromScale(1, 0.16),
+        Font = Enum.Font.GothamMedium,
+        Text = detail or "",
+        TextColor3 = Color3.fromRGB(220, 224, 235),
+        _max = 20,
+    })
+
+    overlay.Parent = playerGui
+
+    local inT = TweenInfo.new(reduced and 0.2 or 0.35, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+    local outT = TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+    local tweens = {}
+    local function go(obj, info, goal)
+        local tw = TweenService:Create(obj, info, goal)
+        tweens[#tweens + 1] = tw
+        tw:Play()
+        return tw
+    end
+
+    go(dim, inT, {BackgroundTransparency = 1 - cfg.Dim})
+    go(barTop, inT, {Position = UDim2.fromScale(0, 0.11)})
+    go(barBottom, inT, {Position = UDim2.fromScale(0, 0.89)})
+    go(scale, inT, {Scale = 1})
+    go(title, inT, {TextTransparency = 0, TextStrokeTransparency = 0.35})
+    go(tag, inT, {TextTransparency = 0})
+    go(sub, inT, {TextTransparency = 0.15})
+    go(rule, TweenInfo.new(0.6, Enum.EasingStyle.Quint, Enum.EasingDirection.Out),
+        {Size = UDim2.new(0.5, 0, 0, 2)})
+
+    if cfg.Sound then
+        pcall(function()
+            local snd = make("Sound", overlay, {SoundId = cfg.Sound, Volume = cfg.SoundVolume})
+            snd:Play()
+        end)
+    end
+
+    task.delay((reduced and 0.2 or 0.35) + cfg.HoldSeconds, function()
+        if b.playing ~= overlay or not overlay.Parent then return end
+        go(dim, outT, {BackgroundTransparency = 1})
+        go(barTop, outT, {Position = UDim2.fromScale(0, 0)})
+        go(barBottom, outT, {Position = UDim2.fromScale(0, 1)})
+        go(title, outT, {TextTransparency = 1, TextStrokeTransparency = 1})
+        go(tag, outT, {TextTransparency = 1})
+        go(sub, outT, {TextTransparency = 1})
+        go(rule, outT, {BackgroundTransparency = 1})
+        if not reduced then go(scale, outT, {Scale = 0.92}) end
+        task.delay(0.55, function()
+            if b.playing == overlay then b.playing = nil end
+            for _, tw in ipairs(tweens) do pcall(function() tw:Cancel() end) end
+            overlay:Destroy()
+        end)
+    end)
+end
+
+function X.bossStop()
+    local b = X.boss
+    local overlay = b.playing
+    b.playing = nil
+    if overlay then pcall(function() overlay:Destroy() end) end
+end
+
+local function bossHealthText(hp)
+    if not hp then return "" end
+    if hp >= 1e9 then return string.format("%.1fB HEALTH", hp / 1e9) end
+    if hp >= 1e6 then return string.format("%.1fM HEALTH", hp / 1e6) end
+    if hp >= 1e3 then return string.format("%.1fK HEALTH", hp / 1e3) end
+    return string.format("%d HEALTH", math.floor(hp))
+end
+
+-- Called from the shared Heartbeat worker. Read-only and throttled.
+function X.tickBoss()
+    local cfg = BOSS_ENTRANCE
+    if not cfg.Enabled or not S.alive or INTRO_ONLY then return end
+    if X.boot.active then return end
+    local b = X.boss
+    local now = os.clock()
+
+    if cfg.TestOnLoad and not b.tested then
+        b.tested = true
+        X.bossPlay("TEST BOSS", "Boss entrance preview", cfg.Tagline)
+        return
+    end
+
+    if now < b.scanAt then return end
+    b.scanAt = now + cfg.ScanInterval
+
+    local enemyClass = X.bossEnemyClass()
+    if not enemyClass then return end
+    local enemies = enemyClass.GetEnemies()
+    if type(enemies) ~= "table" then return end
+
+    local found, foundHP, foundMini, foundKey
+    for hash, e in pairs(enemies) do
+        if type(e) == "table" then
+            local key = hash
+            if not b.seen[key] then
+                -- Ordinary enemies are marked seen at once; a boss only once
+                -- its entrance has played, so one that spawns during the
+                -- cooldown still gets its turn.
+                local mini = e.IsMiniBoss == true and e.IsBoss ~= true
+                if (e.IsBoss == true or (mini and cfg.MiniBosses))
+                    and not e.IsFakeEnemy then
+                    local hp = bossTry(function() return e.HealthHandler:GetMaxHealth() end)
+                    if type(hp) ~= "number" then hp = 0 end
+                    -- A full boss beats a mini-boss; then the bigger one wins.
+                    if not found or (foundMini and not mini) or (foundMini == mini and hp > foundHP) then
+                        found, foundHP, foundMini, foundKey = e, hp, mini, key
+                    end
+                else
+                    b.seen[key] = true
+                end
+            end
+        end
+    end
+    -- Forget enemies that are gone so the table stays small.
+    for key in pairs(b.seen) do
+        if enemies[key] == nil then b.seen[key] = nil end
+    end
+
+    if found and now - b.lastShownAt >= cfg.CooldownSeconds and not b.playing then
+        b.lastShownAt = now
+        b.seen[foundKey] = true
+        local name = X.bossPrettyName(found.DisplayName or found.Type)
+        X.bossPlay(name, bossHealthText(foundHP > 0 and foundHP or nil),
+            foundMini and cfg.MiniTagline or cfg.Tagline)
+        X.event("Boss", (foundMini and "Mini-boss spawned: " or "Boss spawned: ") .. name)
+    end
+end
+
 local uiElapsed = 0.15
 local uncertainReadFailed = false
 presentationFailed = false
@@ -11536,6 +11921,16 @@ connect(RunService.Heartbeat, function(dt)
     end
 
     if not S.alive then return end
+
+    -- v2.4: boss entrance effect (display only, never fires a remote).
+    do
+        local bossOK, bossFailure = pcall(X.tickBoss)
+        if not bossOK then
+            BOSS_ENTRANCE.Enabled = false
+            pcall(X.bossStop)
+            warn("[TDX] Boss entrance turned off after an error: " .. tostring(bossFailure))
+        end
+    end
 
     local ok, failure = xpcall(function()
         X.tickQuality(dt)
