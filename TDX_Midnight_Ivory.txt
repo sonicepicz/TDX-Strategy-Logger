@@ -58,6 +58,11 @@
 --   STRETCH = 3.5       Storyboard stretch (1 = original ~3.3s; 3.5 ≈ 12s; 6 ≈ 20s).
 --   TEMPO = 0.55        Idle motion speed (breathing / sway / flicker); 1 = original.
 --
+-- Death replacement — anchor "local DEATH_REPLACEMENT ="
+--   Enabled = true      Rebuild owned towers after observed deaths.
+--   ShowPanel = true    Small status panel (Pause / Stop).
+--   PathOverrides = {}  Optional forced path targets per tower type.
+--
 -- =============================================================================
 -- COMMENTARY — what this script is
 -- =============================================================================
@@ -132,6 +137,14 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v2.9  (2026-12-16)  — Grok
+--   • Integrated Death Replacement: watches LocalPlayer towers for observed
+--     deaths (not sales), re-places at the death spot, restores path levels
+--     (or PathOverrides). Mini-panel Pause / Stop. Yields while Midnight
+--     placement, selected-tower upgrade, or uncertain states are active.
+--   • Safety: placement/upgrade unknown outcomes are not retried. Only owned
+--     towers. Not fully runtime-tested in every TDX build.
+--
 -- v2.8  (2026-12-16)  — Grok (Opus 5.5 Arise pacing)
 --   • Arise cutscene pacing: FX.ARISE.STRETCH (default 3.5 ≈ 12s) slows the
 --     whole shadow-army sequence while keeping slam flashes/shakes sharp in
@@ -307,6 +320,27 @@ local BOSS_ENTRANCE = {
     ScanInterval = 0.5,      -- seconds between enemy scans
     Sound = nil,             -- e.g. "rbxassetid://..."; nil = silent
     SoundVolume = 0.8,
+}
+
+-- -----------------------------------------------------------------------------
+-- Death replacement (v2.9). Rebuilds your towers after observed deaths and
+-- restores upgrade paths. Display + automation; respects safety (no retry on
+-- unknown network outcomes). Pause while placement/upgrade jobs are busy.
+-- -----------------------------------------------------------------------------
+local DEATH_REPLACEMENT = {
+    Enabled = true,          -- master switch; also Pause/Resume on the mini-panel
+    ShowPanel = true,        -- small floating status panel
+    PollInterval = 0.25,
+    PlacementRetryDelay = 3,
+    PlacementAckTimeout = 12,
+    UpgradeAckTimeout = 10,
+    UpgradeDelay = 0,
+    MatchDistance = 1.5,
+    -- Empty = restore last observed levels. Overrides only apply to replacements.
+    PathOverrides = {
+        -- ["Golden Juggernaut"] = {5, 2},
+        -- ["Ranger"] = {2, 5},
+    },
 }
 
 -- -----------------------------------------------------------------------------
@@ -10177,6 +10211,509 @@ function X.bootStart()
 end
 
 
+
+-- -----------------------------------------------------------------------------
+-- Death replacement (integrated). Uses shared API.*; does not start a second
+-- Heartbeat — observation is polled from the main worker; placement/upgrade
+-- waits run in a single spawned processor.
+-- -----------------------------------------------------------------------------
+X.death = {
+    tracked = {},
+    queue = {},
+    activeJob = nil,
+    enabled = DEATH_REPLACEMENT.Enabled == true,
+    panel = nil,
+    statusLabel = nil,
+    toggleBtn = nil,
+    elapsed = 0,
+    connections = {},
+    processorStarted = false,
+}
+
+local function deathMsg(text)
+    if X.death.statusLabel then
+        X.death.statusLabel.Text = tostring(text)
+    end
+end
+
+local function deathExists(tower)
+    return API.Towers.GetTower(tower.Hash) == tower
+end
+
+local function deathLevels(tower)
+    return tower.LevelHandler:GetLevelOnPath(1), tower.LevelHandler:GetLevelOnPath(2)
+end
+
+local function deathCash()
+    local owner = API.Players.GetLocalPlayerWrapper()
+    return owner and owner.Stats and owner.Stats:GetCash() or 0
+end
+
+local function deathFinite(n)
+    return type(n) == "number" and n == n and n > -math.huge and n < math.huge
+end
+
+local function deathBusy()
+    -- Do not compete with Midnight's own purchase pipelines.
+    if S.job or S.uncertain or S.outstanding then return true end
+    if X.placement.queue then return true end
+    if X.targeting.job or X.targeting.uncertain then return true end
+    if X.sim.enabled then return true end
+    return false
+end
+
+local function deathSnapshot(tower, inheritedTargets)
+    local a, b = deathLevels(tower)
+    local entry = X.death.tracked[tower]
+    local targets = inheritedTargets
+        or (entry and entry.restoreTargets)
+        or DEATH_REPLACEMENT.PathOverrides[tower.Type]
+    if targets then
+        a, b = targets[1], targets[2]
+    end
+    local orientation = tower.SpawnCFrame or tower.CFrame
+    local _, yaw = orientation:ToEulerAnglesYXZ()
+    return {
+        type = tower.Type,
+        position = tower:GetPosition(),
+        rotation = math.round(yaw / (math.pi / 4)) % 8,
+        aim = tower.ManualAimPosition,
+        targets = {a, b},
+    }
+end
+
+local function deathValidTargets(record)
+    local config = API.Resource.GetTowerConfig(record.type)
+    if not config then return false, "Missing tower config." end
+    local data = config.UpgradePathData
+    if not data or not data.Path1Data then return false, "Missing upgrade path data." end
+    local a, b = record.targets[1], record.targets[2]
+    if not deathFinite(a) or not deathFinite(b) or a < 0 or b < 0 or a % 1 ~= 0 or b % 1 ~= 0 then
+        return false, "Invalid target levels."
+    end
+    if a > #data.Path1Data or b > #(data.Path2Data or {}) then
+        return false, "Target levels exceed available paths."
+    end
+    if data.OnePathOnly and b ~= 0 then
+        return false, "Single-path tower has a path-2 target."
+    end
+    if data.PathLockLevel and a >= data.PathLockLevel and b >= data.PathLockLevel then
+        return false, "Target paths conflict."
+    end
+    return true
+end
+
+local function deathEnqueue(tower, record)
+    if record.queued then return end
+    record.queued = true
+    record.original = tower
+    record.nextAttempt = 0
+    table.insert(X.death.queue, record)
+    deathMsg(string.format("Death recorded: %s -> %d-%d.", record.type, record.targets[1], record.targets[2]))
+    X.event("Death", string.format("%s queued for replacement (%d-%d)", record.type, record.targets[1], record.targets[2]))
+end
+
+function X.deathObserve()
+    if not DEATH_REPLACEMENT.Enabled or INTRO_ONLY then return end
+    for _, tower in pairs(API.Towers.GetTowers()) do
+        if tower.OwnedByLocalPlayer then
+            local entry = X.death.tracked[tower]
+            if not entry then
+                X.death.tracked[tower] = {
+                    wasAlive = tower:Alive(),
+                    data = deathSnapshot(tower),
+                }
+            else
+                local alive = tower:Alive()
+                if alive and not entry.data.queued then
+                    entry.data = deathSnapshot(tower)
+                elseif entry.wasAlive and not alive then
+                    entry.data = deathSnapshot(tower)
+                    entry.deathObserved = true
+                    deathEnqueue(tower, entry.data)
+                end
+                entry.wasAlive = alive
+            end
+        end
+    end
+    for tower, entry in pairs(X.death.tracked) do
+        if not deathExists(tower) then
+            if not entry.deathObserved and entry.wasAlive and tower.IsAlive == false then
+                deathEnqueue(tower, entry.data)
+            end
+            X.death.tracked[tower] = nil
+        end
+    end
+end
+
+local function deathBindReplacement(record, tower)
+    local entry = X.death.tracked[tower]
+    local targets = {record.targets[1], record.targets[2]}
+    if not entry then
+        entry = {
+            wasAlive = true,
+            restoreTargets = targets,
+            data = deathSnapshot(tower, targets),
+        }
+        X.death.tracked[tower] = entry
+    else
+        entry.restoreTargets = targets
+        entry.data.targets = {targets[1], targets[2]}
+    end
+    for _, pending in ipairs(X.death.queue) do
+        if pending.original == tower then
+            pending.targets = {targets[1], targets[2]}
+        end
+    end
+end
+
+local function deathFinishRestoration(tower)
+    local entry = X.death.tracked[tower]
+    if entry and not entry.data.queued then
+        entry.restoreTargets = nil
+        entry.data = deathSnapshot(tower)
+    end
+end
+
+local function deathPlacementReady(record)
+    if deathBusy() then
+        return false, "Waiting for Midnight job/placement to finish."
+    end
+    local original = record.original
+    if original and deathExists(original) then
+        if original:Alive() then
+            return false, "Original tower recovered.", true
+        end
+        if original.CanRebuild or original:IsRebuilding() or original:IsReviving() then
+            return false, "Waiting for original tower rebuild/revival."
+        end
+    end
+    local config = API.Resource.GetTowerConfig(record.type)
+    local owner = API.Players.GetLocalPlayerWrapper()
+    if not config or not owner or not owner.Stats then
+        return false, "Waiting for player/config data."
+    end
+    local baseCost = config.UpgradePathData.BaseLevelData.Cost
+        * API.Game.GetTowerCostMultiplier(record.type)
+    if deathCash() < baseCost then
+        return false, "Waiting for placement cash: " .. record.type
+    end
+    if owner.Stats:MaxTowersReached() or owner:TowerTypeLimitReached(record.type) then
+        return false, "Waiting for tower capacity."
+    end
+    if config.PlacementType == API.Enums.PlacementTypes.Air
+        and not config.IgnoreAirPlacementLimit
+        and API.Towers.AirTowerLimitReached() then
+        return false, "Waiting for air tower capacity."
+    end
+    local okCheck, canPlace = pcall(function()
+        return API.PlacementHandler.Check(record.position, config)
+    end)
+    if okCheck and canPlace == false then
+        return false, "Waiting for the death location to become valid."
+    end
+    return true
+end
+
+local function deathFindReplacement(record, before)
+    local match = nil
+    for _, tower in pairs(API.Towers.GetTowers()) do
+        if not before[tower]
+            and tower.OwnedByLocalPlayer
+            and tower.Type == record.type
+            and tower:Alive()
+            and (tower:GetPosition() - record.position).Magnitude <= DEATH_REPLACEMENT.MatchDistance then
+            if match then
+                return nil, "Ambiguous replacement match."
+            end
+            match = tower
+        end
+    end
+    return match
+end
+
+local function deathNextUpgrade(tower, targets)
+    local lh = tower.LevelHandler
+    local a, b = deathLevels(tower)
+    if a > targets[1] or b > targets[2] then
+        return nil, "Tower exceeds target levels; cannot downgrade."
+    end
+    local major = targets[1] >= targets[2] and 1 or 2
+    for _, side in ipairs({3 - major, major}) do
+        local level = lh:GetLevelOnPath(side)
+        if level < targets[side] then
+            if level + 1 > lh:GetMaxPossibleLevel(side) then
+                return nil, "Upgrade path is locked."
+            end
+            return side
+        end
+    end
+    return nil
+end
+
+local function deathRestore(record, tower)
+    while S.alive and X.death.enabled do
+        if not deathExists(tower) or not tower:Alive() then
+            return "Replacement died/was removed; target remains saved."
+        end
+        local side, reason = deathNextUpgrade(tower, record.targets)
+        if not side then
+            if reason then return reason end
+            deathFinishRestoration(tower)
+            return string.format("Restored %s to %d-%d.", record.type, record.targets[1], record.targets[2])
+        end
+        if deathBusy() then
+            deathMsg("Paused replacement upgrades (another job is active).")
+            task.wait(0.25)
+            continue
+        end
+        if tower:IsRebuilding() or tower:IsReviving()
+            or (tower.AbilityHandler and not tower.AbilityHandler:CanUpgrade()) then
+            deathMsg("Waiting until replacement can upgrade.")
+            task.wait(0.5)
+            continue
+        end
+        local lh = tower.LevelHandler
+        local cost = lh:GetLevelUpgradeCost(
+            side, 1,
+            tower.BuffHandler:GetDiscount(),
+            API.Game.GetTowerCostMultiplier(tower.Type),
+            tower:GetDynamicPriceScalingData()
+        )
+        if not deathFinite(cost) or cost < 0 then
+            return "Invalid upgrade price; stopped."
+        end
+        if deathCash() < cost then
+            deathMsg(string.format("Waiting for cash: %s -> %d-%d.", record.type, record.targets[1], record.targets[2]))
+            task.wait(0.5)
+            continue
+        end
+        local expected = lh:GetLevelOnPath(side) + 1
+        deathMsg(string.format("%s: path %d to %d. Goal: %d-%d.", record.type, side, expected, record.targets[1], record.targets[2]))
+        API.TowerUpgradeRequest:FireServer(tower.Hash, side, 1)
+        local deadline = os.clock() + DEATH_REPLACEMENT.UpgradeAckTimeout
+        repeat
+            task.wait()
+        until not S.alive or not deathExists(tower) or not tower:Alive()
+            or lh:GetLevelOnPath(side) >= expected or os.clock() >= deadline
+        if not S.alive then return "Stopped." end
+        if not deathExists(tower) or not tower:Alive() then
+            return "Replacement died during upgrade; target remains saved."
+        end
+        if lh:GetLevelOnPath(side) < expected then
+            return "Upgrade outcome UNKNOWN; no automatic retry."
+        end
+        if DEATH_REPLACEMENT.UpgradeDelay > 0 then
+            task.wait(DEATH_REPLACEMENT.UpgradeDelay)
+        end
+    end
+    return "Stopped."
+end
+
+local function deathProcess(record)
+    if not S.alive or not X.death.enabled then
+        return "Stopped before placement."
+    end
+    if deathBusy() then
+        return "Deferred: another Midnight job is active."
+    end
+    local before = {}
+    for _, tower in pairs(API.Towers.GetTowers()) do
+        before[tower] = true
+    end
+    local token = os.clock()
+    local completed, callOK, accepted = false, false, nil
+    task.spawn(function()
+        callOK, accepted = pcall(function()
+            return API.PlaceTower:InvokeServer(
+                token, record.type, record.position, record.rotation, record.aim
+            )
+        end)
+        completed = true
+    end)
+    local deadline = os.clock() + DEATH_REPLACEMENT.PlacementAckTimeout
+    local tower
+    while S.alive and os.clock() < deadline do
+        local reason
+        tower, reason = deathFindReplacement(record, before)
+        if reason then return reason end
+        if tower then
+            deathBindReplacement(record, tower)
+            break
+        end
+        if completed then
+            if not callOK then
+                return "Placement call failed; outcome UNKNOWN. No retry."
+            end
+            if not accepted then
+                return "Placement was not accepted; job stopped."
+            end
+        end
+        task.wait(0.05)
+    end
+    if not S.alive then return "Stopped." end
+    if not tower then
+        return "No replacement confirmed; outcome UNKNOWN. No retry."
+    end
+    return deathRestore(record, tower)
+end
+
+function X.deathTick(dt)
+    if not DEATH_REPLACEMENT.Enabled or not S.alive or INTRO_ONLY then return end
+    X.death.elapsed += dt
+    if X.death.elapsed < (DEATH_REPLACEMENT.PollInterval or 0.25) then return end
+    X.death.elapsed = 0
+    X.deathObserve()
+end
+
+function X.deathCleanup()
+    X.death.enabled = false
+    for _, c in ipairs(X.death.connections) do
+        pcall(function() c:Disconnect() end)
+    end
+    table.clear(X.death.connections)
+    table.clear(X.death.queue)
+    table.clear(X.death.tracked)
+    X.death.activeJob = nil
+    if X.death.panel then
+        pcall(function() X.death.panel:Destroy() end)
+        X.death.panel = nil
+    end
+end
+
+function X.deathStart()
+    if not DEATH_REPLACEMENT.Enabled or INTRO_ONLY then return end
+    X.death.enabled = true
+
+    if DEATH_REPLACEMENT.ShowPanel and not X.death.panel then
+        local panelGui = Instance.new("ScreenGui")
+        panelGui.Name = "TDXDeathReplacement"
+        panelGui.ResetOnSpawn = false
+        panelGui.DisplayOrder = (gui and gui.DisplayOrder or 80) + 2
+        panelGui.Parent = playerGui
+        X.death.panel = panelGui
+
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.fromOffset(310, 145)
+        frame.Position = UDim2.new(1, -326, 0, 80)
+        frame.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
+        frame.BorderSizePixel = 0
+        frame.Parent = panelGui
+        Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+        local function mk(class, content, position, size, isBtn)
+            local object = Instance.new(class)
+            object.Position = position
+            object.Size = size
+            object.Text = content
+            object.Font = Enum.Font.Gotham
+            object.TextSize = 13
+            object.TextColor3 = Color3.fromRGB(235, 240, 255)
+            object.BackgroundColor3 = Color3.fromRGB(43, 58, 82)
+            object.BorderSizePixel = 0
+            object.Parent = frame
+            if isBtn then
+                Instance.new("UICorner", object).CornerRadius = UDim.new(0, 8)
+            end
+            return object
+        end
+
+        local title = mk("TextLabel", "DEATH REPLACEMENT", UDim2.fromOffset(10, 5), UDim2.fromOffset(290, 25))
+        title.BackgroundTransparency = 1
+        title.Font = Enum.Font.GothamBold
+        X.death.statusLabel = mk("TextLabel", "Watching your towers.", UDim2.fromOffset(12, 34), UDim2.fromOffset(286, 58))
+        X.death.statusLabel.BackgroundTransparency = 1
+        X.death.statusLabel.TextWrapped = true
+        X.death.statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+        X.death.statusLabel.TextYAlignment = Enum.TextYAlignment.Top
+
+        X.death.toggleBtn = mk("TextButton", "Pause", UDim2.fromOffset(12, 101), UDim2.fromOffset(135, 32), true)
+        local stopBtn = mk("TextButton", "Stop panel", UDim2.fromOffset(159, 101), UDim2.fromOffset(139, 32), true)
+
+        table.insert(X.death.connections, X.death.toggleBtn.Activated:Connect(function()
+            X.death.enabled = not X.death.enabled
+            X.death.toggleBtn.Text = X.death.enabled and "Pause" or "Resume"
+            deathMsg(X.death.enabled
+                and "Resumed. Watching and processing recorded deaths."
+                or "Paused. Deaths are still recorded; no new requests.")
+        end))
+        table.insert(X.death.connections, stopBtn.Activated:Connect(function()
+            DEATH_REPLACEMENT.Enabled = false
+            X.deathCleanup()
+        end))
+        table.insert(X.death.connections, panelGui.Destroying:Connect(function()
+            X.death.panel = nil
+        end))
+    end
+
+    if not X.death.processorStarted then
+        X.death.processorStarted = true
+        task.spawn(function()
+            while S.alive and DEATH_REPLACEMENT.Enabled do
+                task.wait(0.2)
+                if not S.alive then break end
+                if not X.death.enabled or X.death.activeJob or deathBusy() then
+                    continue
+                end
+                for index, record in ipairs(X.death.queue) do
+                    if os.clock() < (record.nextAttempt or 0) then
+                        continue
+                    end
+                    local ok, ready, reason, discard = pcall(function()
+                        local valid, invalidReason = deathValidTargets(record)
+                        if not valid then
+                            return false, invalidReason, true
+                        end
+                        return deathPlacementReady(record)
+                    end)
+                    if not ok then
+                        table.remove(X.death.queue, index)
+                        deathMsg("Preflight error; job stopped.")
+                        warn("[TDX Death] " .. tostring(ready))
+                        break
+                    end
+                    if discard then
+                        table.remove(X.death.queue, index)
+                        deathMsg(reason)
+                        break
+                    end
+                    if not ready then
+                        record.nextAttempt = os.clock() + DEATH_REPLACEMENT.PlacementRetryDelay
+                        deathMsg(reason)
+                        continue
+                    end
+                    if not S.alive or not X.death.enabled then break end
+                    table.remove(X.death.queue, index)
+                    X.death.activeJob = record
+                    local success, result = xpcall(function()
+                        return deathProcess(record)
+                    end, debug.traceback)
+                    X.death.activeJob = nil
+                    if S.alive then
+                        if success then
+                            deathMsg(result)
+                            -- Re-queue if deferred due to busy Midnight job
+                            if type(result) == "string" and result:find("Deferred") then
+                                record.queued = false
+                                record.nextAttempt = os.clock() + 1
+                                deathEnqueue(record.original, record)
+                            end
+                        else
+                            warn("[TDX Death] " .. tostring(result))
+                            deathMsg("Client error; job stopped. Check tower state.")
+                        end
+                    end
+                    break
+                end
+            end
+        end)
+    end
+
+    deathMsg("Watching your towers.")
+    print("[TDX] Death replacement active (owned towers only; no retry on unknown outcomes).")
+end
+
+
 cleanup = function(destroyGui)
     if not S.alive then return end
     X.bootDestroy()
@@ -10184,6 +10721,7 @@ cleanup = function(destroyGui)
     pcall(API.Placement.HideTowerPreview)
     pcall(X.clearTargetMarks)
     pcall(X.bossStop)
+    pcall(X.deathCleanup)
     S.alive, S.auto, S.targetAuto = false, false, false
     T.automatic = false
     dragInput = nil
@@ -11965,6 +12503,16 @@ connect(RunService.Heartbeat, function(dt)
         end
     end
 
+    -- v2.9: death replacement observation (processor runs in its own task).
+    do
+        local deathOK, deathFailure = pcall(X.deathTick, dt)
+        if not deathOK then
+            DEATH_REPLACEMENT.Enabled = false
+            pcall(X.deathCleanup)
+            warn("[TDX] Death replacement turned off after an error: " .. tostring(deathFailure))
+        end
+    end
+
     local ok, failure = xpcall(function()
         X.tickQuality(dt)
         tickTheme()
@@ -12031,5 +12579,6 @@ if S.alive then
     if not S.faulted then
         print("[TDX] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
+        pcall(X.deathStart)
     end
 end
