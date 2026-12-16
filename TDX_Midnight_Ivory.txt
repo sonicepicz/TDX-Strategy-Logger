@@ -54,6 +54,10 @@
 -- Intro sounds — anchor "FX.SOUNDS ="
 --   Each entry is a sound id or nil (silent); volumes in "FX.SOUNDVOL =".
 --
+-- Arise pacing — anchor "FX.ARISE ="
+--   STRETCH = 3.5       Storyboard stretch (1 = original ~3.3s; 3.5 ≈ 12s; 6 ≈ 20s).
+--   TEMPO = 0.55        Idle motion speed (breathing / sway / flicker); 1 = original.
+--
 -- =============================================================================
 -- COMMENTARY — what this script is
 -- =============================================================================
@@ -128,6 +132,16 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v2.8  (2026-12-16)  — Grok (Opus 5.5 Arise pacing)
+--   • Arise cutscene pacing: FX.ARISE.STRETCH (default 3.5 ≈ 12s) slows the
+--     whole shadow-army sequence while keeping slam flashes/shakes sharp in
+--     real time; TEMPO (0.55) slows idle sway/breathing. FX.ariseStretch()
+--     and FX.voidLead() keep the crystal handoff aligned.
+--   • Camera no longer hard-cuts to the hero shot; critically damped follow.
+--   • Softer claw jitter and looser body springs; slower reach/sink tremors.
+--   • Test: play Arise intro, confirm ~12s length, no camera pop on ARISE,
+--     and crystal/panel handoff still lines up. Not Studio-verified here.
+--
 -- v2.7  (2026-12-13)  — Claude
 --   • Added the TOGGLEABLE OPTIONS list near the top: every setting you can
 --     switch or tune by editing the file, with its search anchor, default
@@ -6247,6 +6261,8 @@ FX.ARISE = {
     FREEZE   = 1.80,  -- silence; "arise" is whispered
     NAME     = 2.10,  -- ARISE slam
     COLLAPSE = 2.95,  -- the army sinks; smoke is dragged into the gate
+    STRETCH  = 3.5,   -- 1 = original speed; 3.5 ≈ 12 s, 6 ≈ 20 s (storyboard stretch)
+    TEMPO    = 0.55,  -- speed of idle motion (breathing, flicker, sway); 1 = original
     -- Optional backdrop image behind the army ("rbxassetid://..."), tinted violet
     BACKDROP = nil,
 }
@@ -6267,9 +6283,14 @@ function FX.introKind()
     return (type(FX.INTRO) == "string" and string.lower(FX.INTRO) == "arise") and "arise" or "void"
 end
 
+function FX.ariseStretch()
+    return (FX.introKind() == "arise") and math.max(1, FX.ARISE.STRETCH or 1) or 1
+end
+
 function FX.voidLead()
     if not FX.VOID.ENABLED then return 0 end
-    return FX.VOID.IMPACT - 1.50 + (FX.VOID.PRE or 0)
+    -- Stretch the crystal handoff when Arise runs long so impact still lines up.
+    return FX.VOID.IMPACT * FX.ariseStretch() - 1.50 + (FX.VOID.PRE or 0)
 end
 
 function FX.tier()
@@ -7365,9 +7386,9 @@ function X.bootArisePoses(t, ph, variant)
     -- First beat of the emergence: both hands burst up out of the ground
     P.reach = {
         waist = -0.25, neck = 0.6, neckY = 0.2 * sin(ph),
-        rShX = 2.95 + 0.12 * sin(t * 11 + ph), lShX = 2.75 + 0.12 * sin(t * 11 + ph + 2),
+        rShX = 2.95 + 0.12 * sin(t * 6 + ph), lShX = 2.75 + 0.12 * sin(t * 6 + ph + 2),
         rShZ = 0.25, lShZ = -0.25,
-        rEl = 0.35 + 0.35 * sin(t * 13 + ph), lEl = 0.35 + 0.35 * sin(t * 13 + ph + 1.7),
+        rEl = 0.35 + 0.35 * sin(t * 7 + ph), lEl = 0.35 + 0.35 * sin(t * 7 + ph + 1.7),
         rWr = -0.4, lWr = -0.4,
         rHip = 0.5, lHip = 0.5, rKn = -0.9, lKn = -0.9,
     }
@@ -7411,7 +7432,7 @@ function X.bootArisePoses(t, ph, variant)
         rShX = 0.6, rShZ = 0.1, rEl = 1.05, lShX = 0.2, lShZ = -0.12, lEl = 0.25, drop = 0.24,
     }
     P.sink = {
-        waist = -0.15, neck = 0.45, rShX = 2.7 + 0.2 * sin(t * 12 + ph), lShX = 2.5 + 0.2 * sin(t * 12 + ph + 2),
+        waist = -0.15, neck = 0.45, rShX = 2.7 + 0.2 * sin(t * 6 + ph), lShX = 2.5 + 0.2 * sin(t * 6 + ph + 2),
         rShZ = 0.35, lShZ = -0.35, rEl = 0.3, lEl = 0.3,
         rHip = 0.6, lHip = 0.3, rKn = -0.9, lKn = -0.7, drop = 0.1,
     }
@@ -7862,7 +7883,10 @@ function X.bootDrawArise(c)
     local a = o.arise
     if not a then return end
     local A, V, win, lerp = FX.ARISE, FX.VOID, FX.win, FX.lerp
-    local r, rm = c.raw, c.rm
+    local stretch = FX.ariseStretch()
+    local raw = c.raw                                  -- real seconds: shakes, flicker, impact punch
+    local r = raw < 0 and raw or raw / stretch         -- storyboard time (pre-roll stays at real speed)
+    local rm = c.rm
     local reduced = rm < 1
 
     local vis = 1 - win(r, V.IMPACT - 0.02, 0.25)
@@ -7872,12 +7896,13 @@ function X.bootDrawArise(c)
     local w, h, maxd = c.w, c.h, c.maxDim
     local cx, cy = w * 0.5, h * FX.GEMSCREENY
     local unit = math.min(w, h)
-    local burst = FX.decay(r - A.NAME, 3)
+    local burst = FX.decay(r - A.NAME, 3)              -- slow glow swell (stretched)
+    local hit = FX.decay((r - A.NAME) * stretch, 3)    -- sharp punch for shake/flash (real time)
     local collapseLin = math.clamp((r - A.COLLAPSE) / (V.IMPACT - A.COLLAPSE), 0, 1)
-    local collapse = collapseLin * collapseLin * collapseLin
+    local collapse = collapseLin * collapseLin * (3 - 2 * collapseLin) * collapseLin -- softer start
     local keep = 1 - collapse
     local freeze = win(r, A.FREEZE, 0.08) * (1 - win(r, A.NAME - 0.02, 0.04))
-    local dts = c.dt * (1 - 0.97 * freeze)
+    local dts = c.dt * (A.TEMPO or 1) * (1 - 0.97 * freeze)
     a.t += dts
     local t = a.t
     local open = win(r, 0, 0.35)
@@ -7892,7 +7917,7 @@ function X.bootDrawArise(c)
     if r >= A.SIGIL then X.bootCue("ariseSigil", "ignite") end
     if r >= A.EYES then X.bootCue("ariseEyes", "whoosh") end
     if r >= A.FREEZE then X.bootCue("ariseFreeze", "lock") end
-    if r >= A.NAME - 2.75 / X.boot.pace then X.bootCue("ariseRiseFx", "rise") end
+    if r >= A.NAME - 2.75 / X.boot.pace / stretch then X.bootCue("ariseRiseFx", "rise") end
     if r >= A.NAME then
         X.bootCue("ariseName", "slam")
         X.bootCue("ariseVoice", "arise")
@@ -7951,7 +7976,6 @@ function X.bootDrawArise(c)
     -- 3D stage
     a.vp.ImageTransparency = 1 - sceneK * (1 - 0.9 * collapse)
     local push = win(r, 0, 3.0)
-    local camShake = 0.22 * burst * (reduced and 0 or 1)
     -- Frame the whole army on any screen shape: wide/short screens get a
     -- wider field of view and a camera further back, so heads are never cut off.
     local aspect = math.max(1, w / math.max(1, h))
@@ -7973,16 +7997,25 @@ function X.bootDrawArise(c)
     local closeFocus = headP:Lerp(hp, 0.55)
     local closePos = closeFocus + Vector3.new(-4.2 + 0.5 * math.sin(t * 0.8), 1.0, 11 - 1.2 * win(r, A.FREEZE, 0.3))
     -- Shot 3 (ARISE): snap back to a low hero shot, with a hard shake.
-    local hero = (r >= A.NAME - 0.04) and 1 or 0
+    local heroK = FX.outExpo(math.clamp((r - (A.NAME - 0.04)) / 0.12, 0, 1))
     local heroPos = Vector3.new(0.6 * math.sin(t * 0.6) * rm, 1.6 + 0.6 * collapseLin, 15 + back - 2.2 * punch)
     local heroLook = Vector3.new(0, 3.4 + 1.2 * collapse, -4)
-    local pos = camPos:Lerp(closePos, close)
-    local look = wideLook:Lerp(closeFocus, close)
-    if hero > 0 then pos, look = heroPos, heroLook end
-    a.cam.CFrame = CFrame.lookAt(pos, look)
-        * CFrame.new(math.sin(r * 90) * camShake * 1.6, math.cos(r * 77) * camShake * 1.6, 0)
-        * CFrame.Angles(0, 0, math.sin(r * 61) * 0.02 * burst * (reduced and 0 or 1))
-    a.cam.FieldOfView = lerp(fovFit - 3 * push, 44, close) - (hero > 0 and (6 * burst - 4) or 0)
+    local pos = camPos:Lerp(closePos, close):Lerp(heroPos, heroK)
+    local look = wideLook:Lerp(closeFocus, close):Lerp(heroLook, heroK)
+    local fov = lerp(lerp(fovFit - 3 * push, 44, close), fovFit - 6 * hit + 4, heroK)
+
+    -- Critically damped follow: fast during the slam whip, floaty otherwise
+    local camRate = (heroK > 0 and heroK < 1) and 16 or 3.5
+    local ca = 1 - math.exp(-c.dt * camRate)
+    a.camPos  = a.camPos  and a.camPos:Lerp(pos, ca) or pos
+    a.camLook = a.camLook and a.camLook:Lerp(look, ca) or look
+    a.camFov  = a.camFov  and lerp(a.camFov, fov, ca) or fov
+
+    local camShake = 0.22 * hit * (reduced and 0 or 1)
+    a.cam.CFrame = CFrame.lookAt(a.camPos, a.camLook)
+        * CFrame.new(math.sin(raw * 90) * camShake * 1.6, math.cos(raw * 77) * camShake * 1.6, 0)
+        * CFrame.Angles(0, 0, math.sin(raw * 61) * 0.02 * hit * (reduced and 0 or 1))
+    a.cam.FieldOfView = a.camFov
 
     local sig = win(r, A.SIGIL, 0.55)
     local sigPulse = 1 + 0.8 * burst
@@ -8059,15 +8092,15 @@ function X.bootDrawArise(c)
                 end
                 pose.neckY = (pose.neckY or 0) + toward * look
                 -- emergence jitter: shoulders twitch while clawing out
-                local claw = (kk > 0 and kk < 1) and 1 or 0
-                pose.waistY = (pose.waistY or 0) + 0.25 * math.sin(t * 17 + s.ph) * claw
+                local claw = math.sin(math.clamp(kk, 0, 1) * math.pi)
+                pose.waistY = (pose.waistY or 0) + 0.12 * math.sin(t * 9 + s.ph) * claw
             end
             -- Weight: follow the target pose with a damped spring. Snappier on
             -- the slam so the ARISE hit still lands on the frame.
             local since = r - A.NAME
-            local rate = (since >= -0.05 and since < 0.3) and 34 or (s.isMonarch and 13 or 16)
+            local rate = (since >= -0.05 and since < 0.3) and 22 or (s.isMonarch and 8 or 9)
             if reduced then rate = rate * 1.5 end
-            pose = ariseSmooth(s, pose, dts, rate)
+            pose = ariseSmooth(s, pose, c.dt, rate)   -- springs use real dt, not frozen/tempo clock
             local drop = (pose.drop or 0) * (s.height or 5)
             X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, walkZ) * CFrame.Angles(lean + sway, 0, 0), pose)
             if s.isMonarch then
@@ -8334,12 +8367,12 @@ function X.bootDrawArise(c)
     a.title.TextTransparency = 1 - shown
     a.title.TextStrokeTransparency = 1 - shown * 0.4
     a.titleStroke.Transparency = 1 - shown * 0.8
-    local off = (4 + 16 * burst) * (reduced and 0.3 or 1)
-    local jitter = reduced and 0 or (math.sin(r * 131) * 3 * burst)
+    local jitter = reduced and 0 or (math.sin(raw * 131) * 3 * hit)
+    local off = (4 + 16 * hit) * (reduced and 0.3 or 1)
     a.titleBlue.Position = UDim2.new(0.5, -off + jitter, 0.70, 0)
     a.titleViolet.Position = UDim2.new(0.5, off - jitter, 0.70, 0)
-    a.titleBlue.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
-    a.titleViolet.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
+    a.titleBlue.TextTransparency = 1 - shown * (0.25 + 0.6 * hit)
+    a.titleViolet.TextTransparency = 1 - shown * (0.25 + 0.6 * hit)
     a.subJp.TextTransparency = 1 - shown * win(r, A.NAME + 0.12, 0.3)
     a.subEn.TextTransparency = 1 - 0.85 * shown * win(r, A.NAME + 0.22, 0.3)
 
@@ -8349,16 +8382,16 @@ function X.bootDrawArise(c)
     a.pin.Size = UDim2.fromOffset(pinS, pinS)
     a.pin.BackgroundTransparency = 1 - FX.pulse01(pinT) * vis
 
-    -- Shadow pulse right after the slam, then the flash
+    -- Shadow pulse right after the slam, then the flash (real-time punch)
     local since = r - A.NAME
-    local pulse = not reduced and (since >= 0.04 and since < 0.10)
+    local pulse = not reduced and (since * stretch >= 0.04 and since * stretch < 0.10)
     a.dark.BackgroundTransparency = pulse and 0.15 or (1 - 0.55 * freeze * vis)
-    local slamFlash = 0.45 * FX.decay(since, 9)
-    local openFlash = 0.25 * FX.decay(r, 10)
+    local slamFlash = 0.45 * FX.decay(since * stretch, 9)
+    local openFlash = 0.25 * FX.decay(raw, 10)
     a.flash.BackgroundTransparency = 1 - math.clamp(slamFlash + openFlash, 0, 0.85) * rm * vis
 
-    local shake = (12 * burst + 12 * collapse) * (reduced and 0 or 1)
-    a.layer.Position = UDim2.fromOffset(math.sin(r * 97) * shake, math.cos(r * 83) * shake)
+    local shake = (12 * hit + 8 * collapse) * (reduced and 0 or 1)
+    a.layer.Position = UDim2.fromOffset(math.sin(raw * 97) * shake, math.cos(raw * 83) * shake)
 end
 
 -- Real game state for the information overload. Every read is guarded; any
