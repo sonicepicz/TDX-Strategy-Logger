@@ -63,6 +63,14 @@
 --   ShowPanel = true    Small status panel (Pause / Stop).
 --   PathOverrides = {}  Optional forced path targets per tower type.
 --
+-- Match recorder — anchor "local RECORDER ="
+--   Enabled = true          Recorder on/off.
+--   File = "TDXRecording.json"   Save file name (executor workspace).
+--   Speed = 1               Playback speed multiplier.
+--   PlaceRetrySeconds = 60  How long a placement waits for cash.
+--   RecordTargeting = true  Also record targeting changes.
+--   ShowPanel = true        Small REC/STOP/PLAY/PAUSE/SAVE/LOAD panel.
+--
 -- =============================================================================
 -- COMMENTARY — what this script is
 -- =============================================================================
@@ -137,6 +145,17 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v3.0  (2026-12-18)  — Claude / Grok integrate
+--   • New: Match Recorder (anchor "local RECORDER ="). Records place, upgrade,
+--     sell, rotate, retarget, ability, swap, skip-vote and targeting with
+--     timestamps; saves to JSON and plays back in order.
+--   • Recording watches outgoing requests (needs hookmetamethod), so it also
+--     records the script's own automation. Towers are remapped by slot.
+--   • Safety: placement retries only on a known failure (up to 60s for cash);
+--     upgrade/sell/skip are fire-once and never re-sent. Blocked in Simulation.
+--   • NOT TESTED in a live match. Watch: placement timestamp argument,
+--     upgrades firing before cash is available, rotate's third argument.
+--
 -- v2.9  (2026-12-16)  — Grok
 --   • Integrated Death Replacement: watches LocalPlayer towers for observed
 --     deaths (not sales), re-places at the death spot, restores path levels
@@ -12399,6 +12418,409 @@ end
 -- One heartbeat owns gameplay progression, display sampling, and the reveal.
 -- Theme animation never starts another gameplay worker.
 -- Single worker: gameplay progression, then UI sample/render, then theme.
+
+-- =============================================================================
+-- MATCH RECORDER (v3.0) — records your actions and plays them back
+-- =============================================================================
+local RECORDER = {
+    Enabled = true,
+    File = "TDXRecording.json",   -- saved in the executor's workspace folder
+    Speed = 1,                     -- playback speed (2 = twice as fast)
+    PlaceRetrySeconds = 60,        -- how long a placement waits for cash
+    RecordTargeting = true,        -- also record targeting changes
+    ShowPanel = true,
+}
+
+if RECORDER.Enabled and not INTRO_ONLY then
+    local HttpService = game:GetService("HttpService")
+    local RS = game:GetService("ReplicatedStorage")
+    local LP = player
+
+    local R = {
+        state = "idle",
+        events = {},
+        t0 = 0,
+        replaying = false,
+        slotOf = {},
+        slotCount = 0,
+        live = {},
+        status = "Idle",
+        lastQuery = {},
+        paused = false,
+    }
+    X.recorder = R
+
+    local KINDS = {
+        PlaceTower = "place",
+        TowerUpgradeRequest = "upgrade",
+        SellTower = "sell",
+        RotateTower = "rotate",
+        RetargetTower = "retarget",
+        TowerUseAbilityRequest = "ability",
+        SkipWaveVoteCast = "skip",
+        TowerSwapWeaponRequest = "swap",
+    }
+    local HASHFIRST = {
+        upgrade = true, sell = true, rotate = true,
+        retarget = true, ability = true, swap = true,
+    }
+
+    local remoteKind, remoteByKind = {}, {}
+    local folder = RS:FindFirstChild("Remotes")
+    for name, kind in pairs(KINDS) do
+        local r = folder and folder:FindFirstChild(name)
+        if r then
+            remoteKind[r] = kind
+            remoteByKind[kind] = r
+        end
+    end
+
+    local function enc(v)
+        local t = typeof(v)
+        if t == "Vector3" then return { v3 = { v.X, v.Y, v.Z } } end
+        if t == "CFrame" then return { cf = { v:GetComponents() } } end
+        if t == "table" then
+            if #v > 0 then
+                local a = {}
+                for i = 1, #v do a[i] = enc(v[i]) end
+                return { arr = a }
+            end
+            local o = {}
+            for k, x in pairs(v) do o[tostring(k)] = enc(x) end
+            return { map = o }
+        end
+        if t == "Instance" then return nil end
+        return v
+    end
+
+    local function dec(v)
+        if type(v) ~= "table" then return v end
+        if v.v3 then return Vector3.new(v.v3[1], v.v3[2], v.v3[3]) end
+        if v.cf then return CFrame.new(unpack(v.cf)) end
+        if v.arr then
+            local a = {}
+            for i, x in ipairs(v.arr) do a[i] = dec(x) end
+            return a
+        end
+        if v.map then
+            local o = {}
+            for k, x in pairs(v.map) do o[tonumber(k) or k] = dec(x) end
+            return o
+        end
+        return v
+    end
+
+    local function towerList()
+        local ok, t = pcall(function() return API.Towers.GetTowers() end)
+        return (ok and t) or {}
+    end
+
+    local function hashSet()
+        local s = {}
+        for _, tw in pairs(towerList()) do
+            if tw.Hash then s[tw.Hash] = true end
+        end
+        return s
+    end
+
+    local function findNewHash(before, timeout)
+        local deadline = os.clock() + (timeout or 3)
+        repeat
+            for _, tw in pairs(towerList()) do
+                if tw.Hash and not before[tw.Hash] then
+                    return tw.Hash
+                end
+            end
+            task.wait(0.1)
+        until os.clock() > deadline
+        return nil
+    end
+
+    local function towerByHash(h)
+        for _, tw in pairs(towerList()) do
+            if tw.Hash == h then return tw end
+        end
+        return nil
+    end
+
+    local function push(e)
+        e.t = os.clock() - R.t0
+        table.insert(R.events, e)
+        R.status = ("REC %d actions"):format(#R.events)
+    end
+
+    function R.capture(kind, args, before)
+        local e = { k = kind }
+        if HASHFIRST[kind] then
+            local slot = R.slotOf[args[1]]
+            if not slot then return end -- tower placed before recording began
+            e.s = slot
+            local rest = {}
+            for i = 2, args.n do rest[i - 1] = enc(args[i]) end
+            e.a = rest
+            if kind == "sell" then R.slotOf[args[1]] = nil end
+        elseif kind == "place" then
+            local a = {}
+            for i = 1, args.n do a[i] = enc(args[i]) end
+            e.a = a
+            R.slotCount += 1
+            e.s = R.slotCount
+            task.spawn(function()
+                local h = findNewHash(before, 4)
+                if h then
+                    R.slotOf[h] = e.s
+                else
+                    e.failed = true
+                end
+            end)
+        else
+            e.a = { enc(args[1]) }
+        end
+        push(e)
+    end
+
+    local hooked = false
+    if hookmetamethod and getnamecallmethod then
+        local old
+        old = hookmetamethod(game, "namecall", function(self, ...)
+            local kind = remoteKind[self]
+            if kind and R.state == "recording" and not R.replaying then
+                local m = getnamecallmethod()
+                if m == "FireServer" or m == "InvokeServer" then
+                    local args = table.pack(...)
+                    local before = (kind == "place") and hashSet() or nil
+                    task.spawn(R.capture, kind, args, before)
+                end
+            end
+            return old(self, ...)
+        end)
+        hooked = true
+    end
+
+    task.spawn(function()
+        while S.alive do
+            task.wait(0.5)
+            if R.state == "recording" and RECORDER.RecordTargeting then
+                for h, slot in pairs(R.slotOf) do
+                    local tw = towerByHash(h)
+                    local q = tw and tw.QueryTypeIndex
+                    if q ~= nil and R.lastQuery[h] ~= q then
+                        if R.lastQuery[h] ~= nil then
+                            push({ k = "target", s = slot, q = q })
+                        end
+                        R.lastQuery[h] = q
+                    end
+                end
+            end
+        end
+    end)
+
+    function R.record()
+        if not hooked then
+            R.status = "Needs hookmetamethod (executor)"
+            return
+        end
+        R.events, R.slotOf, R.slotCount, R.lastQuery = {}, {}, 0, {}
+        R.t0 = os.clock()
+        R.state = "recording"
+        R.status = "REC 0 actions"
+    end
+
+    local function exec(e)
+        local args = {}
+        for i, v in ipairs(e.a or {}) do args[i] = dec(v) end
+        local r = remoteByKind[e.k]
+        if e.k == "place" then
+            if e.failed or not r then return end
+            local deadline = os.clock() + RECORDER.PlaceRetrySeconds
+            while R.state == "playing" and os.clock() < deadline do
+                if type(args[1]) == "number" then
+                    args[1] = workspace:GetServerTimeNow()
+                end
+                local before = hashSet()
+                local ok, res = pcall(function()
+                    return r:InvokeServer(unpack(args, 1, 5))
+                end)
+                if ok and res then
+                    local h = findNewHash(before, 4)
+                    if h then R.live[e.s] = h end
+                    return
+                end
+                R.status = "Waiting for cash / spot..."
+                task.wait(1)
+            end
+            R.status = "Placement skipped (timed out)"
+            return
+        end
+        if e.k == "skip" then
+            if r then r:FireServer(args[1]) end
+            return
+        end
+        local h = R.live[e.s]
+        if not h then return end
+        if e.k == "target" then
+            local tw = towerByHash(h)
+            if tw then
+                tw.QueryTypeIndex = e.q
+                if type(tw._QueryTypeChanged) == "function" then
+                    pcall(tw._QueryTypeChanged, tw)
+                elseif type(tw.QueryTypeChanged) == "function" then
+                    pcall(tw.QueryTypeChanged, tw)
+                end
+            end
+        elseif e.k == "upgrade" or e.k == "sell" then
+            if r then
+                r:FireServer(h, unpack(args)) -- fire once, never repeated
+            end
+            if e.k == "sell" then R.live[e.s] = nil end
+        elseif r then
+            pcall(function()
+                return r:InvokeServer(h, unpack(args))
+            end)
+        end
+    end
+
+    function R.play()
+        if #R.events == 0 then
+            R.status = "Nothing recorded"
+            return
+        end
+        if X.sim and X.sim.enabled then
+            R.status = "Turn Simulation off first"
+            return
+        end
+        R.state = "playing"
+        R.replaying = true
+        R.live = {}
+        R.paused = false
+        task.spawn(function()
+            local start = os.clock()
+            for i, e in ipairs(R.events) do
+                while R.state == "playing"
+                    and (R.paused or (os.clock() - start) * RECORDER.Speed < e.t) do
+                    if R.paused then start += 0.1 end
+                    task.wait(0.1)
+                end
+                if R.state ~= "playing" then break end
+                R.status = ("PLAY %d/%d  %s"):format(i, #R.events, e.k)
+                local t = os.clock()
+                exec(e)
+                start += (os.clock() - t) -- delayed step shifts the rest
+            end
+            R.replaying = false
+            if R.state == "playing" then
+                R.state = "idle"
+                R.status = "Playback finished"
+            end
+        end)
+    end
+
+    function R.stop()
+        R.state = "idle"
+        R.replaying = false
+        R.status = ("Stopped (%d actions)"):format(#R.events)
+    end
+
+    function R.save()
+        if not writefile then
+            R.status = "writefile unavailable"
+            return
+        end
+        writefile(
+            RECORDER.File,
+            HttpService:JSONEncode({ v = 1, place = game.PlaceId, events = R.events })
+        )
+        R.status = "Saved " .. #R.events .. " actions"
+    end
+
+    function R.load()
+        if not (readfile and isfile and isfile(RECORDER.File)) then
+            R.status = "No saved file"
+            return
+        end
+        local ok, d = pcall(function()
+            return HttpService:JSONDecode(readfile(RECORDER.File))
+        end)
+        if ok and d and d.events then
+            R.events = d.events
+            R.status = "Loaded " .. #d.events .. " actions"
+        else
+            R.status = "Save file unreadable"
+        end
+    end
+
+    if RECORDER.ShowPanel then
+        local guiR = Instance.new("ScreenGui")
+        guiR.Name = "TDXRecorder"
+        guiR.ResetOnSpawn = false
+        guiR.DisplayOrder = (gui and gui.DisplayOrder or 80) + 3
+        guiR.Parent = (gethui and gethui()) or playerGui
+
+        local f = Instance.new("Frame")
+        f.Size = UDim2.fromOffset(250, 96)
+        f.Position = UDim2.new(0, 12, 0.6, 0)
+        f.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
+        f.Active = true
+        f.Draggable = true
+        f.Parent = guiR
+        Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
+
+        local lbl = Instance.new("TextLabel")
+        lbl.Size = UDim2.new(1, -12, 0, 26)
+        lbl.Position = UDim2.fromOffset(6, 4)
+        lbl.BackgroundTransparency = 1
+        lbl.TextColor3 = Color3.new(1, 1, 1)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextScaled = true
+        lbl.Text = R.status
+        lbl.Parent = f
+
+        local btns = {
+            { "REC", R.record },
+            { "STOP", R.stop },
+            { "PLAY", R.play },
+            { "PAUSE", function() R.paused = not R.paused end },
+            { "SAVE", R.save },
+            { "LOAD", R.load },
+        }
+        for i, b in ipairs(btns) do
+            local x = Instance.new("TextButton")
+            x.Size = UDim2.fromOffset(76, 26)
+            x.Position = UDim2.fromOffset(
+                6 + ((i - 1) % 3) * 80,
+                34 + math.floor((i - 1) / 3) * 30
+            )
+            x.Text = b[1]
+            x.Font = Enum.Font.GothamBold
+            x.TextScaled = true
+            x.BackgroundColor3 = Color3.fromRGB(40, 44, 60)
+            x.TextColor3 = Color3.new(1, 1, 1)
+            x.Parent = f
+            Instance.new("UICorner", x).CornerRadius = UDim.new(0, 6)
+            x.MouseButton1Click:Connect(b[2])
+        end
+
+        task.spawn(function()
+            while guiR.Parent and S.alive do
+                lbl.Text = R.status
+                task.wait(0.2)
+            end
+        end)
+
+        -- cleanup with main panel
+        table.insert(S.connections, guiR.Destroying:Connect(function() end))
+        local prevCleanup = cleanup
+        -- soft-attach: destroy recorder UI when main cleanup runs
+        task.spawn(function()
+            while S.alive do task.wait(0.5) end
+            pcall(function() guiR:Destroy() end)
+        end)
+    end
+
+    print("[TDX] Match Recorder ready (hook=" .. tostring(hooked) .. ").")
+end
+
+
 connect(RunService.Heartbeat, function(dt)
     if not S.alive then return end
 
