@@ -55,7 +55,9 @@
 --   Each entry is a sound id or nil (silent); volumes in "FX.SOUNDVOL =".
 --
 -- Arise pacing — anchor "FX.ARISE ="
---   STRETCH = 3.5       Storyboard stretch (1 = original ~3.3s; 3.5 ≈ 12s; 6 ≈ 20s).
+--   The march and bow follow storyboard time. The downswing ends at NAME
+--   and uses a short real-time window even when STRETCH is increased.
+--   STRETCH = 4.0       Seconds to crystal = (PRE + IMPACT * STRETCH) * boot.pace.
 --   TEMPO = 0.55        Idle motion speed (breathing / sway / flicker); 1 = original.
 --
 -- Death replacement — anchor "local DEATH_REPLACEMENT ="
@@ -145,6 +147,19 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v5.0  (2026-12-19)  — Codex
+--   • Extended Arise to 20.3 seconds through crystal impact at default pace.
+--   • Added a floor-level entrance and crane shot to show the summoning paths.
+--   • Each pool sends light to the monarch's palm before the sword falls.
+--   • A mantle of shadow blades opens on impact and folds into the gate.
+--   • Check wing clearance, sword contact, Skip and the final reveal in Studio.
+--
+-- v4.0  (2026-12-19)  — Codex
+--   • Arise now opens on a visible march and staggered climbs with a rolling salute and bow.
+--   • Sword, sound, lighting and camera share one strike cue. Check contact on tall avatars.
+--   • Added fallback joints, portrait framing and a steady reduced-motion shot.
+--   • Test the intro through the crystal handoff on R6/R15 and with Skip in Studio.
+--
 -- v3.0  (2026-12-18)  — Claude / Grok integrate
 --   • New: Match Recorder (anchor "local RECORDER ="). Records place, upgrade,
 --     sell, rotate, retarget, ability, swap, skip-vote and targeting with
@@ -6314,7 +6329,7 @@ FX.ARISE = {
     FREEZE   = 1.80,  -- silence; "arise" is whispered
     NAME     = 2.10,  -- ARISE slam
     COLLAPSE = 2.95,  -- the army sinks; smoke is dragged into the gate
-    STRETCH  = 3.5,   -- 1 = original speed; 3.5 ≈ 12 s, 6 ≈ 20 s (storyboard stretch)
+    STRETCH  = 4.0,   -- 20.3 s to crystal at pace 1.45 including pre-roll
     TEMPO    = 0.55,  -- speed of idle motion (breathing, flicker, sway); 1 = original
     -- Optional backdrop image behind the army ("rbxassetid://..."), tinted violet
     BACKDROP = nil,
@@ -7169,15 +7184,15 @@ end
 -- ARISE — shadow-army opening (alternative to the Unlimited Void).
 -- Pick it with FX.INTRO = "arise". Same clock as the void (pre-roll, then the
 -- crystal impact at FX.VOID.IMPACT), so the rest of the boot is unchanged.
--- Beat sheet (raw storyboard seconds; real time = x pace):
+-- Beat sheet (multiply positive times by STRETCH, then apply boot.pace)
 --  -0.60  the real game greys and turns violet; a shadow pool spreads from
 --         your character's feet and swallows the screen
 --   0.05  a summoning circle burns into a dark floor under a violet gate
 --   0.35  shadow soldiers (silhouettes of your own avatar) climb out of the
 --         ground row by row, each on its own pool of light, smoke rising
---   1.30  their eyes ignite in a wave, front to back
+--   1.30  their eyes ignite and threads of light stream into the raised palm
 --   1.80  silence; "arise" is whispered
---   2.10  ARISE slams in: flash, shockwaves, the army snaps upright
+--   2.10  ARISE slams in. A bladed mantle opens as the army rises and bows
 --   2.95  the army sinks into smoke that is dragged into the gate; the gate
 --         pinches to a point and the crystal impact fires
 -- =============================================================================
@@ -7319,6 +7334,31 @@ function X.bootAriseRig(m)
             end)
         end
     end
+    -- Reconstruct absent joints on the block dummy and normalize R6 axes.
+    -- Preserve each part's original offset around its anatomical pivot.
+    local torso = m:FindFirstChild("Torso")
+    if torso and torso ~= root then
+        local function hinge(parent, child, name, offset)
+            if not child then return end
+            -- R6 motor axes differ on each side. Rebase to torso axes while
+            -- retaining the authored joint center and the rest pose.
+            local motor = motors[child]
+            if motor and motor.p0 ~= parent then return end
+            local center = motor and (parent.CFrame * motor.c0).Position
+                or (child.CFrame * CFrame.new(offset)).Position
+            local joint = CFrame.new(center) * parent.CFrame.Rotation
+            motors[child] = {name = name, p0 = parent, p1 = child,
+                c0 = parent.CFrame:ToObjectSpace(joint), c1inv = joint:ToObjectSpace(child.CFrame)}
+        end
+        hinge(root, torso, "BlockWaist", Vector3.new(0, -0.85, 0))
+        hinge(torso, m:FindFirstChild("Head"), "Neck", Vector3.new(0, -0.6, 0))
+        for _, side in ipairs({"Left", "Right"}) do
+            local arm = m:FindFirstChild(side .. " Arm")
+            local leg = m:FindFirstChild(side .. " Leg")
+            if arm then hinge(torso, arm, side .. "Shoulder", Vector3.new(0, arm.Size.Y * 0.325, 0)) end
+            if leg then hinge(torso, leg, side .. "Hip", Vector3.new(0, leg.Size.Y * 0.5, 0)) end
+        end
+    end
     local done, order = {[root] = true}, {}
     local progress = true
     while progress do
@@ -7370,6 +7410,9 @@ function X.bootAriseRig(m)
 end
 
 local function ariseJoint(name, P)
+    if name == "BlockWaist" then
+        return CFrame.Angles((P.waist or 0) * 0.5, (P.waistY or 0) * 0.6, 0)
+    end
     local key = ARISE_R15[name]
     if key == "waist" then return CFrame.Angles(P.waist or 0, P.waistY or 0, 0)
     elseif key == "neck" then return CFrame.Angles(P.neck or 0, P.neckY or 0, 0)
@@ -7513,6 +7556,23 @@ function X.bootAriseMonarchPoses(t)
             waist = -0.12, neck = -0.1, waistY = 0.4 + 0.03 * sin(t * 30), rShX = 1.25, rShZ = 0.5, rEl = 2.1, rWr = 0.5,
             lShX = 0.95, lShZ = -0.1, lEl = 1.25, lWr = 0.25,
             rHip = 0.18, lHip = -0.12, rKn = -0.3, lKn = -0.1, drop = 0.025,
+        },
+        summon = {
+            waist = -0.04, waistY = 0.28, neck = -0.17, neckY = -0.32,
+            rShX = 1.14, rShZ = 0.85, rEl = 0.69, rWr = -0.4,
+            lShX = 0.26, lShZ = -0.2, lEl = 0.34,
+            rHip = 0.16, rKn = -0.25, rAn = 0.09, drop = 0.018,
+        },
+        windup = {
+            waist = 0.14, waistY = 0.48, neck = -0.28, neckY = -0.35,
+            lShX = 2.42, lShZ = -0.52, lEl = 0.54, lWr = -0.25,
+            rShX = 0.96, rShZ = 0.7, rEl = 1.85,
+            rHip = 0.35, rKn = -0.55, rAn = 0.2, lHip = -0.1, drop = 0.04,
+        },
+        strike = {
+            waist = -0.42, waistY = -0.15, neck = -0.22,
+            lShX = 1.12, lShZ = -0.3, lEl = 0.1, rShX = 1.55, rShZ = 1.16, rEl = 0.24,
+            rHip = 0.85, rKn = -1.08, rAn = 0.23, lHip = 0.15, lKn = -0.66, drop = 0.09,
         },
         command = {
             waist = 0.22, neck = 0.32, waistY = -0.18, rShX = 2.75, rShZ = 0.3, rEl = 0.05, rWr = -0.3,
@@ -7718,6 +7778,40 @@ function X.bootBuildArise(o, tierName)
         end
     end
     a.monarch.isMonarch = true
+
+    -- One light per pool. A short tail points along the curved flight path.
+    -- Reuse the same parts for the outgoing call and the returning light.
+    local function neon(name, color)
+        return part({Name = name, Size = Vector3.one * 0.1,
+            Material = Enum.Material.Neon, Color = color, Transparency = 1})
+    end
+    a.paths = {}
+    for i, soldierData in ipairs(a.soldiers) do
+        if soldierData.isMonarch then continue end
+        local p = soldierData.base.Position
+        local side = p.X >= 0 and 1 or -1
+        local pool = Vector3.new(p.X, 0.14, p.Z)
+        local bend = Vector3.new(side * (1.3 + soldierData.row * 0.42), 0, 0)
+        local source = Vector3.new(0, 0.14, 0.2)
+        local star = neon("Soul", white)
+        star.Shape = Enum.PartType.Ball
+        a.paths[i] = {pool = pool, source = source, bend = bend, at = soldierData.at,
+            delay = soldierData.eyeDelay, row = soldierData.row, star = star,
+            tail = neon("SoulTail", i % 2 == 0 and violet or shadowBlue)}
+    end
+
+    -- Paired ranks of obsidian blades. Each spine is a thin luminous inlay.
+    a.mantle = {}
+    local pairsCount = tierName == "high" and 11 or (tierName == "low" and 5 or 8)
+    for _, side in ipairs({-1, 1}) do
+        for i = 1, pairsCount do
+            local u = (i - 1) / (pairsCount - 1)
+            local blade = part({Name = "Pinion", Color = rgb(26, 14, 54),
+                Material = Enum.Material.SmoothPlastic, Transparency = 1})
+            local edge = neon("PinionEdge", violet:Lerp(shadowBlue, u))
+            a.mantle[#a.mantle + 1] = {side = side, u = u, blade = blade, edge = edge}
+        end
+    end
 
     -- Shadow aura on the monarch's right hand: charges from the eye ignition,
     -- surges in the silence, bursts outward on the ARISE slam. Built from neon
@@ -8028,70 +8122,47 @@ function X.bootDrawArise(c)
 
     -- 3D stage
     a.vp.ImageTransparency = 1 - sceneK * (1 - 0.9 * collapse)
-    local push = win(r, 0, 3.0)
-    -- Frame the whole army on any screen shape: wide/short screens get a
-    -- wider field of view and a camera further back, so heads are never cut off.
-    local aspect = math.max(1, w / math.max(1, h))
-    local fovFit = math.clamp(46 + (aspect - 1.6) * 10, 46, 62)
-    local back = 4 + math.max(0, aspect - 1.6) * 3
-    local low = 1 - win(r, A.EYES - 0.3, 0.6)
-    local punch = FX.outExpo(math.clamp((r - A.NAME) / 0.25, 0, 1)) * (1 - collapseLin)
-    local camPos = Vector3.new(math.sin(t * 0.5) * 0.7 * rm, 4.2 - 1.2 * low + 0.2 * math.sin(t * 0.7) * rm,
-        19 + back - 3.0 * push - 1.2 * punch)
-    local wideLook = Vector3.new(0, 2.4 + 0.6 * low + 1.2 * collapse, -5)
-    -- Shot 1 (rise): slow orbit around the army while it climbs out.
-    local orbit = (1 - win(r, A.EYES - 0.1, 0.4)) * rm
-    local oang = math.rad(-22 + 30 * win(r, 0, 1.4)) * orbit
-    camPos = Vector3.new(0, camPos.Y, -5) + CFrame.Angles(0, oang, 0) * (camPos - Vector3.new(0, camPos.Y, -5))
-    -- Shot 2 (eyes -> silence): push in to a close-up on your face and hand.
-    local hp = a.handPos or Vector3.new(1, 3.5, 3.2)
-    local headP = a.headPos or Vector3.new(0, 4.5, 3.2)
-    local close = win(r, A.EYES + 0.15, 0.35) * (1 - win(r, A.NAME - 0.04, 0.05)) * rm
-    local closeFocus = headP:Lerp(hp, 0.55)
-    local closePos = closeFocus + Vector3.new(-4.2 + 0.5 * math.sin(t * 0.8), 1.0, 11 - 1.2 * win(r, A.FREEZE, 0.3))
-    -- Shot 3 (ARISE): snap back to a low hero shot, with a hard shake.
-    local heroK = FX.outExpo(math.clamp((r - (A.NAME - 0.04)) / 0.12, 0, 1))
-    local heroPos = Vector3.new(0.6 * math.sin(t * 0.6) * rm, 1.6 + 0.6 * collapseLin, 15 + back - 2.2 * punch)
-    local heroLook = Vector3.new(0, 3.4 + 1.2 * collapse, -4)
-    local pos = camPos:Lerp(closePos, close):Lerp(heroPos, heroK)
-    local look = wideLook:Lerp(closeFocus, close):Lerp(heroLook, heroK)
-    local fov = lerp(lerp(fovFit - 3 * push, 44, close), fovFit - 6 * hit + 4, heroK)
-
-    -- Critically damped follow: fast during the slam whip, floaty otherwise
-    local camRate = (heroK > 0 and heroK < 1) and 16 or 3.5
-    local ca = 1 - math.exp(-c.dt * camRate)
-    a.camPos  = a.camPos  and a.camPos:Lerp(pos, ca) or pos
-    a.camLook = a.camLook and a.camLook:Lerp(look, ca) or look
-    a.camFov  = a.camFov  and lerp(a.camFov, fov, ca) or fov
-
-    local camShake = 0.22 * hit * (reduced and 0 or 1)
-    a.cam.CFrame = CFrame.lookAt(a.camPos, a.camLook)
-        * CFrame.new(math.sin(raw * 90) * camShake * 1.6, math.cos(raw * 77) * camShake * 1.6, 0)
-        * CFrame.Angles(0, 0, math.sin(raw * 61) * 0.02 * hit * (reduced and 0 or 1))
-    a.cam.FieldOfView = a.camFov
+    local beat = (r - A.NAME) * stretch
+    local travel = math.min(1, stretch / 2) / 32
+    local swing = math.min(0.29, 0.16 * stretch)
+    local strike = win(beat, -swing, swing)
+    local walk = win(r, 0.075, A.RISE + 0.59)
+    local moving = 4 * walk * (1 - walk)
+    local light = (reduced and 0.18 or 0.74) * FX.decay(beat, 5)
+    a.vp.LightColor = Color3.fromRGB(183, 156, 255):Lerp(Color3.fromRGB(246, 251, 255), light)
+    a.vp.Ambient = Color3.fromRGB(104, 81, 161):Lerp(Color3.fromRGB(55, 38, 100), freeze * 0.65)
+    a.vp.LightDirection = Vector3.new(-0.55 + 0.85 * walk, -0.7, -0.9)
 
     local sig = win(r, A.SIGIL, 0.55)
-    local sigPulse = 1 + 0.8 * burst
+    local sigPulse = 1 + 0.28 * burst
     for _, s in ipairs(a.sigil) do
         local on = math.clamp((sig * 1.15 - s.u) * 8, 0, 1)
-        local ang = s.a + s.dir * t * 0.18
+        local ang = s.a + s.dir * (t * 0.18 + 0.22 * strike * rm)
         local pos = a.sigilC + Vector3.new(math.cos(ang) * s.R, 0, math.sin(ang) * s.R)
+        local radius = (pos - Vector3.new(0, 0, 3.2)).Magnitude
+        local wave = reduced and 0 or FX.decay(beat - radius * travel, 8)
         if s.spoke then
             s.part.CFrame = CFrame.lookAt(pos, a.sigilC + Vector3.new(0, 0.03, 0))
         else
             s.part.CFrame = CFrame.lookAt(pos, pos + Vector3.new(-math.sin(ang), 0, math.cos(ang)))
         end
         local flick = 0.75 + 0.25 * math.sin(t * 7 + s.u * 20)
-        s.part.Transparency = 1 - math.min(1, on * flick * sigPulse * 0.9) * keep * sceneK
+        s.part.Transparency = 1 - math.min(1, on * (flick * sigPulse * 0.74 + wave)) * keep * sceneK
     end
 
     for _, s in ipairs(a.soldiers) do
         local kk = math.clamp((r - s.at) / 0.7, 0, 1)
-        kk = 1 - (1 - kk) ^ 3
+        -- Break the surface, brace briefly, then drive up through the legs.
+        kk = 0.54 * win(kk, 0, 0.32) + 0.46 * win(kk, 0.33, 0.67)
         if r >= s.at and s.row > 0 then X.bootCue("ariseRow" .. s.row, "thump") end
-        local snap = 0.3 * FX.pulse01(math.clamp((r - A.NAME) / 0.3, 0, 1))
-        local sink = collapseLin ^ 1.6 * s.depth
-        local y = -s.depth * (1 - kk) + snap - sink
+        s.distance = s.distance or (s.base.Position - Vector3.new(0, s.base.Position.Y, 3.2)).Magnitude
+        local arrival = beat - s.distance * travel
+        local response = win(arrival, 0, 0.19)
+        local sink = win(collapseLin, 0.035 * (5 - s.row), 0.82)
+        local y = -s.depth * (1 - kk + sink)
+        if not s.isMonarch then
+            y -= 0.32 * rm * win(beat, -swing, swing) * (1 - response)
+        end
         local animated = s.rig and s.rig.animated
         local lean = math.rad((animated and -12 or -30) * (1 - kk) + 6 * collapseLin)
         local sway = math.sin(t * 1.3 + s.depth) * 0.02 * rm
@@ -8101,30 +8172,30 @@ function X.bootDrawArise(c)
             if s.isMonarch then
                 local M = X.bootAriseMonarchPoses(t)
                 -- walk in from behind the sigil (local -Z faces the camera after the pi turn)
-                local walkU = math.clamp((r + (V.PRE or 0)) / (A.RISE + 0.85 + (V.PRE or 0)), 0, 1)
-                walkZ = 3.5 * (1 - FX.outExpo(walkU))
-                -- Foot-locked gait: the step phase follows distance walked, so the
-                -- feet never slide and the stride slows naturally as he arrives.
-                local stepT = (3.5 - walkZ) * 2.3
-                local stride = math.clamp(walkZ / 1.2, 0, 1)
+                walkZ = 3.5 * (1 - walk)
+                local stepT = walk * math.pi * 4
+                local stride = math.min(1, moving * 2)
                 local sp = math.sin(stepT)
                 local walkPose = {
                     waist = -0.08, neck = -0.18, waistY = -0.1 * sp * stride,
                     neckY = 0.06 * sp * stride,
-                    rHip = 0.6 * sp * stride, lHip = -0.6 * sp * stride,
-                    rKn = -(0.15 + 0.85 * math.max(0, math.cos(stepT))) * stride,
-                    lKn = -(0.15 + 0.85 * math.max(0, -math.cos(stepT))) * stride,
+                    rHip = 0.24 * sp * stride, lHip = -0.24 * sp * stride,
+                    rKn = -(0.06 + 0.46 * math.max(0, math.cos(stepT))) * stride,
+                    lKn = -(0.06 + 0.46 * math.max(0, -math.cos(stepT))) * stride,
                     rAn = 0.2 * math.max(0, -sp) * stride, lAn = 0.2 * math.max(0, sp) * stride,
                     rShX = -0.5 * sp * stride, lShX = 0.2 + 0.12 * sp * stride,
                     rShZ = 0.1, lShZ = -0.18, rEl = 0.3 + 0.2 * math.max(0, sp) * stride, lEl = 0.35,
                     drop = 0.025 * math.abs(math.cos(stepT)) * stride,
                 }
-                local walkK = 1 - win(r, A.RISE + 0.55, 0.3)
+                local walkK = 1 - win(r, A.RISE + 0.47, 0.2)
                 pose = ariseMix(M.stand, walkPose, walkK)
                 pose = ariseMix(pose, M.awake, win(r, A.EYES - 0.2, 0.25))
-                pose = ariseMix(pose, M.charge, win(r, A.FREEZE - 0.1, 0.25))
-                pose = ariseMix(pose, M.command, FX.outBack(math.clamp((r - A.NAME + 0.03) / 0.14, 0, 1)))
-                pose = ariseMix(pose, M.rest, win(r, A.NAME + 0.45, 0.4))
+                pose = ariseMix(pose, M.summon, win(r, A.EYES - 0.23, 0.27))
+                pose = ariseMix(pose, M.charge, win(r, A.EYES + 0.2, 0.24))
+                pose = ariseMix(pose, M.windup, win(r, A.FREEZE - 0.1, 0.23))
+                pose = ariseMix(pose, M.strike, strike)
+                pose = ariseMix(pose, M.command, win(beat, 0.065, math.min(0.45, stretch * 0.3)))
+                pose = ariseMix(pose, M.rest, win(r, A.NAME + 0.42, 0.37))
             else
                 local P = X.bootArisePoses(t, s.ph, s.variant)
                 -- hands first, then the body hauls itself out, then it settles
@@ -8133,9 +8204,13 @@ function X.bootDrawArise(c)
                 local settle = math.clamp((r - s.at - 0.55) / 0.35, 0, 1)
                 pose = ariseMix(pose, P.hunch, settle * settle * (3 - 2 * settle))
                 pose = ariseMix(pose, P.alert, win(r, A.EYES + s.eyeDelay - 0.04, 0.1))
-                pose = ariseMix(pose, P.roar, FX.outBack(math.clamp((r - A.NAME - s.row * 0.025) / 0.12, 0, 1)))
-                pose = ariseMix(pose, P.kneel, win(r, A.NAME + 0.3 + s.row * 0.06 + s.kneelDelay, 0.22))
-                pose = ariseMix(pose, P.sink, collapseLin ^ 0.6)
+                pose = ariseMix(pose, P.roar, response)
+                local salute = win(r, A.NAME + 0.22 + s.row * 0.045 + s.kneelDelay, 0.23)
+                pose = ariseMix(pose, P.kneel, salute)
+                if salute > 0 and salute < 1 then
+                    pose.neck = (pose.neck or 0) - 0.22 * math.sin(salute * math.pi)
+                end
+                pose = ariseMix(pose, P.sink, win(sink, 0, 0.65))
                 -- soldiers glance toward you while they wait, then lock on
                 local look = win(r, s.at + 0.9, 0.3) * (1 - win(r, A.NAME, 0.1))
                 local toward = math.clamp(-s.base.Position.X * 0.08, -0.6, 0.6)
@@ -8153,7 +8228,11 @@ function X.bootDrawArise(c)
             local since = r - A.NAME
             local rate = (since >= -0.05 and since < 0.3) and 22 or (s.isMonarch and 8 or 9)
             if reduced then rate = rate * 1.5 end
-            pose = ariseSmooth(s, pose, c.dt, rate)   -- springs use real dt, not frozen/tempo clock
+            -- Key the strike directly so the arm cannot trail the sound at low FPS.
+            if s.isMonarch and beat >= -swing and beat < 0.12 then
+                s.cur = nil
+            end
+            pose = ariseSmooth(s, pose, c.dt, rate)
             local drop = (pose.drop or 0) * (s.height or 5)
             X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, walkZ) * CFrame.Angles(lean + sway, 0, 0), pose)
             if s.isMonarch then
@@ -8165,7 +8244,7 @@ function X.bootDrawArise(c)
         end
         local emerge = (kk > 0 and kk < 1) and 1 or 0
         if s.debris then
-            local dt0 = r - s.at
+            local dt0 = (r - s.at) * math.min(2.8, stretch)
             for _, d in ipairs(s.debris) do
                 if dt0 > 0 and dt0 < 0.9 then
                     local p = Vector3.new(d.x, 0.2, d.z) + d.v * dt0 * 0.9 + Vector3.new(0, -14 * dt0 * dt0, 0)
@@ -8197,10 +8276,12 @@ function X.bootDrawArise(c)
         local bt = r - A.NAME
         local burstOn = bt >= 0
         local after = burstOn and (0.45 * (1 - collapseLin)) or 0
-        local level = burstOn and after or (charge * (0.7 + 0.5 * surge))
+        local gathered = win(r, A.EYES + 0.04, 0.45)
+        local level = burstOn and after or (charge * (0.35 + 0.5 * gathered + 0.35 * surge))
         local flick = 0.85 + 0.15 * math.sin(t * 23) + 0.1 * math.sin(t * 37)
         local pre = burstOn and 0 or (0.5 * FX.pulse01(math.clamp((r - (A.NAME - 0.12)) / 0.12, 0, 1)))
-        local flashK = burstOn and FX.decay(bt, 6) or 0
+        local flashK = FX.decay(beat, 8) * rm
+        if burstOn and not aura.origin then aura.origin = hpos end
         local base = CFrame.new(hpos)
         local coreS = (0.18 + 0.22 * level + 0.2 * pre) * flick + 2.5 * flashK
         aura.core.Size = Vector3.one * math.max(0.05, coreS)
@@ -8211,8 +8292,8 @@ function X.bootDrawArise(c)
         aura.glow.CFrame = base
         aura.glow.Transparency = 1 - math.min(0.6, level * 0.3 + 0.5 * flashK) * vis
         aura.shell.Size = Vector3.one * (1.0 + 0.8 * level + 0.6 * surge + 18 * (burstOn and FX.outExpo(math.min(1, bt / 0.5)) or 0))
-        aura.shell.CFrame = base * CFrame.Angles(t * 2, t * 3, 0)
-        aura.shell.Transparency = 1 - math.min(1, level * 0.5 + (burstOn and 0.35 * (1 - math.min(1, bt / 0.3)) ^ 2 or 0)) * vis
+        aura.shell.CFrame = (burstOn and CFrame.new(aura.origin) or base) * CFrame.Angles(t * 2, t * 3, 0)
+        aura.shell.Transparency = 1 - math.min(1, (burstOn and 0.44 * FX.decay(beat, 6) * rm or level * 0.5)) * vis
         for _, f in ipairs(aura.flames) do
             local life = (t * 1.6 + f.ph) % 1
             local ang = f.ang + t * f.sp
@@ -8235,7 +8316,7 @@ function X.bootDrawArise(c)
             local k = burstOn and math.clamp((bt - sh.delay) / 0.7, 0, 1) or 0
             if k > 0 and k < 1 then
                 local d = sh.dist * FX.outExpo(k)
-                local p = hpos + sh.dir * d
+                local p = aura.origin + sh.dir * d
                 sh.part.Size = Vector3.new(0.16 * (1 - k) + 0.04, 0.16 * (1 - k) + 0.04, 0.4 + 2.6 * (1 - k))
                 sh.part.CFrame = CFrame.lookAt(p, p + sh.dir)
                 sh.part.Transparency = 1 - (1 - k) * vis
@@ -8248,45 +8329,45 @@ function X.bootDrawArise(c)
             if k > 0 and k < 1 then
                 local d = 1 + 34 * FX.outExpo(k)
                 rg.part.Size = Vector3.new(0.03, d, d)
-                rg.part.CFrame = CFrame.new(hpos) * CFrame.Angles(rg.tilt, 0, math.pi / 2)
+                rg.part.CFrame = CFrame.new(aura.origin) * CFrame.Angles(rg.tilt, 0, math.pi / 2)
                 rg.part.Transparency = 1 - 0.7 * (1 - k) ^ 1.5 * vis
             else
                 rg.part.Transparency = 1
             end
         end
-        if burstOn then X.bootCue("ariseAuraBurst", "slam") end
+
     end
 
     -- Monarch's greatsword (after posing, so it follows the left hand).
-    -- The grip is locked to the hand; the blade's ORIENTATION is a weighted
-    -- spring toward the beat's target, so it swings, lags and settles like a
-    -- heavy weapon instead of being glued at a fixed angle.
+    -- Drive the sword from the strike clock, independent of idle motion.
     local gs = a.greatsword
     if gs and gs.hand then
         local hcf = gs.hand.CFrame
         local grip = gs.r6 and (hcf * CFrame.new(0, -gs.hand.Size.Y * 0.45, 0)) or (hcf * CFrame.new(0, -gs.hand.Size.Y * 0.1, 0))
         local gripPos = grip.Position
-        local handRot = grip - gripPos
-        local yaw = a.monarch and (a.monarch.base - a.monarch.base.Position) or CFrame.identity
-        -- Beat targets
-        local dragRot = handRot * CFrame.Angles(0.75, 0, -0.5)           -- point trailing on the floor
-        local raiseRot = handRot * CFrame.Angles(0.15, 0, -0.3)          -- lifted across the body
-        local plantRot = yaw * CFrame.Angles(-0.1, 0, 0.05)               -- point straight down, in front
-        local raiseK = win(r, A.FREEZE - 0.1, 0.25)
-        local plantAt = A.NAME + 0.05
-        local plantK = FX.outExpo(math.clamp((r - (A.NAME - 0.02)) / 0.07, 0, 1))
-        local target = dragRot:Lerp(raiseRot, raiseK):Lerp(plantRot, plantK)
-        local rate = (r >= A.NAME - 0.03 and r < A.NAME + 0.15) and 45 or 9
-        if not gs.rot then gs.rot = target end
-        gs.rot = gs.rot:Lerp(target, 1 - math.exp(-dts * rate))
-        local base = CFrame.new(gripPos) * gs.rot
-        -- Impact shudder after the plant, pivoting on the buried point
-        local hitT = r - plantAt
-        if hitT >= 0 and not reduced then
-            local sh = 0.06 * math.sin(hitT * 70) * FX.decay(hitT, 9)
-            local tipOff = CFrame.new(0, gs.tipY, 0)
-            base = base * tipOff * CFrame.Angles(sh * 0.4, 0, sh) * tipOff:Inverse()
+        local yaw = a.monarch.base.Rotation
+        local raiseK = win(r, A.EYES + 0.16, 0.52)
+        local plantK = strike
+        local hitT = beat
+        local dragAngle = math.acos(math.clamp((gripPos.Y - 0.035) / -gs.tipY, 0, 1))
+        local dragRot = yaw * CFrame.Angles(0, -0.32, 0) * CFrame.Angles(-dragAngle, 0, 0)
+        local liftRot = yaw * CFrame.Angles(1.62, 0, -0.38)
+        local windRot = yaw * CFrame.Angles(2.64, 0, -0.5)
+        local ready = dragRot:Lerp(liftRot, raiseK):Lerp(windRot, win(r, A.FREEZE - 0.1, 0.23))
+        local plant = yaw * CFrame.Angles(0.16, 0, -0.08)
+        if hitT >= 0 then
+            if not gs.plantP then
+                local point = gripPos + plant.UpVector * gs.tipY
+                gs.plantP = Vector3.new(point.X, 0.06, point.Z)
+            end
+            -- Keep the blade directed into the original crack as the torso recovers.
+            local up = gripPos - gs.plantP
+            if up.Y > 0.2 then
+                local right = up:Cross(yaw.ZVector).Unit
+                plant = CFrame.fromMatrix(Vector3.zero, right, up.Unit)
+            end
         end
+        local base = CFrame.new(gripPos) * ready:Lerp(plant, plantK)
         for _, gp in ipairs(gs.parts) do gp.part.CFrame = base * gp.off end
         local tipPos = (base * CFrame.new(0, gs.tipY, 0)).Position
 
@@ -8298,11 +8379,21 @@ function X.bootDrawArise(c)
         if hitT >= 0 then X.bootCue("ariseSwordPlant", "impact") end
 
         -- Afterimages along the slam swing
-        table.insert(gs.hist, 1, base)
-        if #gs.hist > 9 then gs.hist[10] = nil end
-        local ghostK = (r >= A.NAME - 0.06 and r < A.NAME + 0.3) and (1 - math.clamp((r - A.NAME) / 0.3, 0, 1)) or 0
+        local ghostK = win(beat, -swing, 0.07) * (1 - win(beat, 0, 0.22))
+        if ghostK > 0 and not reduced then
+            table.insert(gs.hist, {time = raw, cf = base})
+            while #gs.hist > 1 and gs.hist[2].time < raw - 0.18 do table.remove(gs.hist, 1) end
+        end
         for i, gp in ipairs(gs.ghosts) do
-            local hcf2 = gs.hist[i * 2 + 1]
+            local sample = raw - i * 0.032
+            local hcf2
+            for j = #gs.hist - 1, 1, -1 do
+                local lo, hi = gs.hist[j], gs.hist[j + 1]
+                if lo.time <= sample and hi.time > lo.time then
+                    hcf2 = lo.cf:Lerp(hi.cf, math.clamp((sample - lo.time) / (hi.time - lo.time), 0, 1))
+                    break
+                end
+            end
             if hcf2 and ghostK > 0 and not reduced then
                 gp.CFrame = hcf2 * gs.ghostOff
                 gp.Transparency = 1 - ghostK * (0.55 - i * 0.1) * vis
@@ -8313,7 +8404,6 @@ function X.bootDrawArise(c)
 
         -- Sparks where the point scrapes the floor during the walk-in
         local dragging = (1 - raiseK) * (1 - plantK) * (tipPos.Y < 0.45 and 1 or 0)
-        local moving = math.clamp(3.5 * (1 - FX.outExpo(math.clamp((r + (V.PRE or 0)) / (A.RISE + 0.85 + (V.PRE or 0)), 0, 1))) / 0.6, 0, 1)
         local floorP = Vector3.new(tipPos.X, 0.06, tipPos.Z)
         for _, spk in ipairs(gs.sparks) do
             local life = (t * spk.sp + spk.ph) % 1
@@ -8325,7 +8415,7 @@ function X.bootDrawArise(c)
 
         -- Crater: shock ring and cracks where the point went in
         if hitT >= 0 then
-            if not gs.plantP then gs.plantP = floorP end
+
             local rk = math.clamp(hitT / 0.55, 0, 1)
             if rk < 1 then
                 local d = 0.5 + 9 * gs.k * FX.outExpo(rk)
@@ -8348,6 +8438,109 @@ function X.bootDrawArise(c)
             gs.ring.Transparency = 1
             for _, cr in ipairs(gs.cracks) do cr.part.Transparency = 1 end
         end
+    end
+
+    -- Light runs out along the floor, then arcs back into the open hand.
+    local palm = a.handPos or Vector3.new(-1, 3.5, 3.2)
+    for _, path in ipairs(a.paths) do
+        local age = r - path.at
+        local back = r - (A.EYES - 0.08 + path.delay * 0.72)
+        local returning = back >= 0
+        local u = returning and back / 0.31 or (age + 0.28) / 0.28
+        if u > 0 and u < 1 and not reduced then
+            local start = returning and path.pool or path.source
+            local finish = returning and palm or path.pool
+            local arch = path.bend
+            if returning then arch += Vector3.new(0, 4.1 + 0.53 * path.row, 0) end
+            local q = returning and u * u or u
+            local point = start:Lerp(finish, q) + arch * (4 * q * (1 - q))
+            local tangent = finish - start + arch * (4 - 8 * q)
+            local k = math.sin(math.pi * u)
+            local width = 0.045 + 0.12 * k
+            path.star.CFrame = CFrame.new(point)
+            path.star.Size = Vector3.one * width
+            path.star.Transparency = 1 - sceneK * k
+            local len = (returning and 1.65 or 1.05) * k
+            path.tail.Size = Vector3.new(width * 0.48, width * 0.48, math.max(0.02, len))
+            path.tail.CFrame = CFrame.lookAt(point, point + tangent) * CFrame.new(0, 0, len * 0.5)
+            path.tail.Transparency = 1 - 0.88 * sceneK * k
+        else
+            path.star.Transparency, path.tail.Transparency = 1, 1
+        end
+    end
+
+    -- Fan from the shoulder line, overshoot once, then fold inward from the tips.
+    -- The front edge faces the camera. No geometry is allocated during playback.
+    local fold = win(r, A.COLLAPSE - 0.08, 0.38)
+    local anchor = Vector3.new(0, 3.45, 2.15)
+    for _, feather in ipairs(a.mantle) do
+        local u, side = feather.u, feather.side
+        local age = beat - 0.08 - u * 0.38
+        local fan = win(age, 0, 0.58)
+        local alpha = fan * (1 - fold) * sceneK
+        if alpha > 0.001 then
+            local recoil = FX.decay(age - 0.58, 4) * math.sin((age - 0.58) * 10)
+            local span = reduced and 1 or fan + 0.12 * recoil
+            local sweep = (1 - fold) * span
+            local breathe = 0.16 * math.sin(t * 2.8 - u * 4) * rm
+            local root = anchor + Vector3.new(side * (0.62 + u * 1.65), 0.4 - 1.68 * u, -0.55 * u)
+            local tip = anchor + Vector3.new(side * (1 + sweep * (5.4 + 1.85 * math.sin(math.pi * u))),
+                (5.5 - 6.7 * u + breathe) * sweep + 1.4 * fold, -1.6 - u * 1.5)
+            local axis = CFrame.lookAt((root + tip) * 0.5, tip)
+            local length = (tip - root).Magnitude
+            local width = (0.36 + 0.26 * (1 - u)) * (1 - 0.85 * fold)
+            feather.blade.Size = Vector3.new(0.12, width, length)
+            feather.blade.CFrame = axis * CFrame.Angles(0, 0, side * 0.32)
+            feather.blade.Transparency = 1 - 0.94 * alpha
+            feather.edge.Size = Vector3.new(0.068, 0.062, length * 1.04)
+            feather.edge.CFrame = feather.blade.CFrame * CFrame.new(-side * 0.065, width * 0.49, 0)
+            local gleam = FX.decay(age - 0.36, 3.4) + FX.decay(r - A.COLLAPSE + 0.08 - u * 0.09, 14)
+            feather.edge.Transparency = 1 - alpha * math.min(1, 0.48 + gleam)
+        else
+            feather.blade.Transparency, feather.edge.Transparency = 1, 1
+        end
+    end
+
+    -- Compose from the current pose. Use one continuous orbit, then pull
+    -- back on the downswing and let the army fill the frame during the bow.
+    do
+        local aspect = w / math.max(1, h)
+        local extra = math.clamp(1.32 / math.max(0.35, aspect) - 1, 0, 2)
+        local advance = win(r, 0, A.EYES + 0.25)
+        local close = win(r, A.EYES + 0.04, 0.49)
+        local reveal = win(beat, -swing, swing + 0.035)
+        local retreat = win(r, A.NAME + 0.04, A.COLLAPSE - A.NAME)
+        local angle = math.rad(-19 + 30 * advance)
+        local wide = Vector3.new(0, 2.85, -3)
+        local eye = a.headPos or Vector3.new(0, 4.6, 3.2)
+        local focus = eye:Lerp(a.handPos or eye, 0.32)
+        a.focus = a.focus and a.focus:Lerp(focus, 1 - math.exp(-c.dt * 10)) or focus
+        local pos = wide + CFrame.Angles(0, angle, 0) * Vector3.new(0, 2.7 - 2.8 * advance, 25 - 5 * advance + 9 * extra)
+        local near = a.focus + Vector3.new(-2.6, 0.18, 7.4 + 3 * extra - 0.7 * freeze)
+        local hero = Vector3.new(1.6 - 3.1 * retreat, 1.65 + 2.75 * retreat,
+            14 + 5 * retreat + 8 * extra + 3 * win(beat, 0, 0.85))
+        local look = wide:Lerp(a.focus, close):Lerp(Vector3.new(0, 3.1 + collapse, 1 - 5 * retreat), reveal)
+        pos = pos:Lerp(near, close):Lerp(hero, reveal)
+        local fov = lerp(49 - 4 * advance, 39, close)
+        fov = lerp(fov, 46 + 6 * hit + 3 * retreat, reveal)
+        -- Track the sword drag, climb above the paths, then descend to eye level.
+        local opening = 1 - win(r, 0.19, 0.43)
+        local crane = win(r, 0.24, 0.49) * (1 - win(r, 0.76, 0.57))
+        local track = Vector3.new(4.3 - 2.6 * advance, 0.83 + 1.2 * advance, 8.4 + 5 * extra)
+        pos = pos:Lerp(track, opening) + Vector3.new(0, 9.4, -2) * crane
+        look = look:Lerp(Vector3.new(0, 1.6, 0.1 + 3.5 * walk), opening)
+        look += Vector3.new(0, -1.25, -1.6) * crane
+        -- Rise above the kneeling ranks as the mantle closes.
+        pos += Vector3.new(0, 5.5, -2.4) * fold
+        look = look:Lerp(Vector3.new(0, 2.2, -2), fold)
+        local kick = 0.105 * FX.decay(beat, 7)
+        if reduced then
+            pos, look, fov, kick = Vector3.new(0, 3.8, 19 + 9 * extra), wide, 48, 0
+        end
+        a.cam.CFrame = CFrame.lookAt(pos, look)
+            * CFrame.new(math.sin(beat * 51) * kick, -math.cos(beat * 43) * kick, 0)
+            * CFrame.Angles(0, 0, math.sin(beat * 36) * kick * 0.09)
+        a.cam.FieldOfView = fov
     end
 
     -- Fog, smoke, embers
@@ -8414,8 +8607,9 @@ function X.bootDrawArise(c)
     local wK = win(r, A.FREEZE, 0.05) * (1 - win(r, A.NAME - 0.03, 0.03)) * vis
     a.whisper.MaxVisibleGraphemes = math.max(0, math.floor((r - A.FREEZE) * 30))
     a.whisper.TextTransparency = 1 - 0.85 * wK
-    local shown = (r >= A.NAME and 1 or 0) * (1 - win(r, A.COLLAPSE - 0.1, 0.35)) * vis
-    local scale = lerp(1.7, 1, FX.outBack((r - A.NAME) / 0.25)) * (1 + 0.04 * math.max(0, r - A.NAME))
+    local shown = (r >= A.NAME and 1 or 0) * (1 - win(r, A.NAME + 0.42, 0.22)) * vis
+    local fit = math.min(1, w / 410, h / 660)
+    local scale = fit * (reduced and 1 or lerp(1.32, 1, FX.outBack(math.clamp(beat / 0.32, 0, 1))))
     for _, s in ipairs(a.titleScales) do s.Scale = scale end
     a.title.TextTransparency = 1 - shown
     a.title.TextStrokeTransparency = 1 - shown * 0.4
@@ -8426,8 +8620,8 @@ function X.bootDrawArise(c)
     a.titleViolet.Position = UDim2.new(0.5, off - jitter, 0.70, 0)
     a.titleBlue.TextTransparency = 1 - shown * (0.25 + 0.6 * hit)
     a.titleViolet.TextTransparency = 1 - shown * (0.25 + 0.6 * hit)
-    a.subJp.TextTransparency = 1 - shown * win(r, A.NAME + 0.12, 0.3)
-    a.subEn.TextTransparency = 1 - 0.85 * shown * win(r, A.NAME + 0.22, 0.3)
+    a.subJp.TextTransparency = 1 - shown * win(r, A.NAME + 0.09, 0.16)
+    a.subEn.TextTransparency = 1 - 0.85 * shown * win(r, A.NAME + 0.16, 0.16)
 
     -- Pinpoint where the gate pinches shut
     local pinT = math.clamp((r - (V.IMPACT - 0.18)) / 0.18, 0, 1)
@@ -8435,16 +8629,14 @@ function X.bootDrawArise(c)
     a.pin.Size = UDim2.fromOffset(pinS, pinS)
     a.pin.BackgroundTransparency = 1 - FX.pulse01(pinT) * vis
 
-    -- Shadow pulse right after the slam, then the flash (real-time punch)
+    -- Release the vignette as the sword descends, then flash on contact.
     local since = r - A.NAME
-    local pulse = not reduced and (since * stretch >= 0.04 and since * stretch < 0.10)
-    a.dark.BackgroundTransparency = pulse and 0.15 or (1 - 0.55 * freeze * vis)
-    local slamFlash = 0.45 * FX.decay(since * stretch, 9)
+    a.dark.BackgroundTransparency = 1 - 0.42 * freeze * (1 - strike) * vis
+    local slamFlash = 0.29 * FX.decay(since * stretch, 9)
     local openFlash = 0.25 * FX.decay(raw, 10)
     a.flash.BackgroundTransparency = 1 - math.clamp(slamFlash + openFlash, 0, 0.85) * rm * vis
 
-    local shake = (12 * hit + 8 * collapse) * (reduced and 0 or 1)
-    a.layer.Position = UDim2.fromOffset(math.sin(raw * 97) * shake, math.cos(raw * 83) * shake)
+    -- Keep text and screen edges stable. The camera carries the impulse.
 end
 
 -- Real game state for the information overload. Every read is guarded; any
