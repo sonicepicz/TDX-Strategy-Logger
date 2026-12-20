@@ -54,11 +54,14 @@
 -- Intro sounds — anchor "FX.SOUNDS ="
 --   Each entry is a sound id or nil (silent); volumes in "FX.SOUNDVOL =".
 --
--- Arise pacing — anchor "FX.ARISE ="
---   The march and bow follow storyboard time. The downswing ends at NAME
---   and uses a short real-time window even when STRETCH is increased.
---   STRETCH = 4.0       Seconds to crystal = (PRE + IMPACT * STRETCH) * boot.pace.
---   TEMPO = 0.55        Idle motion speed (breathing / sway / flicker); 1 = original.
+-- Arise pacing & VFX — anchor "FX.ARISE ="
+--   Live 3D workspace stage with ParticleEmitters, Beams, Trails, Highlights,
+--   PointLights, and cinematic Lighting post-processing (Bloom / DoF / Grade).
+--   STRETCH = 4.4       Seconds to crystal = (PRE + IMPACT * STRETCH) * boot.pace (~22.3s).
+--   TEMPO = 0.65        Idle motion speed (breathing / sway / flicker); 1 = original.
+--   PARTICLES = true    Enable 3D ParticleEmitters (shadow mist, flames, sparks, bursts).
+--   POST_FX = true      Enable temporary Bloom, DepthOfField, and ColorCorrection grading.
+--   BACKDROP = nil      Optional "rbxassetid://..." background tint behind the gate.
 --
 -- Death replacement — anchor "local DEATH_REPLACEMENT ="
 --   Enabled = true      Rebuild owned towers after observed deaths.
@@ -115,7 +118,7 @@
 --     "connect(RunService.Heartbeat"  the single worker loop (bottom of file)
 --   • Most functions are `local function` and must be DEFINED ABOVE their
 --     first use. A forward reference to a local declared later is nil at
---     runtime (this broke v2.0's cash reader). Prefer X.<name> for anything
+--     runtime (this broke v2.0's cash reader). Prefer X.&lt;name&gt; for anything
 --     shared across distant sections.
 --   • Two themes (MIDNIGHT / IVORY) build SEPARATE views that share dispatch.
 --     A new in-panel button must be added in BOTH view builders (search
@@ -147,6 +150,28 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v6.0  (2026-12-20)  — Gemini
+--   • Major Arise rework: moved the 3D Shadow Realm out of ViewportFrame into a
+--     client-only workspace stage (Y = 6500, enclosed obsidian void chamber)
+--     with RenderStepped Scriptable camera control so Roblox renders real
+--     ParticleEmitters, Beams, Trails, Highlights, PointLights, and Lighting FX.
+--   • Replaced shape-only aura/flames/sparks with multi-layered ParticleEmitters
+--     (shadow mist, violet-cyan flames, arcane embers, floor drag sparks, and
+--     one-shot Emit() detonations on the ARISE sword plant and hand burst),
+--     plus a real Trail on the greatsword, curved soul-tether Beams from every
+--     summoning pool into the monarch's palm, vertical emergence light pillars,
+--     and shared Highlight rim-silhouettes on the shadow army and monarch.
+--   • Added cinematic Lighting post-processing (BloomEffect, DepthOfFieldEffect,
+--     ColorCorrectionEffect) and ParticleEmitter TimeScale slow-motion freeze
+--     during the "a r i s e" whisper, snapping back to full speed on impact.
+--   • Extended Arise pacing (FX.ARISE.STRETCH = 4.4, ~22.3s to crystal at
+--     default pace; TEMPO = 0.65) and added PARTICLES / POST_FX toggles.
+--   • Clean teardown restores CurrentCamera, Lighting, and destroys the client
+--     stage on crystal handoff, Skip, Finish, error, or panel cleanup.
+--   • NOT TESTED in Roblox Studio or a live TDX match. Check camera restore on
+--     Skip and after the crystal handoff, R6/R15 sword-to-floor contact, and
+--     Highlight/particle performance across quality tiers in Studio.
+--
 -- v5.0  (2026-12-19)  — Codex
 --   • Extended Arise to 20.3 seconds through crystal impact at default pace.
 --   • Added a floor-level entrance and crane shot to show the summoning paths.
@@ -6323,21 +6348,23 @@ if INTRO_CHOICE then FX.INTRO = INTRO_CHOICE end
 
 -- Arise beats, on the same raw clock as the void (IMPACT / PRE are shared above)
 FX.ARISE = {
-    SIGIL    = 0.05,  -- summoning circle burns into the floor, the gate opens
-    RISE     = 0.35,  -- soldiers start climbing out of the ground, row by row
-    EYES     = 1.30,  -- eyes ignite in a wave, front to back
-    FREEZE   = 1.80,  -- silence; "arise" is whispered
-    NAME     = 2.10,  -- ARISE slam
-    COLLAPSE = 2.95,  -- the army sinks; smoke is dragged into the gate
-    STRETCH  = 4.0,   -- 20.3 s to crystal at pace 1.45 including pre-roll
-    TEMPO    = 0.55,  -- speed of idle motion (breathing, flicker, sway); 1 = original
+    SIGIL     = 0.05,  -- summoning circle burns into the floor, the gate opens
+    RISE      = 0.35,  -- soldiers start climbing out of the ground, row by row
+    EYES      = 1.30,  -- eyes ignite in a wave, front to back
+    FREEZE    = 1.80,  -- silence; "arise" is whispered (particles slow-mo freeze)
+    NAME      = 2.10,  -- ARISE slam, sword plant, aura detonation & mantle unfurl
+    COLLAPSE  = 2.95,  -- the army sinks; smoke and beams are dragged into the gate
+    STRETCH   = 4.4,   -- ~22.3 s to crystal at pace 1.45 including pre-roll
+    TEMPO     = 0.65,  -- speed of idle motion (breathing, flicker, sway); 1 = original
+    PARTICLES = true,  -- enable 3D ParticleEmitters (shadow mist, flames, sparks, bursts)
+    POST_FX   = true,  -- enable temporary Bloom, DepthOfField, and ColorCorrection
     -- Optional backdrop image behind the army ("rbxassetid://..."), tinted violet
-    BACKDROP = nil,
+    BACKDROP  = nil,
 }
 FX.ARISETIERS = {
-    high = {soldiers = 20, smoke = 22, embers = 60},
-    mid  = {soldiers = 12, smoke = 14, embers = 36},
-    low  = {soldiers = 6,  smoke = 8,  embers = 16},
+    high = {soldiers = 20, smoke = 12, embers = 28, rateScale = 1.0,  beams = 16},
+    mid  = {soldiers = 12, smoke = 8,  embers = 18, rateScale = 0.68, beams = 10},
+    low  = {soldiers = 6,  smoke = 5,  embers = 10, rateScale = 0.42, beams = 6},
 }
 
 -- Ending: the void cracks like glass and breaks away to reveal the panel
@@ -6470,6 +6497,7 @@ end
 
 function X.bootDestroy()
     local b = X.boot
+    if X.bootAriseWorldCleanup then pcall(X.bootAriseWorldCleanup) end
     X.bootGameFxRestore()
     b.shatter = nil
     b.shatterOff = nil
@@ -7145,6 +7173,7 @@ function X.bootBuild()
         local okA, errA = pcall(X.bootBuildArise, o, tierName)
         if not okA then
             warn("[TDX] Arise intro failed to build; using Unlimited Void: " .. tostring(errA))
+            if X.bootAriseWorldCleanup then pcall(X.bootAriseWorldCleanup) end
             if o.arise and o.arise.layer then pcall(function() o.arise.layer:Destroy() end) end
             o.arise = nil
             X.bootBuildVoid(o, tierName)
@@ -7587,16 +7616,100 @@ function X.bootAriseMonarchPoses(t)
     }
 end
 
+-- Cleanly tears down the client-side 3D Arise stage, camera bind, and temporary
+-- Lighting effects. Safe to call repeatedly from handoff, Skip, or cleanup.
+function X.bootAriseWorldCleanup()
+    local b = X.boot
+    local w = b.ariseWorld
+    pcall(function() RunService:UnbindFromRenderStep("TDXAriseCamera") end)
+    if not w then
+        -- Sweep any stray stage/effects left behind by an interrupted build.
+        pcall(function()
+            local stray = workspace:FindFirstChild("TDXAriseStage")
+            if stray then stray:Destroy() end
+        end)
+        return
+    end
+    b.ariseWorld = nil
+    if w.cam and w.cam.Parent then
+        pcall(function()
+            w.cam.CameraType = w.savedCamType or Enum.CameraType.Custom
+            if w.savedFov then w.cam.FieldOfView = w.savedFov end
+            if w.savedCamCF and w.savedCamType == Enum.CameraType.Scriptable then
+                w.cam.CFrame = w.savedCamCF
+            end
+        end)
+    end
+    if w.lightingSaved then
+        pcall(function()
+            local Lighting = game:GetService("Lighting")
+            for prop, val in pairs(w.lightingSaved) do
+                pcall(function() Lighting[prop] = val end)
+            end
+        end)
+    end
+    for _, fx in ipairs({w.bloom, w.dof, w.cc}) do
+        if fx then pcall(function() fx:Destroy() end) end
+    end
+    if w.stage then
+        pcall(function() w.stage:Destroy() end)
+    end
+end
+
 function X.bootBuildArise(o, tierName)
     local make, FX, C = X.bootMake, X.bootFx, X.bootFx.C
     local nk, ck, rgb = FX.nk, FX.ck, FX.rgb
     local cfg = FX.ARISETIERS[tierName] or FX.ARISETIERS.mid
     local rng = Random.new(777)
-    local a = {rng = rng, t = 0}
+    local rateScale = (FX.ARISE.PARTICLES ~= false) and (cfg.rateScale or 1.0) or 0
+    local useParticles = FX.ARISE.PARTICLES ~= false
+    local usePostFx = FX.ARISE.POST_FX ~= false
+
+    -- Clean any leftover stage from an interrupted run before creating a new one.
+    X.bootAriseWorldCleanup()
+
+    local ORIGIN = Vector3.new(0, 6500, 0)
+    local stage = Instance.new("Folder")
+    stage.Name = "TDXAriseStage"
+    stage.Parent = workspace
+
+    local world = {
+        stage = stage,
+        cam = workspace.CurrentCamera,
+        camBound = false,
+        camCF = CFrame.new(ORIGIN + Vector3.new(0, 3, 18), ORIGIN + Vector3.new(0, 2.5, 0)),
+        camFOV = 48,
+        lightingApplied = false,
+    }
+    X.boot.ariseWorld = world
+
+    local a = {
+        rng = rng,
+        t = 0,
+        origin = ORIGIN,
+        stage = stage,
+        world = world,
+        worldActive = false,
+        worldReleased = false,
+        emitters = {},
+        burstFired = false,
+        craterFired = false,
+        rateScale = rateScale,
+        useParticles = useParticles,
+        usePostFx = usePostFx,
+    }
     o.arise = a
+
     local white = Color3.new(1, 1, 1)
-    local violet, deepViolet, shadowBlue = rgb(150, 90, 255), rgb(60, 20, 140), rgb(90, 140, 255)
+    local violet, deepViolet, shadowBlue = rgb(155, 90, 255), rgb(55, 18, 135), rgb(85, 155, 255)
+    local abyssBlack = rgb(6, 3, 16)
+    local cyanGlow = rgb(120, 215, 255)
     local centre = UDim2.fromScale(0.5, FX.GEMSCREENY)
+
+    -- Built-in Roblox particle textures (always available, zero asset-permission issues)
+    local TEX_SMOKE   = "rbxasset://textures/particles/smoke_main.dds"
+    local TEX_FIRE    = "rbxasset://textures/particles/fire_main.dds"
+    local TEX_SPARKLE = "rbxasset://textures/particles/sparkles_main.dds"
 
     local function frame(parent, props)
         props.BorderSizePixel = 0
@@ -7604,7 +7717,22 @@ function X.bootBuildArise(o, tierName)
         return make("Frame", parent, props)
     end
     local function round(f) make("UICorner", f, {CornerRadius = UDim.new(1, 0)}) end
+    local function part(props, parent)
+        props.Anchored, props.CanCollide, props.CanQuery, props.CanTouch, props.CastShadow = true, false, false, false, false
+        return make("Part", parent or stage, props)
+    end
+    local function addEmitter(parent, props, track)
+        local em = Instance.new("ParticleEmitter")
+        em.Enabled = false
+        for k, val in pairs(props) do em[k] = val end
+        em.Parent = parent
+        if track ~= false then
+            a.emitters[#a.emitters + 1] = {em = em, baseRate = (props.Rate or 0) * rateScale}
+        end
+        return em
+    end
 
+    -- 2D foreground overlay (pre-roll shadow pool, subtle vignette, shockwaves, ARISE typography)
     a.layer = frame(o.root, {Name = "Arise", Size = UDim2.fromScale(1, 1), ZIndex = 2, ClipsDescendants = true})
 
     -- Pre-roll: shadow pool spreading from the player's feet over the real game
@@ -7616,16 +7744,6 @@ function X.bootBuildArise(o, tierName)
     a.floodRim = make("UIStroke", a.flood, {Color = violet, Thickness = 3, Transparency = 1})
     make("UIGradient", a.floodRim, {Color = ColorSequence.new({ck(0, shadowBlue), ck(0.5, violet), ck(1, shadowBlue)})})
 
-    -- Back glow (silhouettes read against it) and optional backdrop image
-    a.backGlow = frame(a.layer, {
-        Name = "BackGlow", AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = deepViolet, ZIndex = 1,
-    })
-    round(a.backGlow)
-    make("UIGradient", a.backGlow, {
-        Rotation = 90,
-        Color = ColorSequence.new({ck(0, rgb(20, 10, 50)), ck(0.55, rgb(110, 60, 220)), ck(1, rgb(10, 6, 24))}),
-        Transparency = NumberSequence.new({nk(0, 1), nk(0.45, 0.25), nk(0.6, 0.1), nk(1, 1)}),
-    })
     if type(FX.ARISE.BACKDROP) == "string" and FX.ARISE.BACKDROP ~= "" then
         a.backdrop = make("ImageLabel", a.layer, {
             Name = "Backdrop", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = FX.ARISE.BACKDROP,
@@ -7633,65 +7751,232 @@ function X.bootBuildArise(o, tierName)
         })
     end
 
-    -- The gate: a swirling violet portal where the crystal will appear
-    a.gateCore = frame(a.layer, {
-        Name = "GateCore", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, BackgroundColor3 = rgb(40, 20, 110), ZIndex = 1,
-    })
-    round(a.gateCore)
-    a.gateCoreGrad = make("UIGradient", a.gateCore, {
-        Color = ColorSequence.new({ck(0, rgb(10, 4, 30)), ck(0.5, rgb(130, 90, 255)), ck(1, rgb(10, 4, 30))}),
-        Transparency = NumberSequence.new({nk(0, 0.3), nk(0.5, 0.0), nk(1, 0.3)}),
-    })
-    a.gate = frame(a.layer, {Name = "Gate", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 1})
-    round(a.gate)
-    a.gateStroke = make("UIStroke", a.gate, {Color = white, Thickness = 6, Transparency = 1})
-    a.gateGrad = make("UIGradient", a.gateStroke, {
-        Color = ColorSequence.new({ck(0, shadowBlue), ck(0.3, white), ck(0.55, violet), ck(0.8, rgb(60, 30, 180)), ck(1, shadowBlue)}),
-    })
-    a.gate2 = frame(a.layer, {Name = "GateInner", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 1})
-    round(a.gate2)
-    a.gate2Stroke = make("UIStroke", a.gate2, {Color = white, Thickness = 2, Transparency = 1})
-    a.gate2Grad = make("UIGradient", a.gate2Stroke, {
-        Color = ColorSequence.new({ck(0, violet), ck(0.5, white), ck(1, violet)}),
-        Transparency = NumberSequence.new({nk(0, 0), nk(0.4, 0.9), nk(0.6, 0.9), nk(1, 0)}),
-    })
-
-    -- 3D stage: floor, summoning circle, the army
-    a.vp = make("ViewportFrame", a.layer, {
-        Name = "ShadowArmy", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ImageTransparency = 1,
-        Ambient = rgb(105, 85, 170), LightColor = rgb(200, 175, 255), LightDirection = Vector3.new(-0.45, -0.7, -0.9),
-        ZIndex = 2,
-    })
-    a.cam = make("Camera", a.vp, {FieldOfView = 50, CFrame = CFrame.new(0, 2.2, 15)})
-    a.vp.CurrentCamera = a.cam
-    local function part(props, parent)
-        props.Anchored, props.CanCollide, props.CanQuery, props.CanTouch, props.CastShadow = true, false, false, false, false
-        return make("Part", parent or a.vp, props)
+    -- =========================================================================
+    -- LIVE 3D WORKSPACE SHADOW REALM (at Y = 6500, enclosed void chamber)
+    -- =========================================================================
+    -- Enclosed pitch-black obsidian void chamber so daylight sky never bleeds in.
+    local chamberCenter = ORIGIN + Vector3.new(0, 90, -18)
+    local wallColor = rgb(2, 1, 6)
+    local chamberSpecs = {
+        {Vector3.new(420, 2, 420),   Vector3.new(0, 110, 0)},     -- ceiling
+        {Vector3.new(420, 220, 2),   Vector3.new(0, 0, -210)},    -- back
+        {Vector3.new(420, 220, 2),   Vector3.new(0, 0, 210)},     -- front
+        {Vector3.new(2, 220, 420),   Vector3.new(-210, 0, 0)},    -- left
+        {Vector3.new(2, 220, 420),   Vector3.new(210, 0, 0)},     -- right
+    }
+    for i, sp in ipairs(chamberSpecs) do
+        part({
+            Name = "VoidWall" .. i,
+            Size = sp[1],
+            CFrame = CFrame.new(chamberCenter + sp[2]),
+            Color = wallColor,
+            Material = Enum.Material.SmoothPlastic,
+            Reflectance = 0,
+        })
     end
-    part({Name = "Floor", Size = Vector3.new(700, 1, 700), CFrame = CFrame.new(0, -0.5, -120),
-        Color = rgb(16, 11, 30), Material = Enum.Material.SmoothPlastic})
 
-    a.sigilC = Vector3.new(0, 0.03, -3)
+    -- Glossy dark obsidian floor that catches real PointLight reflections
+    part({
+        Name = "ObsidianFloor",
+        Size = Vector3.new(420, 2, 420),
+        CFrame = CFrame.new(ORIGIN + Vector3.new(0, -1, -18)),
+        Color = rgb(10, 7, 20),
+        Material = Enum.Material.SmoothPlastic,
+        Reflectance = 0.14,
+    })
+
+    -- Ambient arena floor mist & rising mana embers (real 3D depth parallax)
+    a.arenaMist = {}
+    a.arenaEmbers = {}
+    if useParticles then
+        for i, zPos in ipairs({5, -3, -11, -19}) do
+            local pad = part({
+                Name = "ArenaAtmosphere" .. i,
+                Size = Vector3.new(36, 0.2, 10),
+                CFrame = CFrame.new(ORIGIN + Vector3.new(0, 0.15, zPos)),
+                Transparency = 1,
+            })
+            a.arenaMist[i] = addEmitter(pad, {
+                Texture = TEX_SMOKE,
+                Color = ColorSequence.new({
+                    ck(0, rgb(8, 4, 22)),
+                    ck(0.55, rgb(42, 18, 98)),
+                    ck(1, rgb(12, 6, 30)),
+                }),
+                Size = NumberSequence.new({nk(0, 3.2), nk(0.5, 6.4), nk(1, 8.5)}),
+                Transparency = NumberSequence.new({nk(0, 1), nk(0.25, 0.72), nk(0.7, 0.8), nk(1, 1)}),
+                Lifetime = NumberRange.new(3.0, 5.2),
+                Rate = 10,
+                Speed = NumberRange.new(0.4, 1.4),
+                SpreadAngle = Vector2.new(35, 35),
+                Acceleration = Vector3.new(0, 0.6, 0),
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-22, 22),
+                LightEmission = 0,
+                LightInfluence = 0.35,
+            })
+            a.arenaEmbers[i] = addEmitter(pad, {
+                Texture = TEX_SPARKLE,
+                Color = ColorSequence.new({
+                    ck(0, cyanGlow),
+                    ck(0.45, violet),
+                    ck(1, rgb(90, 45, 210)),
+                }),
+                Size = NumberSequence.new({nk(0, 0.08), nk(0.3, 0.24), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 1), nk(0.18, 0.1), nk(0.8, 0.25), nk(1, 1)}),
+                Lifetime = NumberRange.new(2.6, 4.8),
+                Rate = 14,
+                Speed = NumberRange.new(1.5, 4.2),
+                SpreadAngle = Vector2.new(24, 24),
+                Acceleration = Vector3.new(0, 2.2, 0),
+                Drag = 0.6,
+                LightEmission = 1,
+                LightInfluence = 0,
+            })
+        end
+    end
+
+    -- =========================================================================
+    -- 3D ABYSSAL SHADOW GATE (towering portal behind the army)
+    -- =========================================================================
+    a.gatePos = ORIGIN + Vector3.new(0, 11.5, -24)
+    a.gateCore3D = part({
+        Name = "GateCore3D",
+        Shape = Enum.PartType.Cylinder,
+        Size = Vector3.new(0.25, 1, 1),
+        CFrame = CFrame.new(a.gatePos) * CFrame.Angles(0, math.pi * 0.5, 0),
+        Color = rgb(6, 3, 18),
+        Material = Enum.Material.SmoothPlastic,
+        Transparency = 1,
+    })
+    a.gateLight = make("PointLight", a.gateCore3D, {
+        Color = rgb(140, 75, 255),
+        Brightness = 0,
+        Range = 60,
+        Shadows = false,
+    })
+    a.gateRings3D = {}
+    local function gateRing(R, n, col, dir, thick)
+        for i = 1, n do
+            local ang = (i / n) * math.pi * 2
+            local arc = R * math.pi * 2 / n
+            local p = part({
+                Name = "GateArc",
+                Size = Vector3.new(thick, thick, arc * 1.12),
+                Material = Enum.Material.Neon,
+                Color = col,
+                Transparency = 1,
+            })
+            a.gateRings3D[#a.gateRings3D + 1] = {part = p, R = R, a = ang, u = i / n, dir = dir, baseThick = thick}
+        end
+    end
+    gateRing(9.5, 36, violet, 1, 0.26)
+    gateRing(7.8, 28, shadowBlue, -1.4, 0.16)
+    gateRing(5.8, 20, rgb(215, 195, 255), 2.1, 0.11)
+
+    if useParticles then
+        a.gateSmokeEm = addEmitter(a.gateCore3D, {
+            Texture = TEX_SMOKE,
+            Color = ColorSequence.new({
+                ck(0, abyssBlack),
+                ck(0.45, rgb(65, 22, 165)),
+                ck(1, rgb(12, 5, 30)),
+            }),
+            Size = NumberSequence.new({nk(0, 4.0), nk(0.5, 8.2), nk(1, 11.0)}),
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.45), nk(0.75, 0.65), nk(1, 1)}),
+            Lifetime = NumberRange.new(2.2, 3.8),
+            Rate = 22,
+            Speed = NumberRange.new(2.5, 6.5),
+            SpreadAngle = Vector2.new(180, 180),
+            Drag = 1.6,
+            Rotation = NumberRange.new(0, 360),
+            RotSpeed = NumberRange.new(-45, 45),
+            LightEmission = 0,
+            LightInfluence = 0.2,
+        })
+        a.gateVortexEm = addEmitter(a.gateCore3D, {
+            Texture = TEX_FIRE,
+            Color = ColorSequence.new({
+                ck(0, white),
+                ck(0.3, violet),
+                ck(0.75, shadowBlue),
+                ck(1, deepViolet),
+            }),
+            Size = NumberSequence.new({nk(0, 1.5), nk(0.45, 4.8), nk(1, 0)}),
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.35), nk(0.8, 0.7), nk(1, 1)}),
+            Lifetime = NumberRange.new(1.2, 2.2),
+            Rate = 28,
+            Speed = NumberRange.new(4, 10),
+            SpreadAngle = Vector2.new(180, 180),
+            Drag = 2.0,
+            Rotation = NumberRange.new(0, 360),
+            RotSpeed = NumberRange.new(-90, 90),
+            LightEmission = 1,
+            LightInfluence = 0,
+        })
+        a.gateSparkEm = addEmitter(a.gateCore3D, {
+            Texture = TEX_SPARKLE,
+            Color = ColorSequence.new({ck(0, white), ck(0.5, cyanGlow), ck(1, violet)}),
+            Size = NumberSequence.new({nk(0, 0.2), nk(0.5, 0.5), nk(1, 0)}),
+            Transparency = NumberSequence.new({nk(0, 0.1), nk(0.8, 0.3), nk(1, 1)}),
+            Lifetime = NumberRange.new(1.4, 2.8),
+            Rate = 30,
+            Speed = NumberRange.new(5, 14),
+            SpreadAngle = Vector2.new(180, 180),
+            Drag = 1.2,
+            LightEmission = 1,
+            LightInfluence = 0,
+        })
+    end
+
+    -- =========================================================================
+    -- SUMMONING CIRCLE ON THE OBSIDIAN FLOOR
+    -- =========================================================================
+    a.sigilC = ORIGIN + Vector3.new(0, 0.03, -3)
     a.sigil = {}
     local function ring(R, n, kind)
         for i = 1, n do
             local ang = (i / n) * math.pi * 2
             local arc = R * math.pi * 2 / n
-            local p = part({Size = Vector3.new(kind == "outer" and 0.16 or 0.1, 0.04, arc * 1.06),
-                Material = Enum.Material.Neon, Color = kind == "outer" and violet or shadowBlue, Transparency = 1})
+            local p = part({
+                Size = Vector3.new(kind == "outer" and 0.18 or 0.11, 0.04, arc * 1.08),
+                Material = Enum.Material.Neon,
+                Color = kind == "outer" and violet or shadowBlue,
+                Transparency = 1,
+            })
             a.sigil[#a.sigil + 1] = {part = p, R = R, a = ang, u = i / n, dir = kind == "outer" and 1 or -1, ring = true}
         end
     end
-    ring(8, 64, "outer")
-    ring(7.4, 48, "outer")
-    ring(5.2, 40, "inner")
-    for i = 1, 8 do -- spokes
+    ring(8.4, 64, "outer")
+    ring(7.7, 48, "outer")
+    ring(5.3, 40, "inner")
+    for i = 1, 8 do
         local ang = (i / 8) * math.pi * 2
-        local p = part({Size = Vector3.new(0.1, 0.04, 2.3), Material = Enum.Material.Neon, Color = violet, Transparency = 1})
-        a.sigil[#a.sigil + 1] = {part = p, R = 6.3, a = ang, u = i / 8, dir = -1, spoke = true}
+        local p = part({Size = Vector3.new(0.11, 0.04, 2.5), Material = Enum.Material.Neon, Color = violet, Transparency = 1})
+        a.sigil[#a.sigil + 1] = {part = p, R = 6.5, a = ang, u = i / 8, dir = -1, spoke = true}
     end
+    a.sigilLightNode = part({Name = "SigilLight", Size = Vector3.one * 0.2, CFrame = CFrame.new(a.sigilC + Vector3.new(0, 1.5, 0)), Transparency = 1})
+    a.sigilLight = make("PointLight", a.sigilLightNode, {Color = rgb(120, 65, 255), Brightness = 0, Range = 38, Shadows = false})
 
-    -- Army: silhouettes of the player's own avatar (blocky stand-ins if that fails)
+    -- =========================================================================
+    -- SHADOW ARMY & MONARCH (with Highlight rim-silhouettes + ParticleEmitters)
+    -- =========================================================================
+    -- Shared Model for all shadow soldiers so ONE Highlight covers the entire army
+    -- (avoids Roblox's 31-Highlight client limit while giving every soldier a sharp rim).
+    a.armyModel = Instance.new("Model")
+    a.armyModel.Name = "ShadowArmyGroup"
+    a.armyModel.Parent = stage
+    a.armyHighlight = make("Highlight", a.armyModel, {
+        Name = "ArmyShadowRim",
+        Adornee = a.armyModel,
+        FillColor = rgb(10, 6, 22),
+        FillTransparency = 0.2,
+        OutlineColor = shadowBlue,
+        OutlineTransparency = 1,
+        DepthMode = Enum.HighlightDepthMode.Occluded,
+        Enabled = true,
+    })
+
     local avatar = X.bootAriseAvatar()
     local template = avatar and avatar:Clone() or X.bootAriseDummy()
     template.Archivable = true
@@ -7702,14 +7987,26 @@ function X.bootBuildArise(o, tierName)
         if not head then return end
         local hcf, hs = head.CFrame, head.Size
         for _, side in ipairs({-1, 1}) do
-            list[#list + 1] = part({Name = "Eye", Size = Vector3.new(hs.X * 0.16, hs.Y * 0.07, 0.06),
-                Material = Enum.Material.Neon, Color = col, Transparency = 1,
-                CFrame = hcf * CFrame.new(side * hs.X * 0.2, hs.Y * 0.06, -hs.Z * 0.5 - 0.03)}, m)
-            wisps[#wisps + 1] = part({Name = "EyeWisp", Size = Vector3.new(0.05, 0.05, hs.Z * 1.2),
-                Material = Enum.Material.Neon, Color = col, Transparency = 1,
-                CFrame = hcf * CFrame.new(side * hs.X * 0.36, hs.Y * 0.12, -hs.Z * 0.05) * CFrame.Angles(0.15, side * 0.55, 0)}, m)
+            local eye = part({
+                Name = "Eye",
+                Size = Vector3.new(hs.X * 0.17, hs.Y * 0.075, 0.07),
+                Material = Enum.Material.Neon,
+                Color = col,
+                Transparency = 1,
+                CFrame = hcf * CFrame.new(side * hs.X * 0.2, hs.Y * 0.06, -hs.Z * 0.5 - 0.03),
+            }, m)
+            list[#list + 1] = eye
+            wisps[#wisps + 1] = part({
+                Name = "EyeWisp",
+                Size = Vector3.new(0.05, 0.05, hs.Z * 1.25),
+                Material = Enum.Material.Neon,
+                Color = col,
+                Transparency = 1,
+                CFrame = hcf * CFrame.new(side * hs.X * 0.36, hs.Y * 0.12, -hs.Z * 0.05) * CFrame.Angles(0.15, side * 0.55, 0),
+            }, m)
         end
     end
+
     local function place(m, scale)
         if scale and scale ~= 1 then pcall(function() m:ScaleTo(scale) end) end
         m:PivotTo(CFrame.new())
@@ -7724,251 +8021,620 @@ function X.bootBuildArise(o, tierName)
     local slots = {}
     for ri, rs in ipairs(rowsSpec) do
         for j = 1, rs.n do
-            slots[#slots + 1] = {x = (j - (rs.n + 1) / 2) * rs.sp + rng:NextNumber(-0.5, 0.5),
-                z = rs.z + rng:NextNumber(-0.6, 0.6), row = ri}
+            slots[#slots + 1] = {
+                x = (j - (rs.n + 1) / 2) * rs.sp + rng:NextNumber(-0.5, 0.5),
+                z = rs.z + rng:NextNumber(-0.6, 0.6),
+                row = ri,
+            }
         end
     end
+
     a.soldiers = {}
-    a.debris = {}
-    local function soldier(m, x, z, row, scale, at, eyeCol, eyeDelay)
+    local function soldier(m, x, z, row, scale, at, eyeCol, eyeDelay, isMonarch)
         local lift, height = place(m, scale)
-        local s = {model = m, eyes = {}, wisps = {}, row = row, at = at, depth = height + 1.5, eyeDelay = eyeDelay,
-            height = height, ph = rng:NextNumber(0, math.pi * 2), variant = rng:NextInteger(0, 2) == 0 and 1 or 0,
-            kneelDelay = rng:NextNumber(0, 0.08)}
+        local s = {
+            model = m,
+            eyes = {},
+            wisps = {},
+            row = row,
+            at = at,
+            depth = height + 1.6,
+            eyeDelay = eyeDelay,
+            height = height,
+            ph = rng:NextNumber(0, math.pi * 2),
+            variant = rng:NextInteger(0, 2) == 0 and 1 or 0,
+            kneelDelay = rng:NextNumber(0, 0.08),
+            isMonarch = isMonarch == true,
+        }
         addEyes(m, eyeCol, s.eyes, s.wisps)
         local okRig, rig = pcall(X.bootAriseRig, m)
         if okRig and rig then s.rig = rig
         elseif not okRig then warn("[TDX] Arise rig failed; soldier stays rigid: " .. tostring(rig)) end
-        s.base = CFrame.new(x, lift, z) * CFrame.Angles(0, math.pi + rng:NextNumber(-0.18, 0.18), 0)
-        m.Parent = a.vp
-        s.pool = part({Name = "Pool", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.05, 3.2 * scale, 3.2 * scale),
-            CFrame = CFrame.new(x, 0.04, z) * CFrame.Angles(0, 0, math.pi / 2),
-            Material = Enum.Material.Neon, Color = violet, Transparency = 1})
+
+        s.base = CFrame.new(ORIGIN + Vector3.new(x, lift, z)) * CFrame.Angles(0, math.pi + rng:NextNumber(-0.18, 0.18), 0)
+        m.Parent = isMonarch and stage or a.armyModel
+
+        s.pool = part({
+            Name = "Pool",
+            Shape = Enum.PartType.Cylinder,
+            Size = Vector3.new(0.05, 3.4 * scale, 3.4 * scale),
+            CFrame = CFrame.new(ORIGIN + Vector3.new(x, 0.04, z)) * CFrame.Angles(0, 0, math.pi / 2),
+            Material = Enum.Material.Neon,
+            Color = violet,
+            Transparency = 1,
+        })
         m:PivotTo(s.base * CFrame.new(0, -s.depth, 0))
+
+        -- Real ParticleEmitters on every soldier's body + summoning pool
+        if useParticles then
+            local torso = m:FindFirstChild("UpperTorso") or m:FindFirstChild("Torso") or m:FindFirstChild("HumanoidRootPart")
+            if torso then
+                s.bodySmoke = addEmitter(torso, {
+                    Texture = TEX_SMOKE,
+                    Color = ColorSequence.new({
+                        ck(0, abyssBlack),
+                        ck(0.55, isMonarch and rgb(55, 18, 145) or rgb(32, 16, 85)),
+                        ck(1, abyssBlack),
+                    }),
+                    Size = NumberSequence.new({nk(0, isMonarch and 0.9 or 0.7), nk(0.5, isMonarch and 2.2 or 1.8), nk(1, 0.2)}),
+                    Transparency = NumberSequence.new({nk(0, 1), nk(0.22, isMonarch and 0.35 or 0.48), nk(0.8, 0.72), nk(1, 1)}),
+                    Lifetime = NumberRange.new(1.0, 1.9),
+                    Rate = isMonarch and 18 or 9,
+                    Speed = NumberRange.new(0.8, 2.4),
+                    SpreadAngle = Vector2.new(30, 30),
+                    Acceleration = Vector3.new(0, isMonarch and 4.5 or 3.2, 0),
+                    Drag = 1.8,
+                    Rotation = NumberRange.new(0, 360),
+                    RotSpeed = NumberRange.new(-55, 55),
+                    LightEmission = 0,
+                    LightInfluence = 0.25,
+                })
+                s.bodyFlame = addEmitter(torso, {
+                    Texture = TEX_FIRE,
+                    Color = ColorSequence.new({
+                        ck(0, isMonarch and white or cyanGlow),
+                        ck(0.35, violet),
+                        ck(0.8, deepViolet),
+                        ck(1, abyssBlack),
+                    }),
+                    Size = NumberSequence.new({nk(0, 0.35), nk(0.4, isMonarch and 1.35 or 0.95), nk(1, 0)}),
+                    Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.3), nk(0.8, 0.75), nk(1, 1)}),
+                    Lifetime = NumberRange.new(0.6, 1.25),
+                    Rate = isMonarch and 20 or 8,
+                    Speed = NumberRange.new(1.5, 4.0),
+                    SpreadAngle = Vector2.new(25, 25),
+                    Acceleration = Vector3.new(0, 5.5, 0),
+                    Drag = 1.5,
+                    Rotation = NumberRange.new(0, 360),
+                    RotSpeed = NumberRange.new(-80, 80),
+                    LightEmission = 0.9,
+                    LightInfluence = 0,
+                })
+            end
+            if not isMonarch then
+                s.poolSmoke = addEmitter(s.pool, {
+                    Texture = TEX_SMOKE,
+                    Color = ColorSequence.new({ck(0, abyssBlack), ck(0.5, rgb(65, 25, 160)), ck(1, abyssBlack)}),
+                    Size = NumberSequence.new({nk(0, 1.0), nk(0.5, 2.8), nk(1, 0.4)}),
+                    Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.42), nk(0.8, 0.78), nk(1, 1)}),
+                    Lifetime = NumberRange.new(1.1, 2.0),
+                    Rate = 10,
+                    Speed = NumberRange.new(1.0, 3.2),
+                    EmissionDirection = Enum.NormalId.Right, -- cylinder X axis points up when rotated 90 deg Z
+                    SpreadAngle = Vector2.new(35, 35),
+                    Acceleration = Vector3.new(0, 2.5, 0),
+                    Drag = 1.6,
+                    Rotation = NumberRange.new(0, 360),
+                    RotSpeed = NumberRange.new(-60, 60),
+                    LightEmission = 0,
+                    LightInfluence = 0.2,
+                })
+                s.poolSparks = addEmitter(s.pool, {
+                    Texture = TEX_SPARKLE,
+                    Color = ColorSequence.new({ck(0, white), ck(0.45, eyeCol), ck(1, violet)}),
+                    Size = NumberSequence.new({nk(0, 0.12), nk(0.4, 0.25), nk(1, 0)}),
+                    Transparency = NumberSequence.new({nk(0, 0), nk(0.75, 0.35), nk(1, 1)}),
+                    Lifetime = NumberRange.new(0.9, 1.8),
+                    Rate = 9,
+                    Speed = NumberRange.new(2.5, 6.5),
+                    EmissionDirection = Enum.NormalId.Right,
+                    SpreadAngle = Vector2.new(25, 25),
+                    Acceleration = Vector3.new(0, 3.5, 0),
+                    Drag = 1.0,
+                    LightEmission = 1,
+                    LightInfluence = 0,
+                })
+            end
+        end
+
         if row > 0 then
+            -- Vertical emergence light pillar (real Beam)
+            local pBot = make("Attachment", s.pool, {Position = Vector3.new(0, 0, 0)})
+            local pTop = make("Attachment", s.pool, {Position = Vector3.new(18, 0, 0)}) -- cylinder local +X is world +Y
+            s.pillar = make("Beam", s.pool, {
+                Attachment0 = pBot,
+                Attachment1 = pTop,
+                Color = ColorSequence.new({ck(0, eyeCol), ck(0.5, violet), ck(1, deepViolet)}),
+                Transparency = NumberSequence.new({nk(0, 0.15), nk(0.65, 0.65), nk(1, 1)}),
+                Width0 = 2.6 * scale,
+                Width1 = 0.6 * scale,
+                FaceCamera = true,
+                LightEmission = 1,
+                LightInfluence = 0,
+                Enabled = false,
+            })
+            s.poolAtt = pBot
+
+            -- Rock / shadow-shard debris kicked up on emergence
             s.debris = {}
             for k = 1, 5 do
                 local ang = rng:NextNumber(0, math.pi * 2)
-                s.debris[k] = {part = part({Name = "Debris", Size = Vector3.one * rng:NextNumber(0.2, 0.45),
-                    Color = (k % 2 == 0) and rgb(30, 18, 60) or violet,
-                    Material = (k % 2 == 0) and Enum.Material.Slate or Enum.Material.Neon, Transparency = 1}),
-                    v = Vector3.new(math.cos(ang) * rng:NextNumber(2, 4), rng:NextNumber(5, 9), math.sin(ang) * rng:NextNumber(2, 4)),
-                    spin = rng:NextNumber(4, 10), x = x, z = z}
+                s.debris[k] = {
+                    part = part({
+                        Name = "Debris",
+                        Size = Vector3.one * rng:NextNumber(0.18, 0.42),
+                        Color = (k % 2 == 0) and rgb(26, 16, 52) or violet,
+                        Material = (k % 2 == 0) and Enum.Material.Slate or Enum.Material.Neon,
+                        Transparency = 1,
+                    }),
+                    v = Vector3.new(math.cos(ang) * rng:NextNumber(2, 4.2), rng:NextNumber(5.5, 9.5), math.sin(ang) * rng:NextNumber(2, 4.2)),
+                    spin = rng:NextNumber(4, 10),
+                    x = ORIGIN.X + x,
+                    z = ORIGIN.Z + z,
+                }
             end
         end
+
         a.soldiers[#a.soldiers + 1] = s
         return s
     end
+
     local count = math.min(cfg.soldiers, #slots)
     for i = 1, count do
         local sl = slots[i]
         local m = template:Clone()
         local scale = 1 + (sl.row - 1) * 0.07 + rng:NextNumber(0, 0.1)
         soldier(m, sl.x, sl.z, sl.row, scale, FX.ARISE.RISE + (sl.row - 1) * 0.17 + rng:NextNumber(0, 0.08),
-            (i % 4 == 0) and violet or shadowBlue, sl.row * 0.07 + rng:NextNumber(0, 0.05))
+            (i % 4 == 0) and violet or shadowBlue, sl.row * 0.07 + rng:NextNumber(0, 0.05), false)
     end
     template:Destroy()
-    -- You, in front: your real avatar, standing from the start, eyes lit first
+
+    -- You, in front: your real avatar with a Shadow Sovereign Highlight rim + body aura
     local me = avatar or X.bootAriseDummy()
     X.bootArisePrep(me, avatar == nil)
-    a.monarch = soldier(me, 0, 3.2, 0, 1, -10, rgb(180, 140, 255), -0.18)
+    a.monarch = soldier(me, 0, 3.2, 0, 1, -10, rgb(185, 145, 255), -0.18, true)
     for _, p in ipairs(me:GetDescendants()) do
         if p:IsA("BasePart") and p.Name ~= "Eye" and p.Name ~= "EyeWisp" then
-            p.Color = p.Color:Lerp(rgb(20, 12, 40), 0.55)
+            p.Color = p.Color:Lerp(rgb(20, 12, 42), 0.48)
         end
     end
-    a.monarch.isMonarch = true
+    a.monarchHighlight = make("Highlight", me, {
+        Name = "MonarchRim",
+        Adornee = me,
+        FillColor = rgb(30, 14, 70),
+        FillTransparency = 0.84,
+        OutlineColor = rgb(185, 115, 255),
+        OutlineTransparency = 0.45,
+        DepthMode = Enum.HighlightDepthMode.Occluded,
+        Enabled = true,
+    })
 
-    -- One light per pool. A short tail points along the curved flight path.
-    -- Reuse the same parts for the outgoing call and the returning light.
-    local function neon(name, color)
-        return part({Name = name, Size = Vector3.one * 0.1,
-            Material = Enum.Material.Neon, Color = color, Transparency = 1})
-    end
-    a.paths = {}
-    for i, soldierData in ipairs(a.soldiers) do
-        if soldierData.isMonarch then continue end
-        local p = soldierData.base.Position
-        local side = p.X >= 0 and 1 or -1
-        local pool = Vector3.new(p.X, 0.14, p.Z)
-        local bend = Vector3.new(side * (1.3 + soldierData.row * 0.42), 0, 0)
-        local source = Vector3.new(0, 0.14, 0.2)
-        local star = neon("Soul", white)
-        star.Shape = Enum.PartType.Ball
-        a.paths[i] = {pool = pool, source = source, bend = bend, at = soldierData.at,
-            delay = soldierData.eyeDelay, row = soldierData.row, star = star,
-            tail = neon("SoulTail", i % 2 == 0 and violet or shadowBlue)}
-    end
-
-    -- Paired ranks of obsidian blades. Each spine is a thin luminous inlay.
-    a.mantle = {}
-    local pairsCount = tierName == "high" and 11 or (tierName == "low" and 5 or 8)
-    for _, side in ipairs({-1, 1}) do
-        for i = 1, pairsCount do
-            local u = (i - 1) / (pairsCount - 1)
-            local blade = part({Name = "Pinion", Color = rgb(26, 14, 54),
-                Material = Enum.Material.SmoothPlastic, Transparency = 1})
-            local edge = neon("PinionEdge", violet:Lerp(shadowBlue, u))
-            a.mantle[#a.mantle + 1] = {side = side, u = u, blade = blade, edge = edge}
-        end
-    end
-
-    -- Shadow aura on the monarch's right hand: charges from the eye ignition,
-    -- surges in the silence, bursts outward on the ARISE slam. Built from neon
-    -- parts because ViewportFrames do not render particles or lights.
+    -- Monarch's right-hand aura: real ParticleEmitters (shadow mist, violet flames,
+    -- mana sparks, one-shot ARISE detonation), PointLight, and crackling energy Beams.
     do
-        local aura = {flames = {}, shards = {}, rings = {}, sparks = {}}
+        local aura = {arcs = {}, rings = {}}
         aura.hand = me:FindFirstChild("RightHand") or me:FindFirstChild("Right Arm")
         aura.r6 = aura.hand ~= nil and aura.hand.Name == "Right Arm"
-        local function neon(props)
-            props.Material = props.Material or Enum.Material.Neon
-            props.Transparency = 1
-            return part(props)
+        aura.node = part({Name = "AuraNode", Size = Vector3.one * 0.2, CFrame = CFrame.new(ORIGIN + Vector3.new(0, 3.5, 3.2)), Transparency = 1})
+        aura.handAtt = make("Attachment", aura.node, {Name = "HandAtt"})
+        aura.light = make("PointLight", aura.node, {Color = rgb(155, 90, 255), Brightness = 0, Range = 38, Shadows = false})
+
+        -- Subtle dark-violet core orb at the palm center (backed by heavy particles)
+        aura.core = part({Name = "AuraCore", Shape = Enum.PartType.Ball, Size = Vector3.one * 0.25,
+            Material = Enum.Material.Neon, Color = rgb(225, 210, 255), Transparency = 1})
+
+        if useParticles then
+            aura.darkEm = addEmitter(aura.node, {
+                Texture = TEX_SMOKE,
+                Color = ColorSequence.new({ck(0, abyssBlack), ck(0.5, rgb(65, 20, 165)), ck(1, abyssBlack)}),
+                Size = NumberSequence.new({nk(0, 0.55), nk(0.5, 1.55), nk(1, 0.1)}),
+                Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.22), nk(0.75, 0.65), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.55, 1.05),
+                Rate = 34,
+                Speed = NumberRange.new(0.6, 2.2),
+                SpreadAngle = Vector2.new(180, 180),
+                Acceleration = Vector3.new(0, 3.8, 0),
+                Drag = 2.6,
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-140, 140),
+                LightEmission = 0,
+                LightInfluence = 0.1,
+            })
+            aura.fireEm = addEmitter(aura.node, {
+                Texture = TEX_FIRE,
+                Color = ColorSequence.new({
+                    ck(0, white),
+                    ck(0.25, rgb(185, 120, 255)),
+                    ck(0.65, shadowBlue),
+                    ck(1, deepViolet),
+                }),
+                Size = NumberSequence.new({nk(0, 0.35), nk(0.35, 1.2), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0.8), nk(0.2, 0.12), nk(0.75, 0.65), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.45, 0.9),
+                Rate = 46,
+                Speed = NumberRange.new(1.2, 3.8),
+                SpreadAngle = Vector2.new(140, 140),
+                Acceleration = Vector3.new(0, 6.2, 0),
+                Drag = 2.2,
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-180, 180),
+                LightEmission = 1,
+                LightInfluence = 0,
+            })
+            aura.sparkEm = addEmitter(aura.node, {
+                Texture = TEX_SPARKLE,
+                Color = ColorSequence.new({ck(0, white), ck(0.4, cyanGlow), ck(1, violet)}),
+                Size = NumberSequence.new({nk(0, 0.12), nk(0.35, 0.26), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0), nk(0.7, 0.25), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.45, 0.95),
+                Rate = 42,
+                Speed = NumberRange.new(2.5, 7.5),
+                SpreadAngle = Vector2.new(180, 180),
+                Drag = 3.2,
+                LightEmission = 1,
+                LightInfluence = 0,
+            })
+
+            -- One-shot detonation emitters fired via :Emit() on the ARISE slam
+            aura.burstFire = addEmitter(aura.node, {
+                Texture = TEX_FIRE,
+                Color = ColorSequence.new({ck(0, white), ck(0.3, violet), ck(0.7, shadowBlue), ck(1, deepViolet)}),
+                Size = NumberSequence.new({nk(0, 1.2), nk(0.35, 3.8), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0.1), nk(0.65, 0.45), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.65, 1.25),
+                Rate = 0,
+                Speed = NumberRange.new(14, 34),
+                SpreadAngle = Vector2.new(180, 180),
+                Drag = 3.8,
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-160, 160),
+                LightEmission = 1,
+                LightInfluence = 0,
+            }, false)
+            aura.burstSparks = addEmitter(aura.node, {
+                Texture = TEX_SPARKLE,
+                Color = ColorSequence.new({ck(0, white), ck(0.4, cyanGlow), ck(1, violet)}),
+                Size = NumberSequence.new({nk(0, 0.3), nk(0.3, 0.55), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0), nk(0.75, 0.3), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.8, 1.6),
+                Rate = 0,
+                Speed = NumberRange.new(18, 44),
+                SpreadAngle = Vector2.new(180, 180),
+                Drag = 2.6,
+                LightEmission = 1,
+                LightInfluence = 0,
+            }, false)
+            aura.burstSmoke = addEmitter(aura.node, {
+                Texture = TEX_SMOKE,
+                Color = ColorSequence.new({ck(0, abyssBlack), ck(0.45, rgb(70, 25, 170)), ck(1, abyssBlack)}),
+                Size = NumberSequence.new({nk(0, 2.0), nk(0.5, 6.2), nk(1, 8.5)}),
+                Transparency = NumberSequence.new({nk(0, 0.25), nk(0.65, 0.68), nk(1, 1)}),
+                Lifetime = NumberRange.new(1.0, 1.8),
+                Rate = 0,
+                Speed = NumberRange.new(8, 22),
+                SpreadAngle = Vector2.new(180, 180),
+                Drag = 3.2,
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-90, 90),
+                LightEmission = 0,
+                LightInfluence = 0.2,
+            }, false)
         end
-        aura.core = neon({Name = "AuraCore", Shape = Enum.PartType.Ball, Size = Vector3.one * 0.6, Color = rgb(235, 220, 255)})
-        aura.glow = neon({Name = "AuraGlow", Shape = Enum.PartType.Ball, Size = Vector3.one * 1.2, Color = violet,
-            Material = Enum.Material.ForceField})
-        aura.shell = neon({Name = "AuraShell", Shape = Enum.PartType.Ball, Size = Vector3.one * 2, Color = rgb(70, 30, 170),
-            Material = Enum.Material.ForceField})
-        for i = 1, 14 do
-            aura.flames[i] = {part = neon({Name = "AuraFlame", Size = Vector3.new(0.06, 0.7, 0.06),
-                Color = (i % 3 == 0) and shadowBlue or ((i % 2 == 0) and rgb(120, 60, 255) or rgb(60, 20, 140))}),
-                ang = rng:NextNumber(0, math.pi * 2), rad = rng:NextNumber(0.25, 0.6),
-                sp = rng:NextNumber(4, 9) * ((i % 2 == 0) and 1 or -1), ph = rng:NextNumber(0, 1),
-                len = rng:NextNumber(0.6, 1.4)}
+
+        -- 4 crackling orbital energy Beams around the palm during charge/freeze
+        for i = 1, 4 do
+            local a0 = make("Attachment", aura.node, {Position = Vector3.zero})
+            local a1 = make("Attachment", aura.node, {Position = Vector3.new(1, 0, 0)})
+            local bm = make("Beam", aura.node, {
+                Attachment0 = a0,
+                Attachment1 = a1,
+                Color = ColorSequence.new({ck(0, white), ck(0.5, i % 2 == 0 and cyanGlow or violet), ck(1, deepViolet)}),
+                Transparency = NumberSequence.new({nk(0, 0.1), nk(0.5, 0.05), nk(1, 1)}),
+                Width0 = 0.14,
+                Width1 = 0.04,
+                CurveSize0 = 0.85,
+                CurveSize1 = -0.85,
+                Segments = 14,
+                FaceCamera = true,
+                LightEmission = 1,
+                LightInfluence = 0,
+                Enabled = false,
+            })
+            aura.arcs[i] = {beam = bm, a0 = a0, a1 = a1, ph = i * 1.57, sp = 3.2 + i * 0.7}
         end
-        for i = 1, 10 do
-            aura.sparks[i] = {part = neon({Name = "AuraSpark", Size = Vector3.one * 0.1, Color = white}),
-                ang = rng:NextNumber(0, math.pi * 2), tilt = rng:NextNumber(-1.2, 1.2),
-                rad = rng:NextNumber(0.7, 1.2), sp = rng:NextNumber(3, 6)}
-        end
-        for i = 1, 28 do
-            local dir = Vector3.new(rng:NextNumber(-1, 1), rng:NextNumber(-0.4, 1), rng:NextNumber(-1, 1))
-            if dir.Magnitude < 0.05 then dir = Vector3.yAxis end
-            aura.shards[i] = {part = neon({Name = "AuraShard", Size = Vector3.new(0.14, 0.14, 1.4),
-                Color = (i % 4 == 0) and white or ((i % 2 == 0) and violet or shadowBlue)}),
-                dir = dir.Unit, dist = rng:NextNumber(9, 22), delay = rng:NextNumber(0, 0.06)}
-        end
+
+        -- Expanding impact rings on detonation
         for i, col in ipairs({white, violet, shadowBlue}) do
-            aura.rings[i] = {part = neon({Name = "AuraRing", Shape = Enum.PartType.Cylinder,
-                Size = Vector3.new(0.05, 1, 1), Color = col}), delay = (i - 1) * 0.05,
-                tilt = (i == 2) and 0.5 or ((i == 3) and -0.4 or 0)}
+            aura.rings[i] = {
+                part = part({Name = "AuraRing", Shape = Enum.PartType.Cylinder,
+                    Size = Vector3.new(0.04, 1, 1), Material = Enum.Material.Neon, Color = col, Transparency = 1}),
+                delay = (i - 1) * 0.055,
+                tilt = (i == 2) and 0.45 or ((i == 3) and -0.38 or 0),
+            }
         end
         a.aura = aura
     end
 
-    -- Monarch's greatsword in the LEFT hand (the aura stays on the right).
-    -- Built from parts because the viewport rig cannot carry Tools; each frame
-    -- it is re-placed on the posed hand. Blade runs down local -Y from the grip.
-    -- Tapered three-section blade, ricasso, swept guard, wrapped grip; plus
-    -- floor sparks for the drag, afterimages for the slam and a crater for
-    -- the plant.
+    -- =========================================================================
+    -- CURVED SOUL-TETHER BEAMS (pool -> monarch's palm during gathering)
+    -- =========================================================================
+    a.tethers = {}
+    local maxBeams = cfg.beams or 12
+    local beamCount = 0
+    for i, sd in ipairs(a.soldiers) do
+        if not sd.isMonarch and sd.poolAtt and beamCount < maxBeams then
+            beamCount += 1
+            local bm = make("Beam", sd.pool, {
+                Attachment0 = sd.poolAtt,
+                Attachment1 = a.aura.handAtt,
+                Color = ColorSequence.new({
+                    ck(0, i % 2 == 0 and shadowBlue or violet),
+                    ck(0.55, rgb(200, 165, 255)),
+                    ck(1, white),
+                }),
+                Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.15), nk(0.8, 0.1), nk(1, 1)}),
+                Width0 = 0.32,
+                Width1 = 0.12,
+                CurveSize0 = (sd.base.Position.X >= ORIGIN.X and 1 or -1) * (2.6 + sd.row * 0.8),
+                CurveSize1 = -3.4 - sd.row * 0.6,
+                Segments = 22,
+                Texture = TEX_SPARKLE,
+                TextureLength = 2.4,
+                TextureSpeed = 2.2,
+                FaceCamera = true,
+                LightEmission = 1,
+                LightInfluence = 0,
+                Enabled = false,
+            })
+            a.tethers[#a.tethers + 1] = {beam = bm, soldier = sd, side = sd.base.Position.X >= ORIGIN.X and 1 or -1}
+        end
+    end
+
+    -- =========================================================================
+    -- SHADOW SOVEREIGN MANTLE (obsidian blades + real ParticleEmitter shadow plumes)
+    -- =========================================================================
+    a.mantle = {}
+    local pairsCount = tierName == "high" and 10 or (tierName == "low" and 5 or 7)
+    for _, side in ipairs({-1, 1}) do
+        for i = 1, pairsCount do
+            local u = (i - 1) / math.max(1, pairsCount - 1)
+            local blade = part({Name = "Pinion", Color = rgb(20, 11, 44),
+                Material = Enum.Material.SmoothPlastic, Reflectance = 0.15, Transparency = 1})
+            local edge = part({Name = "PinionEdge", Size = Vector3.one * 0.1,
+                Material = Enum.Material.Neon, Color = violet:Lerp(shadowBlue, u), Transparency = 1})
+            local plumeEm
+            if useParticles and (i % 2 == 1) then
+                plumeEm = addEmitter(blade, {
+                    Texture = TEX_SMOKE,
+                    Color = ColorSequence.new({ck(0, abyssBlack), ck(0.5, rgb(80, 30, 190)), ck(1, abyssBlack)}),
+                    Size = NumberSequence.new({nk(0, 0.4), nk(0.5, 1.35), nk(1, 0.1)}),
+                    Transparency = NumberSequence.new({nk(0, 1), nk(0.25, 0.45), nk(0.8, 0.8), nk(1, 1)}),
+                    Lifetime = NumberRange.new(0.65, 1.15),
+                    Rate = 10,
+                    Speed = NumberRange.new(0.6, 2.0),
+                    SpreadAngle = Vector2.new(45, 45),
+                    Acceleration = Vector3.new(0, 2.5, 0),
+                    Drag = 2.0,
+                    Rotation = NumberRange.new(0, 360),
+                    RotSpeed = NumberRange.new(-70, 70),
+                    LightEmission = 0,
+                    LightInfluence = 0.2,
+                })
+            end
+            a.mantle[#a.mantle + 1] = {side = side, u = u, blade = blade, edge = edge, plumeEm = plumeEm}
+        end
+    end
+
+    -- =========================================================================
+    -- MONARCH'S GREATSWORD (with real Trail, blade flames, drag sparks & crater burst)
+    -- =========================================================================
     do
-        local gs = {parts = {}, fullers = {}, edges = {}, sparks = {}, ghosts = {}, cracks = {}, hist = {}}
+        local gs = {parts = {}, fullers = {}, edges = {}, cracks = {}}
         gs.hand = me:FindFirstChild("LeftHand") or me:FindFirstChild("Left Arm")
         gs.r6 = gs.hand ~= nil and gs.hand.Name == "Left Arm"
         local k = (a.monarch.height or 5) / 5
-        local L, W, T = 2.8 * k, 0.5 * k, 0.1 * k
+        local L, W, T = 2.95 * k, 0.52 * k, 0.11 * k
         local guardY = -0.2 * k
-        local steel, trim, dark = rgb(16, 11, 30), rgb(44, 28, 80), rgb(8, 6, 14)
+        local steel, trim, dark = rgb(14, 10, 28), rgb(44, 28, 82), rgb(8, 6, 14)
         local function piece(name, size, off, col, mat, shape)
-            local pt = part({Name = name, Size = size, Color = col,
-                Material = mat or Enum.Material.SmoothPlastic, Reflectance = mat and 0 or 0.1,
-                Shape = shape or Enum.PartType.Block})
+            local pt = part({
+                Name = name, Size = size, Color = col,
+                Material = mat or Enum.Material.SmoothPlastic,
+                Reflectance = mat and 0 or 0.18,
+                Shape = shape or Enum.PartType.Block,
+            })
             gs.parts[#gs.parts + 1] = {part = pt, off = off}
             return pt
         end
-        -- Blade: three sections narrowing toward the point
         local secs = {{w = 1.0, from = 0.0, to = 0.36}, {w = 0.86, from = 0.36, to = 0.68}, {w = 0.7, from = 0.68, to = 0.9}}
         local ricH = 0.18 * k
         local top = guardY - ricH
-        for _, sc in ipairs(secs) do
+        for idx, sc in ipairs(secs) do
             local len = L * (sc.to - sc.from)
             local mid = top - L * (sc.from + sc.to) * 0.5
-            piece("GSBlade", Vector3.new(W * sc.w, len + 0.02 * k, T), CFrame.new(0, mid, 0), steel)
+            local bPart = piece("GSBlade", Vector3.new(W * sc.w, len + 0.02 * k, T), CFrame.new(0, mid, 0), steel)
+            if idx == 2 then gs.midBlade = bPart end
             for _, side in ipairs({-1, 1}) do
-                gs.edges[#gs.edges + 1] = piece("GSEdge", Vector3.new(0.035 * k, len + 0.02 * k, T + 0.012 * k),
-                    CFrame.new(side * W * sc.w * 0.5, mid, 0), rgb(90, 55, 200), Enum.Material.Neon)
+                gs.edges[#gs.edges + 1] = piece("GSEdge", Vector3.new(0.036 * k, len + 0.02 * k, T + 0.012 * k),
+                    CFrame.new(side * W * sc.w * 0.5, mid, 0), rgb(100, 62, 225), Enum.Material.Neon)
             end
             if sc.to <= 0.68 then
                 gs.fullers[#gs.fullers + 1] = piece("GSFuller", Vector3.new(W * 0.15, len * 0.94, T + 0.03 * k),
                     CFrame.new(0, mid, 0), violet, Enum.Material.Neon)
             end
         end
-        -- Point: a diamond that starts where the last section ends
         local tipW = W * 0.7
         local tipBase = top - L * 0.9
-        piece("GSTip", Vector3.new(tipW * 0.707, tipW * 0.707, T), CFrame.new(0, tipBase - tipW * 0.2, 0) * CFrame.Angles(0, 0, math.pi / 4), steel)
+        piece("GSTip", Vector3.new(tipW * 0.707, tipW * 0.707, T),
+            CFrame.new(0, tipBase - tipW * 0.2, 0) * CFrame.Angles(0, 0, math.pi / 4), steel)
         gs.tipY = tipBase - tipW * 0.55
-        -- Ricasso band and the guard (swept wings with gems)
         piece("GSRicasso", Vector3.new(W * 1.06, ricH, T + 0.04 * k), CFrame.new(0, guardY - ricH * 0.5, 0), trim)
-        piece("GSGuard", Vector3.new(W * 1.3, 0.2 * k, 0.26 * k), CFrame.new(0, guardY, 0), trim)
+        piece("GSGuard", Vector3.new(W * 1.32, 0.2 * k, 0.26 * k), CFrame.new(0, guardY, 0), trim)
         for _, side in ipairs({-1, 1}) do
             piece("GSGuardWing", Vector3.new(W * 1.0, 0.13 * k, 0.2 * k),
                 CFrame.new(side * W * 1.05, guardY + 0.07 * k, 0) * CFrame.Angles(0, 0, side * 0.32), trim)
             gs.edges[#gs.edges + 1] = piece("GSGuardGem", Vector3.one * 0.15 * k,
                 CFrame.new(side * W * 1.55, guardY + 0.22 * k, 0) * CFrame.Angles(0, 0, math.pi / 4), shadowBlue, Enum.Material.Neon)
         end
-        gs.core = piece("GSCore", Vector3.new(0.17 * k, 0.17 * k, T + 0.08 * k),
+        gs.core = piece("GSCore", Vector3.new(0.18 * k, 0.18 * k, T + 0.08 * k),
             CFrame.new(0, guardY, 0) * CFrame.Angles(0, 0, math.pi / 4), violet, Enum.Material.Neon)
-        -- Grip with wraps, and a pommel gem
+        gs.coreLight = make("PointLight", gs.core, {Color = violet, Brightness = 1.2, Range = 14, Shadows = false})
+
         piece("GSGrip", Vector3.new(0.15 * k, 0.95 * k, 0.15 * k), CFrame.new(0, guardY + 0.58 * k, 0), dark)
         for i = 1, 3 do
-            piece("GSWrap", Vector3.new(0.18 * k, 0.05 * k, 0.18 * k), CFrame.new(0, guardY + (0.25 + 0.25 * i) * k, 0) * CFrame.Angles(0, 0, 0.2), trim)
+            piece("GSWrap", Vector3.new(0.18 * k, 0.05 * k, 0.18 * k),
+                CFrame.new(0, guardY + (0.25 + 0.25 * i) * k, 0) * CFrame.Angles(0, 0, 0.2), trim)
         end
         piece("GSPommel", Vector3.one * 0.27 * k, CFrame.new(0, guardY + 1.12 * k, 0), trim, nil, Enum.PartType.Ball)
-        gs.edges[#gs.edges + 1] = piece("GSPommelGem", Vector3.one * 0.12 * k, CFrame.new(0, guardY + 1.12 * k, -0.12 * k), shadowBlue, Enum.Material.Neon, Enum.PartType.Ball)
+        gs.edges[#gs.edges + 1] = piece("GSPommelGem", Vector3.one * 0.12 * k,
+            CFrame.new(0, guardY + 1.12 * k, -0.12 * k), shadowBlue, Enum.Material.Neon, Enum.PartType.Ball)
 
-        -- Afterimages of the blade for the slam swing
-        for i = 1, 4 do
-            gs.ghosts[i] = part({Name = "GSGhost", Size = Vector3.new(W * 0.9, L * 0.95, T * 0.6),
-                Material = Enum.Material.Neon, Color = (i % 2 == 0) and shadowBlue or violet, Transparency = 1})
+        -- Real Trail ribbon along the greatsword blade (for smooth windup & slam arc)
+        gs.trailHost = part({Name = "GSTrailHost", Size = Vector3.one * 0.1, Transparency = 1})
+        local tA0 = make("Attachment", gs.trailHost, {Position = Vector3.new(0, guardY - 0.2 * k, 0)})
+        local tA1 = make("Attachment", gs.trailHost, {Position = Vector3.new(0, gs.tipY, 0)})
+        gs.trail = make("Trail", gs.trailHost, {
+            Attachment0 = tA0,
+            Attachment1 = tA1,
+            Color = ColorSequence.new({ck(0, white), ck(0.35, violet), ck(0.75, shadowBlue), ck(1, deepViolet)}),
+            Transparency = NumberSequence.new({nk(0, 0.08), nk(0.5, 0.35), nk(1, 1)}),
+            WidthScale = NumberSequence.new({nk(0, 1), nk(0.7, 0.7), nk(1, 0.1)}),
+            Lifetime = 0.28,
+            MinLength = 0.05,
+            FaceCamera = false,
+            LightEmission = 1,
+            LightInfluence = 0,
+            Enabled = false,
+        })
+
+        -- Blade shadow-smoke & violet flames
+        if useParticles and gs.midBlade then
+            gs.bladeSmoke = addEmitter(gs.midBlade, {
+                Texture = TEX_SMOKE,
+                Color = ColorSequence.new({ck(0, abyssBlack), ck(0.5, rgb(65, 22, 165)), ck(1, abyssBlack)}),
+                Size = NumberSequence.new({nk(0, 0.35), nk(0.5, 1.05), nk(1, 0.1)}),
+                Transparency = NumberSequence.new({nk(0, 1), nk(0.25, 0.42), nk(0.8, 0.8), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.45, 0.85),
+                Rate = 18,
+                Speed = NumberRange.new(0.4, 1.5),
+                SpreadAngle = Vector2.new(60, 60),
+                Acceleration = Vector3.new(0, 2.2, 0),
+                Drag = 2.0,
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-90, 90),
+                LightEmission = 0,
+                LightInfluence = 0.15,
+            })
+            gs.bladeFlame = addEmitter(gs.midBlade, {
+                Texture = TEX_FIRE,
+                Color = ColorSequence.new({ck(0, white), ck(0.35, violet), ck(0.8, shadowBlue), ck(1, deepViolet)}),
+                Size = NumberSequence.new({nk(0, 0.2), nk(0.4, 0.65), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0.8), nk(0.25, 0.2), nk(0.8, 0.75), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.35, 0.7),
+                Rate = 22,
+                Speed = NumberRange.new(0.8, 2.4),
+                SpreadAngle = Vector2.new(45, 45),
+                Acceleration = Vector3.new(0, 3.8, 0),
+                Drag = 1.8,
+                LightEmission = 0.95,
+                LightInfluence = 0,
+            })
         end
-        gs.ghostOff = CFrame.new(0, top - L * 0.48, 0)
-        -- Floor sparks while the point drags
-        for i = 1, 10 do
-            gs.sparks[i] = {part = part({Name = "GSSpark", Size = Vector3.new(0.06, 0.06, 0.28) * math.max(0.7, k),
-                Material = Enum.Material.Neon, Color = (i % 3 == 0) and white or rgb(190, 150, 255), Transparency = 1}),
-                ph = rng:NextNumber(0, 1), ang = rng:NextNumber(-0.9, 0.9), sp = rng:NextNumber(1.6, 3.2)}
+
+        -- Real floor drag sparks (ParticleEmitter with gravity)
+        gs.dragNode = part({Name = "GSDragNode", Size = Vector3.one * 0.15, Transparency = 1})
+        if useParticles then
+            gs.dragSparks = addEmitter(gs.dragNode, {
+                Texture = TEX_SPARKLE,
+                Color = ColorSequence.new({ck(0, white), ck(0.4, rgb(210, 175, 255)), ck(1, violet)}),
+                Size = NumberSequence.new({nk(0, 0.16), nk(0.4, 0.24), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0), nk(0.7, 0.35), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.35, 0.75),
+                Rate = 38,
+                Speed = NumberRange.new(4.5, 10.5),
+                SpreadAngle = Vector2.new(55, 55),
+                Acceleration = Vector3.new(0, -28, 0),
+                Drag = 0.8,
+                LightEmission = 1,
+                LightInfluence = 0,
+            })
         end
-        -- Crater on the plant: a shock ring and cracks spreading across the floor
+
+        -- Sword-plant crater: shock ring, floor cracks, PointLight, and one-shot Emit() bursts
+        gs.craterNode = part({Name = "GSCraterNode", Size = Vector3.one * 0.2, Transparency = 1})
+        gs.craterLight = make("PointLight", gs.craterNode, {Color = rgb(165, 105, 255), Brightness = 0, Range = 34, Shadows = false})
+        if useParticles then
+            gs.craterSparks = addEmitter(gs.craterNode, {
+                Texture = TEX_SPARKLE,
+                Color = ColorSequence.new({ck(0, white), ck(0.35, cyanGlow), ck(1, violet)}),
+                Size = NumberSequence.new({nk(0, 0.24), nk(0.4, 0.45), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0), nk(0.7, 0.3), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.55, 1.2),
+                Rate = 0,
+                Speed = NumberRange.new(10, 26),
+                SpreadAngle = Vector2.new(75, 75),
+                Acceleration = Vector3.new(0, -26, 0),
+                Drag = 1.4,
+                LightEmission = 1,
+                LightInfluence = 0,
+            }, false)
+            gs.craterSmoke = addEmitter(gs.craterNode, {
+                Texture = TEX_SMOKE,
+                Color = ColorSequence.new({ck(0, abyssBlack), ck(0.5, rgb(85, 35, 195)), ck(1, abyssBlack)}),
+                Size = NumberSequence.new({nk(0, 1.4), nk(0.45, 4.4), nk(1, 6.2)}),
+                Transparency = NumberSequence.new({nk(0, 0.2), nk(0.65, 0.65), nk(1, 1)}),
+                Lifetime = NumberRange.new(0.8, 1.5),
+                Rate = 0,
+                Speed = NumberRange.new(6, 16),
+                SpreadAngle = Vector2.new(82, 82),
+                Drag = 3.5,
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-100, 100),
+                LightEmission = 0,
+                LightInfluence = 0.2,
+            }, false)
+        end
+
         gs.ring = part({Name = "GSPlantRing", Shape = Enum.PartType.Cylinder, Size = Vector3.new(0.04, 1, 1),
             Material = Enum.Material.Neon, Color = violet, Transparency = 1})
-        for i = 1, 7 do
-            gs.cracks[i] = {part = part({Name = "GSCrack", Size = Vector3.new(0.08, 0.03, 1),
-                Material = Enum.Material.Neon, Color = (i % 2 == 0) and shadowBlue or violet, Transparency = 1}),
-                ang = (i / 7) * math.pi * 2 + rng:NextNumber(-0.25, 0.25), len = rng:NextNumber(2.2, 4.2) * k}
+        for i = 1, 8 do
+            gs.cracks[i] = {
+                part = part({Name = "GSCrack", Size = Vector3.new(0.09, 0.03, 1),
+                    Material = Enum.Material.Neon, Color = (i % 2 == 0) and shadowBlue or violet, Transparency = 1}),
+                ang = (i / 8) * math.pi * 2 + rng:NextNumber(-0.22, 0.22),
+                len = rng:NextNumber(2.8, 5.2) * k,
+            }
         end
         gs.k = k
         a.greatsword = gs
     end
+
     local nAnim = 0
     for _, sd in ipairs(a.soldiers) do if sd.rig and sd.rig.animated then nAnim += 1 end end
-    local diag = string.format("[TDX] Arise: %d of %d figures are animated (avatar joints found: %s)",
+    local diag = string.format("[TDX] Arise v6 (3D World Stage): %d of %d figures animated (joints: %s)",
         nAnim, #a.soldiers, tostring(a.monarch.rig and #a.monarch.rig.order or 0))
     if nAnim == 0 then warn(diag) else print(diag) end
 
-    -- Ground fog, black smoke, rising embers (2D, over the 3D stage)
-    a.fog = {}
-    for i = 1, 6 do
-        local f = frame(a.layer, {Name = "Fog" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
-            BackgroundColor3 = (i % 2 == 0) and rgb(90, 60, 200) or rgb(40, 25, 90), ZIndex = 3})
-        round(f)
-        make("UIGradient", f, {Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0.2), nk(1, 1)})})
-        a.fog[i] = {frame = f, x = rng:NextNumber(0, 1), y = 0.62 + rng:NextNumber(0, 0.3),
-            sp = rng:NextNumber(0.02, 0.06) * ((i % 2 == 0) and 1 or -1), size = rng:NextNumber(0.6, 1.1),
-            alpha = rng:NextNumber(0.18, 0.32)}
-    end
+    -- Subtle 2D foreground smoke & embers (framing the lens over the 3D world)
     a.smoke = {}
-    local smokeTex = "rbxasset://textures/particles/smoke_main.dds"
     for i = 1, cfg.smoke do
         local dark = i % 3 ~= 0
         local img = make("ImageLabel", a.layer, {Name = "Smoke" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
-            BackgroundTransparency = 1, Image = smokeTex, ImageTransparency = 1,
-            ImageColor3 = dark and rgb(8, 4, 18) or rgb(120, 80, 230), ZIndex = 4})
-        a.smoke[i] = {img = img, x = rng:NextNumber(-0.05, 1.05), y = rng:NextNumber(0.55, 1.1),
-            vy = rng:NextNumber(0.03, 0.09), size = rng:NextNumber(0.25, 0.55), rot = rng:NextNumber(0, 360),
-            spin = rng:NextNumber(-25, 25), alpha = dark and rng:NextNumber(0.35, 0.6) or rng:NextNumber(0.15, 0.3)}
+            BackgroundTransparency = 1, Image = TEX_SMOKE, ImageTransparency = 1,
+            ImageColor3 = dark and rgb(8, 4, 18) or rgb(110, 70, 220), ZIndex = 4})
+        a.smoke[i] = {img = img, x = rng:NextNumber(-0.05, 1.05), y = rng:NextNumber(0.65, 1.1),
+            vy = rng:NextNumber(0.025, 0.075), size = rng:NextNumber(0.24, 0.48), rot = rng:NextNumber(0, 360),
+            spin = rng:NextNumber(-20, 20), alpha = dark and rng:NextNumber(0.22, 0.42) or rng:NextNumber(0.1, 0.22)}
     end
     a.embers = {}
     for i = 1, cfg.embers do
@@ -7977,16 +8643,16 @@ function X.bootBuildArise(o, tierName)
             BackgroundTransparency = 1, ZIndex = 5})
         round(f)
         a.embers[i] = {frame = f, x = rng:NextNumber(0, 1), y = rng:NextNumber(0.3, 1.1),
-            vy = rng:NextNumber(0.06, 0.2), ph = rng:NextNumber(0, 6.28), s = rng:NextInteger(2, 5),
-            alpha = rng:NextNumber(0.4, 0.95)}
+            vy = rng:NextNumber(0.05, 0.16), ph = rng:NextNumber(0, 6.28), s = rng:NextInteger(2, 4),
+            alpha = rng:NextNumber(0.35, 0.85)}
     end
 
     -- Vignette
     a.vig = frame(a.layer, {Name = "Vignette", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), ZIndex = 6})
     round(a.vig)
-    a.vigStroke = make("UIStroke", a.vig, {Color = Color3.new(0, 0, 0), Transparency = 0.25})
+    a.vigStroke = make("UIStroke", a.vig, {Color = Color3.new(0, 0, 0), Transparency = 0.3})
 
-    -- Shockwaves from the gate
+    -- Screen shockwaves on ARISE
     a.shocks = {}
     for i, col in ipairs({white, violet, shadowBlue}) do
         local f = frame(a.layer, {Name = "AriseShock" .. i, AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 7})
@@ -7994,7 +8660,7 @@ function X.bootBuildArise(o, tierName)
         a.shocks[i] = {frame = f, stroke = make("UIStroke", f, {Color = col, Thickness = 3, Transparency = 1})}
     end
 
-    -- Text
+    -- Typography ("a r i s e" whisper -> ARISE slam + Japanese/English subtitles)
     local function text(name, str, size, y, color, z, font)
         return make("TextLabel", a.layer, {
             Name = name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, y),
@@ -8003,26 +8669,26 @@ function X.bootBuildArise(o, tierName)
             TextStrokeColor3 = deepViolet, TextStrokeTransparency = 1, ZIndex = z or 9,
         })
     end
-    a.whisper = text("Whisper", "a r i s e", 18, 0.70, rgb(200, 180, 255), 9, Enum.Font.GothamMedium)
+    a.whisper = text("Whisper", "a r i s e", 20, 0.70, rgb(210, 190, 255), 9, Enum.Font.GothamMedium)
     a.whisper.MaxVisibleGraphemes = 0
-    a.titleBlue = text("TitleBlue", "ARISE", 92, 0.70, shadowBlue, 8)
-    a.titleViolet = text("TitleViolet", "ARISE", 92, 0.70, violet, 8)
-    a.title = text("Title", "ARISE", 92, 0.70, white, 9)
+    a.titleBlue = text("TitleBlue", "ARISE", 96, 0.70, shadowBlue, 8)
+    a.titleViolet = text("TitleViolet", "ARISE", 96, 0.70, violet, 8)
+    a.title = text("Title", "ARISE", 96, 0.70, white, 9)
     make("UIGradient", a.title, {Rotation = 90,
-        Color = ColorSequence.new({ck(0, white), ck(0.6, rgb(215, 200, 255)), ck(1, rgb(140, 100, 255))})})
+        Color = ColorSequence.new({ck(0, white), ck(0.58, rgb(220, 205, 255)), ck(1, rgb(140, 95, 255))})})
     a.titleStroke = make("UIStroke", a.title, {Color = violet, Thickness = 2, Transparency = 1})
     a.titleScales = {}
     for _, l in ipairs({a.titleBlue, a.titleViolet, a.title}) do
         a.titleScales[#a.titleScales + 1] = make("UIScale", l, {Scale = 1})
     end
-    a.subJp = text("SubJp", "起きろ", 22, 0.785, rgb(205, 190, 255), 9, Enum.Font.GothamBold)
+    a.subJp = text("SubJp", "起きろ", 22, 0.785, rgb(210, 195, 255), 9, Enum.Font.GothamBold)
     a.subEn = text("SubEn", "S H A D O W   E X T R A C T I O N", 13, 0.83, C.ice, 9, Enum.Font.GothamBold)
 
     a.pin = frame(a.layer, {Name = "Pinpoint", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
         BackgroundColor3 = white, BackgroundTransparency = 1, ZIndex = 12})
     round(a.pin)
     a.dark = frame(a.layer, {Name = "ShadowPulse", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), ZIndex = 12})
-    a.flash = frame(a.layer, {Name = "AriseFlash", Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(225, 210, 255), ZIndex = 13})
+    a.flash = frame(a.layer, {Name = "AriseFlash", Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(230, 215, 255), ZIndex = 13})
 end
 
 function X.bootDrawArise(c)
@@ -8035,10 +8701,97 @@ function X.bootDrawArise(c)
     local r = raw < 0 and raw or raw / stretch         -- storyboard time (pre-roll stays at real speed)
     local rm = c.rm
     local reduced = rm < 1
+    local ORIGIN = a.origin
+    local floorY = ORIGIN.Y
+    local world = a.world
 
     local vis = 1 - win(r, V.IMPACT - 0.02, 0.25)
     a.layer.Visible = vis > 0.001
+
+    -- Hand off back to the real game camera & tear down the 3D stage as soon as
+    -- the gate pinches shut and o.root turns opaque for the Crystal Emblem.
+    if r >= V.IMPACT then
+        a.worldActive = false
+        if not a.worldReleased then
+            a.worldReleased = true
+            X.bootAriseWorldCleanup()
+        end
+        return
+    end
     if not a.layer.Visible then return end
+
+    -- Activate live 3D workspace stage + Scriptable camera + Lighting grade once pre-roll ends
+    if r >= 0 and not a.worldReleased and world and world.stage and world.stage.Parent then
+        a.worldActive = true
+        if not world.camBound then
+            world.camBound = true
+            local cam = workspace.CurrentCamera
+            world.cam = cam
+            if cam then
+                world.savedCamType = cam.CameraType
+                world.savedCamCF = cam.CFrame
+                world.savedFov = cam.FieldOfView
+                cam.CameraType = Enum.CameraType.Scriptable
+            end
+            pcall(function()
+                RunService:BindToRenderStep("TDXAriseCamera", Enum.RenderPriority.Camera.Value + 1, function()
+                    local liveCam = workspace.CurrentCamera
+                    if liveCam and a.worldActive and world.camCF then
+                        if liveCam.CameraType ~= Enum.CameraType.Scriptable then
+                            liveCam.CameraType = Enum.CameraType.Scriptable
+                        end
+                        liveCam.CFrame = world.camCF
+                        liveCam.FieldOfView = world.camFOV or 48
+                    end
+                end)
+            end)
+        end
+        if not world.lightingApplied then
+            world.lightingApplied = true
+            pcall(function()
+                local Lighting = game:GetService("Lighting")
+                world.lightingSaved = {
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                    Brightness = Lighting.Brightness,
+                    ClockTime = Lighting.ClockTime,
+                    ExposureCompensation = Lighting.ExposureCompensation,
+                }
+                Lighting.ClockTime = 0
+                Lighting.Brightness = 0.35
+                Lighting.Ambient = Color3.fromRGB(22, 14, 44)
+                Lighting.OutdoorAmbient = Color3.fromRGB(14, 9, 30)
+                Lighting.ExposureCompensation = 0.15
+
+                if a.usePostFx then
+                    world.bloom = Instance.new("BloomEffect")
+                    world.bloom.Name = "TDXAriseBloom"
+                    world.bloom.Intensity = 1.25
+                    world.bloom.Size = 28
+                    world.bloom.Threshold = 0.82
+                    world.bloom.Parent = Lighting
+
+                    world.dof = Instance.new("DepthOfFieldEffect")
+                    world.dof.Name = "TDXAriseDoF"
+                    world.dof.FarIntensity = 0.1
+                    world.dof.NearIntensity = 0
+                    world.dof.FocusDistance = 18
+                    world.dof.InFocusRadius = 28
+                    world.dof.Parent = Lighting
+
+                    world.cc = Instance.new("ColorCorrectionEffect")
+                    world.cc.Name = "TDXAriseCC"
+                    world.cc.Contrast = 0.22
+                    world.cc.Saturation = 0.12
+                    world.cc.Brightness = 0
+                    world.cc.TintColor = Color3.fromRGB(235, 224, 255)
+                    world.cc.Parent = Lighting
+                end
+            end)
+        end
+    else
+        a.worldActive = false
+    end
 
     local w, h, maxd = c.w, c.h, c.maxDim
     local cx, cy = w * 0.5, h * FX.GEMSCREENY
@@ -8046,15 +8799,16 @@ function X.bootDrawArise(c)
     local burst = FX.decay(r - A.NAME, 3)              -- slow glow swell (stretched)
     local hit = FX.decay((r - A.NAME) * stretch, 3)    -- sharp punch for shake/flash (real time)
     local collapseLin = math.clamp((r - A.COLLAPSE) / (V.IMPACT - A.COLLAPSE), 0, 1)
-    local collapse = collapseLin * collapseLin * (3 - 2 * collapseLin) * collapseLin -- softer start
+    local collapse = collapseLin * collapseLin * (3 - 2 * collapseLin) * collapseLin
     local keep = 1 - collapse
     local freeze = win(r, A.FREEZE, 0.08) * (1 - win(r, A.NAME - 0.02, 0.04))
     local dts = c.dt * (A.TEMPO or 1) * (1 - 0.97 * freeze)
     a.t += dts
     local t = a.t
     local open = win(r, 0, 0.35)
+    local sceneK = open * vis
 
-    -- Sound
+    -- Sound cues
     local drone = o.sounds and o.sounds.drone
     if drone then
         drone.Volume = (FX.SOUNDVOL.drone or 0.5) * vis * c.live
@@ -8071,9 +8825,9 @@ function X.bootDrawArise(c)
     end
     if r >= A.COLLAPSE then X.bootCue("ariseCollapse", "whoosh") end
 
-    -- Pre-roll: shadow pool from the player's feet
+    -- Pre-roll: shadow pool expanding from the player's feet over the real game
     local PRE = V.PRE or 0
-    local floodOn = PRE > 0 and r < 0.05
+    local floodOn = PRE > 0 and r < 0.06
     a.flood.Visible = floodOn
     if floodOn then
         if not a.floodAt then
@@ -8090,72 +8844,103 @@ function X.bootDrawArise(c)
             a.floodAt = (ok and at) or Vector2.new(cx, h * 0.62)
         end
         local dx, dy = a.floodAt.X, a.floodAt.Y
-        local k = math.clamp((r + PRE * 0.7) / (PRE * 0.7), 0, 1)
+        local k = math.clamp((r + PRE * 0.72) / (PRE * 0.72), 0, 1)
         k = k * k
         local reach = 2 * math.sqrt(math.max(dx, w - dx) ^ 2 + math.max(dy, h - dy) ^ 2) + 24
-        local d = reach * k * 1.2
+        local d = reach * k * 1.25
         a.flood.Position = UDim2.fromOffset(dx, dy)
         a.flood.Size = UDim2.fromOffset(d, d * (0.25 + 0.75 * k))
         a.floodRim.Thickness = 2 + 4 * k
-        a.floodRim.Transparency = d > 1 and 0.15 or 1
+        a.floodRim.Transparency = d > 1 and 0.12 or 1
+    end
+    if a.backdrop then a.backdrop.ImageTransparency = 1 - 0.35 * sceneK * keep end
+
+    -- Global ParticleEmitter TimeScale: slows particles into suspended slow-motion
+    -- during the "a r i s e" whisper, then snaps back to full speed on the ARISE slam!
+    local pTimeScale = reduced and 0.65 or (1 - 0.94 * freeze + 0.65 * collapse)
+    for _, rec in ipairs(a.emitters) do
+        rec.em.TimeScale = pTimeScale
     end
 
-    -- Back glow, gate
-    local sceneK = open * vis
-    local glowK = sceneK * keep
-    a.backGlow.Size = UDim2.fromOffset(w * 1.7, h * 1.0)
-    a.backGlow.Position = UDim2.fromOffset(cx + math.sin(t * 0.4) * 12 * rm, h * 0.46)
-    a.backGlow.BackgroundTransparency = 1 - math.min(1, (0.55 + 0.25 * win(r, A.EYES, 0.5) + 0.3 * burst)) * glowK
-    if a.backdrop then a.backdrop.ImageTransparency = 1 - 0.55 * glowK end
-    local gateGrow = FX.outExpo((r - A.SIGIL) / 0.9)
-    local gateD = math.max(0, unit * 0.42 * gateGrow * (1 + 0.25 * burst) * (1 - 0.985 * collapse))
-    a.gate.Size = UDim2.fromOffset(gateD, gateD * 0.92)
-    a.gateStroke.Thickness = 3 + 5 * burst + 8 * collapse + 1.5 * math.sin(t * 5)
-    a.gateStroke.Transparency = 1 - 0.95 * sceneK * (gateGrow > 0.01 and 1 or 0)
-    a.gateGrad.Rotation = (t * 90 * (1 + 4 * collapse)) % 360
-    a.gate2.Size = UDim2.fromOffset(gateD * 0.72, gateD * 0.66)
-    a.gate2Stroke.Transparency = 1 - 0.8 * sceneK * (gateGrow > 0.01 and 1 or 0)
-    a.gate2Grad.Rotation = (-t * 160 * (1 + 4 * collapse)) % 360
-    a.gateCore.Size = UDim2.fromOffset(gateD * 0.95, gateD * 0.87)
-    a.gateCore.BackgroundTransparency = 1 - math.min(1, (0.45 + 0.4 * burst + 0.5 * collapse)) * sceneK * gateGrow
-    a.gateCoreGrad.Rotation = (t * 40) % 360
+    -- Arena mist & ambient embers
+    if a.useParticles then
+        local arenaOn = a.worldActive and keep > 0.05
+        for _, em in ipairs(a.arenaMist) do
+            em.Enabled = arenaOn
+            em.Rate = 10 * a.rateScale * (1 + 0.8 * burst) * keep
+        end
+        for _, em in ipairs(a.arenaEmbers) do
+            em.Enabled = arenaOn and r >= A.SIGIL
+            em.Rate = 14 * a.rateScale * (0.6 + 1.4 * win(r, A.EYES, 0.5) + 1.8 * burst) * keep
+        end
+    end
 
-    -- 3D stage
-    a.vp.ImageTransparency = 1 - sceneK * (1 - 0.9 * collapse)
+    -- 3D Abyssal Shadow Gate
+    local gateGrow = FX.outExpo((r - A.SIGIL) / 0.95)
+    local gateScale = math.max(0.05, gateGrow * (1 + 0.22 * burst) * (1 - 0.98 * collapse))
+    a.gateCore3D.Size = Vector3.new(0.25, 16 * gateScale, 16 * gateScale)
+    a.gateCore3D.Transparency = 1 - math.min(1, sceneK * gateGrow * (1 - 0.5 * collapse))
+    a.gateLight.Brightness = (2.5 + 3.5 * win(r, A.EYES, 0.5) + 6.5 * hit + 3.0 * collapse) * sceneK * gateGrow
+    for _, gr in ipairs(a.gateRings3D) do
+        local ang = gr.a + gr.dir * (t * 0.55 * (1 + 3.5 * collapse))
+        local rad = gr.R * gateScale
+        local p = a.gatePos + Vector3.new(math.cos(ang) * rad, math.sin(ang) * rad, 0.25)
+        local tang = Vector3.new(-math.sin(ang), math.cos(ang), 0)
+        gr.part.Size = Vector3.new(gr.baseThick, gr.baseThick, math.max(0.05, rad * math.pi * 2 / 24))
+        gr.part.CFrame = CFrame.lookAt(p, p + tang)
+        gr.part.Transparency = 1 - math.min(1, sceneK * gateGrow * (0.75 + 0.25 * math.sin(t * 6 + gr.u * 16) + 0.5 * hit))
+    end
+    if a.useParticles and a.gateSmokeEm then
+        local gateOn = a.worldActive and gateGrow > 0.05 and keep > 0.04
+        a.gateSmokeEm.Enabled = gateOn
+        a.gateVortexEm.Enabled = gateOn
+        a.gateSparkEm.Enabled = gateOn
+        a.gateSmokeEm.Rate = 22 * a.rateScale * (1 + 0.8 * burst) * keep
+        a.gateVortexEm.Rate = 28 * a.rateScale * (0.7 + 1.2 * burst) * keep
+        a.gateSparkEm.Rate = 30 * a.rateScale * (0.7 + 1.5 * burst) * keep
+    end
+
+    -- Strike / march timing
     local beat = (r - A.NAME) * stretch
     local travel = math.min(1, stretch / 2) / 32
     local swing = math.min(0.29, 0.16 * stretch)
     local strike = win(beat, -swing, swing)
     local walk = win(r, 0.075, A.RISE + 0.59)
     local moving = 4 * walk * (1 - walk)
-    local light = (reduced and 0.18 or 0.74) * FX.decay(beat, 5)
-    a.vp.LightColor = Color3.fromRGB(183, 156, 255):Lerp(Color3.fromRGB(246, 251, 255), light)
-    a.vp.Ambient = Color3.fromRGB(104, 81, 161):Lerp(Color3.fromRGB(55, 38, 100), freeze * 0.65)
-    a.vp.LightDirection = Vector3.new(-0.55 + 0.85 * walk, -0.7, -0.9)
 
+    -- Summoning circle on floor
     local sig = win(r, A.SIGIL, 0.55)
-    local sigPulse = 1 + 0.28 * burst
+    local sigPulse = 1 + 0.35 * burst
+    a.sigilLight.Brightness = (1.6 * sig + 4.5 * hit) * keep * sceneK
     for _, s in ipairs(a.sigil) do
         local on = math.clamp((sig * 1.15 - s.u) * 8, 0, 1)
-        local ang = s.a + s.dir * (t * 0.18 + 0.22 * strike * rm)
+        local ang = s.a + s.dir * (t * 0.22 + 0.24 * strike * rm)
         local pos = a.sigilC + Vector3.new(math.cos(ang) * s.R, 0, math.sin(ang) * s.R)
-        local radius = (pos - Vector3.new(0, 0, 3.2)).Magnitude
+        local radius = (pos - (ORIGIN + Vector3.new(0, 0, 3.2))).Magnitude
         local wave = reduced and 0 or FX.decay(beat - radius * travel, 8)
         if s.spoke then
-            s.part.CFrame = CFrame.lookAt(pos, a.sigilC + Vector3.new(0, 0.03, 0))
+            s.part.CFrame = CFrame.lookAt(pos, a.sigilC)
         else
             s.part.CFrame = CFrame.lookAt(pos, pos + Vector3.new(-math.sin(ang), 0, math.cos(ang)))
         end
         local flick = 0.75 + 0.25 * math.sin(t * 7 + s.u * 20)
-        s.part.Transparency = 1 - math.min(1, on * (flick * sigPulse * 0.74 + wave)) * keep * sceneK
+        s.part.Transparency = 1 - math.min(1, on * (flick * sigPulse * 0.78 + wave)) * keep * sceneK
     end
 
+    -- Army & Monarch Highlights
+    local armyEmerge = win(r, A.RISE, 0.65)
+    local eyesOn = win(r, A.EYES, 0.35)
+    a.armyHighlight.OutlineTransparency = 1 - math.min(1, (0.38 * armyEmerge + 0.45 * eyesOn + 0.35 * hit) * keep * sceneK)
+    a.armyHighlight.OutlineColor = Color3.fromRGB(95, 145, 255):Lerp(Color3.fromRGB(185, 115, 255), math.clamp(eyesOn * 0.5 + hit, 0, 1))
+    a.monarchHighlight.OutlineTransparency = 1 - math.min(1, (0.45 + 0.35 * eyesOn + 0.35 * freeze + 0.4 * hit) * keep * sceneK)
+    a.monarchHighlight.OutlineColor = Color3.fromRGB(165, 95, 255):Lerp(Color3.fromRGB(220, 200, 255), hit * 0.7)
+
+    -- Pose Monarch + Shadow Soldiers + drive per-soldier ParticleEmitters & Light Pillars
     for _, s in ipairs(a.soldiers) do
-        local kk = math.clamp((r - s.at) / 0.7, 0, 1)
-        -- Break the surface, brace briefly, then drive up through the legs.
+        local kk = math.clamp((r - s.at) / 0.72, 0, 1)
         kk = 0.54 * win(kk, 0, 0.32) + 0.46 * win(kk, 0.33, 0.67)
         if r >= s.at and s.row > 0 then X.bootCue("ariseRow" .. s.row, "thump") end
-        s.distance = s.distance or (s.base.Position - Vector3.new(0, s.base.Position.Y, 3.2)).Magnitude
+        s.distance = s.distance or (s.base.Position - Vector3.new(ORIGIN.X, s.base.Position.Y, ORIGIN.Z + 3.2)).Magnitude
         local arrival = beat - s.distance * travel
         local response = win(arrival, 0, 0.19)
         local sink = win(collapseLin, 0.035 * (5 - s.row), 0.82)
@@ -8166,12 +8951,12 @@ function X.bootDrawArise(c)
         local animated = s.rig and s.rig.animated
         local lean = math.rad((animated and -12 or -30) * (1 - kk) + 6 * collapseLin)
         local sway = math.sin(t * 1.3 + s.depth) * 0.02 * rm
+
         if animated then
             local pose
             local walkZ = 0
             if s.isMonarch then
                 local M = X.bootAriseMonarchPoses(t)
-                -- walk in from behind the sigil (local -Z faces the camera after the pi turn)
                 walkZ = 3.5 * (1 - walk)
                 local stepT = walk * math.pi * 4
                 local stride = math.min(1, moving * 2)
@@ -8198,7 +8983,6 @@ function X.bootDrawArise(c)
                 pose = ariseMix(pose, M.rest, win(r, A.NAME + 0.42, 0.37))
             else
                 local P = X.bootArisePoses(t, s.ph, s.variant)
-                -- hands first, then the body hauls itself out, then it settles
                 local up = math.clamp(kk / 0.55, 0, 1)
                 pose = ariseMix(P.reach, P.crawl, up * up * (3 - 2 * up))
                 local settle = math.clamp((r - s.at - 0.55) / 0.35, 0, 1)
@@ -8211,24 +8995,19 @@ function X.bootDrawArise(c)
                     pose.neck = (pose.neck or 0) - 0.22 * math.sin(salute * math.pi)
                 end
                 pose = ariseMix(pose, P.sink, win(sink, 0, 0.65))
-                -- soldiers glance toward you while they wait, then lock on
                 local look = win(r, s.at + 0.9, 0.3) * (1 - win(r, A.NAME, 0.1))
-                local toward = math.clamp(-s.base.Position.X * 0.08, -0.6, 0.6)
+                local toward = math.clamp(-(s.base.Position.X - ORIGIN.X) * 0.08, -0.6, 0.6)
                 if pose == P.reach or pose == P.crawl or pose == P.hunch or pose == P.alert
                     or pose == P.roar or pose == P.kneel or pose == P.sink then
-                    pose = ariseMix(pose, pose, 0.5) -- private copy before adding offsets
+                    pose = ariseMix(pose, pose, 0.5)
                 end
                 pose.neckY = (pose.neckY or 0) + toward * look
-                -- emergence jitter: shoulders twitch while clawing out
                 local claw = math.sin(math.clamp(kk, 0, 1) * math.pi)
                 pose.waistY = (pose.waistY or 0) + 0.12 * math.sin(t * 9 + s.ph) * claw
             end
-            -- Weight: follow the target pose with a damped spring. Snappier on
-            -- the slam so the ARISE hit still lands on the frame.
             local since = r - A.NAME
             local rate = (since >= -0.05 and since < 0.3) and 22 or (s.isMonarch and 8 or 9)
             if reduced then rate = rate * 1.5 end
-            -- Key the strike directly so the arm cannot trail the sound at low FPS.
             if s.isMonarch and beat >= -swing and beat < 0.12 then
                 s.cur = nil
             end
@@ -8242,104 +9021,164 @@ function X.bootDrawArise(c)
         else
             s.model:PivotTo(s.base * CFrame.new(0, y, 0) * CFrame.Angles(lean + sway, 0, 0))
         end
+
         local emerge = (kk > 0 and kk < 1) and 1 or 0
+        local eyeK = win(r, A.EYES + s.eyeDelay, 0.12) * vis
+
+        -- Soldier body & pool ParticleEmitters
+        if a.useParticles then
+            local aliveInScene = a.worldActive and (s.isMonarch or (kk > 0.04 and sink < 0.85))
+            if s.bodySmoke then
+                s.bodySmoke.Enabled = aliveInScene
+                s.bodySmoke.Rate = (s.isMonarch and 18 or 9) * a.rateScale * (0.7 + 0.8 * eyesOn + 1.1 * burst) * keep
+            end
+            if s.bodyFlame then
+                s.bodyFlame.Enabled = aliveInScene and (s.isMonarch and r >= A.SIGIL or eyeK > 0.05)
+                s.bodyFlame.Rate = (s.isMonarch and 20 or 8) * a.rateScale * (0.4 + 0.8 * eyeK + 1.4 * burst) * keep
+            end
+            if s.poolSmoke then
+                s.poolSmoke.Enabled = a.worldActive and r >= s.at - 0.14 and sink < 0.9
+                s.poolSmoke.Rate = 10 * a.rateScale * (0.4 + 1.4 * emerge + 0.8 * burst) * keep
+            end
+            if s.poolSparks then
+                s.poolSparks.Enabled = a.worldActive and r >= s.at - 0.08 and sink < 0.85
+                s.poolSparks.Rate = 9 * a.rateScale * (0.3 + 1.5 * emerge + 1.2 * burst) * keep
+            end
+        end
+
+        -- Vertical emergence Beam pillar
+        if s.pillar then
+            local pil = FX.pulse01(math.clamp((r - (s.at - 0.08)) / 0.55, 0, 1))
+            local pilOn = a.worldActive and pil > 0.02 and not reduced
+            s.pillar.Enabled = pilOn
+            if pilOn then
+                s.pillar.Width0 = (2.8 * pil)
+                s.pillar.Width1 = (0.5 * pil)
+            end
+        end
+
+        -- Debris chunks
         if s.debris then
             local dt0 = (r - s.at) * math.min(2.8, stretch)
             for _, d in ipairs(s.debris) do
                 if dt0 > 0 and dt0 < 0.9 then
-                    local p = Vector3.new(d.x, 0.2, d.z) + d.v * dt0 * 0.9 + Vector3.new(0, -14 * dt0 * dt0, 0)
+                    local p = Vector3.new(d.x, floorY + 0.2, d.z) + d.v * dt0 * 0.9 + Vector3.new(0, -14 * dt0 * dt0, 0)
                     d.part.CFrame = CFrame.new(p) * CFrame.Angles(dt0 * d.spin, dt0 * d.spin * 0.7, 0)
-                    d.part.Transparency = (p.Y < 0) and 1 or (1 - (1 - dt0 / 0.9) * vis)
+                    d.part.Transparency = (p.Y < floorY) and 1 or (1 - (1 - dt0 / 0.9) * vis)
                 else
                     d.part.Transparency = 1
                 end
             end
         end
-        s.pool.Transparency = 1 - math.min(1, (0.25 + 0.6 * emerge * (1 - kk) + 0.4 * burst)) * keep * sceneK
+
+        s.pool.Transparency = 1 - math.min(1, (0.28 + 0.65 * emerge * (1 - kk) + 0.45 * burst)) * keep * sceneK
             * ((r >= s.at - 0.15) and 1 or 0)
-        local eyeK = win(r, A.EYES + s.eyeDelay, 0.12) * vis
-        local flare = (s.row == 0) and (1 + freeze) or (1 - 0.5 * freeze)
+        local flare = (s.row == 0) and (1 + freeze) or (1 - 0.45 * freeze)
         for _, e in ipairs(s.eyes) do e.Transparency = 1 - math.min(1, eyeK * flare) end
         for _, wp in ipairs(s.wisps) do
-            wp.Transparency = 1 - math.min(1, eyeK * (0.3 + 0.5 * burst + 0.5 * collapse + 0.4 * freeze))
+            wp.Transparency = 1 - math.min(1, eyeK * (0.35 + 0.5 * burst + 0.5 * collapse + 0.4 * freeze))
         end
     end
 
-    -- Monarch's hand aura (after posing, so it follows the hand)
+    -- =========================================================================
+    -- MONARCH'S RIGHT-HAND AURA (ParticleEmitters + PointLight + Crackling Beams)
+    -- =========================================================================
     local aura = a.aura
     if aura and aura.hand then
         local hcf = aura.hand.CFrame
         local hpos = aura.r6 and (hcf * CFrame.new(0, -aura.hand.Size.Y * 0.5, 0)).Position or hcf.Position
         a.handPos = hpos
+        aura.node.CFrame = CFrame.new(hpos)
+
         local charge = win(r, A.EYES - 0.25, 0.7)
         local surge = freeze
         local bt = r - A.NAME
         local burstOn = bt >= 0
-        local after = burstOn and (0.45 * (1 - collapseLin)) or 0
+        local after = burstOn and (0.5 * (1 - collapseLin)) or 0
         local gathered = win(r, A.EYES + 0.04, 0.45)
-        local level = burstOn and after or (charge * (0.35 + 0.5 * gathered + 0.35 * surge))
-        local flick = 0.85 + 0.15 * math.sin(t * 23) + 0.1 * math.sin(t * 37)
+        local level = burstOn and after or (charge * (0.35 + 0.5 * gathered + 0.4 * surge))
+        local flick = 0.86 + 0.14 * math.sin(t * 23) + 0.08 * math.sin(t * 37)
         local pre = burstOn and 0 or (0.5 * FX.pulse01(math.clamp((r - (A.NAME - 0.12)) / 0.12, 0, 1)))
         local flashK = FX.decay(beat, 8) * rm
         if burstOn and not aura.origin then aura.origin = hpos end
-        local base = CFrame.new(hpos)
-        local coreS = (0.18 + 0.22 * level + 0.2 * pre) * flick + 2.5 * flashK
+
+        -- Dynamic PointLight on the palm
+        aura.light.Brightness = (level * 5.2 + surge * 3.0 + flashK * 14.0) * vis
+        aura.light.Range = 18 + level * 18 + flashK * 26
+
+        -- Small inner core orb
+        local coreS = (0.14 + 0.2 * level + 0.18 * pre) * flick + 1.4 * flashK
         aura.core.Size = Vector3.one * math.max(0.05, coreS)
-        aura.core.CFrame = base
-        aura.core.Transparency = 1 - math.min(1, (level * 0.9 + flashK)) * vis
-        local glowS = (0.5 + 0.5 * level + 0.4 * pre) * (0.92 + 0.08 * math.sin(t * 11)) + 5 * flashK
-        aura.glow.Size = Vector3.one * glowS
-        aura.glow.CFrame = base
-        aura.glow.Transparency = 1 - math.min(0.6, level * 0.3 + 0.5 * flashK) * vis
-        aura.shell.Size = Vector3.one * (1.0 + 0.8 * level + 0.6 * surge + 18 * (burstOn and FX.outExpo(math.min(1, bt / 0.5)) or 0))
-        aura.shell.CFrame = (burstOn and CFrame.new(aura.origin) or base) * CFrame.Angles(t * 2, t * 3, 0)
-        aura.shell.Transparency = 1 - math.min(1, (burstOn and 0.44 * FX.decay(beat, 6) * rm or level * 0.5)) * vis
-        for _, f in ipairs(aura.flames) do
-            local life = (t * 1.6 + f.ph) % 1
-            local ang = f.ang + t * f.sp
-            local rr = f.rad * (1 + 0.6 * level + 0.5 * surge) * (1 - 0.5 * life)
-            local up = life * (1.4 + 1.6 * level + 1.2 * surge)
-            local p = hpos + Vector3.new(math.cos(ang) * rr, up, math.sin(ang) * rr)
-            local len = f.len * (0.6 + 0.8 * level + 0.6 * surge) * (1 - life)
-            f.part.Size = Vector3.new(0.05 + 0.04 * level, math.max(0.05, len), 0.05 + 0.04 * level)
-            f.part.CFrame = CFrame.new(p) * CFrame.Angles(0, ang, 0.25 * math.sin(t * 6 + f.ph * 6))
-            f.part.Transparency = 1 - math.min(1, level * 1.1 * math.sin(life * math.pi)) * vis
-        end
-        for _, sp in ipairs(aura.sparks) do
-            local ang = sp.ang + t * sp.sp
-            local rr = sp.rad * (1 + level)
-            local off = CFrame.Angles(sp.tilt, ang, 0) * Vector3.new(rr, 0, 0)
-            sp.part.CFrame = CFrame.new(hpos + off)
-            sp.part.Transparency = 1 - math.min(1, level * (0.6 + 0.4 * math.sin(t * 15 + sp.ang * 5))) * vis
-        end
-        for _, sh in ipairs(aura.shards) do
-            local k = burstOn and math.clamp((bt - sh.delay) / 0.7, 0, 1) or 0
-            if k > 0 and k < 1 then
-                local d = sh.dist * FX.outExpo(k)
-                local p = aura.origin + sh.dir * d
-                sh.part.Size = Vector3.new(0.16 * (1 - k) + 0.04, 0.16 * (1 - k) + 0.04, 0.4 + 2.6 * (1 - k))
-                sh.part.CFrame = CFrame.lookAt(p, p + sh.dir)
-                sh.part.Transparency = 1 - (1 - k) * vis
-            else
-                sh.part.Transparency = 1
+        aura.core.CFrame = CFrame.new(hpos)
+        aura.core.Transparency = 1 - math.min(1, (level * 0.85 + flashK)) * vis
+
+        if a.useParticles and aura.darkEm then
+            local auraOn = a.worldActive and level > 0.04 and keep > 0.04
+            aura.darkEm.Enabled = auraOn
+            aura.fireEm.Enabled = auraOn
+            aura.sparkEm.Enabled = auraOn
+            aura.darkEm.Rate = 34 * a.rateScale * math.max(0.25, level + 0.6 * surge)
+            aura.fireEm.Rate = 46 * a.rateScale * math.max(0.25, level + 0.9 * surge)
+            aura.sparkEm.Rate = 42 * a.rateScale * math.max(0.25, level + 1.1 * surge)
+
+            -- One-shot radial ParticleEmitter detonation on ARISE!
+            if burstOn and not a.burstFired and a.worldActive then
+                a.burstFired = true
+                local sc = math.max(0.35, a.rateScale)
+                aura.burstFire:Emit(math.floor(42 * sc))
+                aura.burstSparks:Emit(math.floor(85 * sc))
+                aura.burstSmoke:Emit(math.floor(32 * sc))
             end
         end
+
+        -- Crackling orbital Beams around the palm
+        local arcOn = a.worldActive and level > 0.18 and not reduced
+        for _, arc in ipairs(aura.arcs) do
+            arc.beam.Enabled = arcOn
+            if arcOn then
+                local ang = t * arc.sp + arc.ph
+                local rad = 0.75 + 0.75 * level + 0.5 * surge
+                arc.a0.Position = Vector3.new(math.cos(ang) * rad, math.sin(ang * 1.4) * rad * 0.6, math.sin(ang) * rad)
+                arc.a1.Position = Vector3.new(math.cos(ang + 2.2) * rad, -math.sin(ang * 1.2) * rad * 0.6, math.sin(ang + 2.2) * rad)
+                arc.beam.Width0 = 0.08 + 0.14 * level
+                arc.beam.Width1 = 0.03 + 0.06 * level
+            end
+        end
+
+        -- Expanding detonation shock rings
         for _, rg in ipairs(aura.rings) do
             local k = burstOn and math.clamp((bt - rg.delay) / 0.75, 0, 1) or 0
             if k > 0 and k < 1 then
-                local d = 1 + 34 * FX.outExpo(k)
+                local d = 1 + 36 * FX.outExpo(k)
                 rg.part.Size = Vector3.new(0.03, d, d)
                 rg.part.CFrame = CFrame.new(aura.origin) * CFrame.Angles(rg.tilt, 0, math.pi / 2)
-                rg.part.Transparency = 1 - 0.7 * (1 - k) ^ 1.5 * vis
+                rg.part.Transparency = 1 - 0.72 * (1 - k) ^ 1.5 * vis
             else
                 rg.part.Transparency = 1
             end
         end
-
     end
 
-    -- Monarch's greatsword (after posing, so it follows the left hand).
-    -- Drive the sword from the strike clock, independent of idle motion.
+    -- =========================================================================
+    -- CURVED SOUL-TETHER BEAMS (pool -> palm during gathering)
+    -- =========================================================================
+    for _, te in ipairs(a.tethers) do
+        local sd = te.soldier
+        local back = r - (A.EYES - 0.12 + sd.eyeDelay * 0.65)
+        local u = back / 0.52
+        local active = a.worldActive and u > 0 and u < 1 and not reduced
+        te.beam.Enabled = active
+        if active then
+            local k = math.sin(math.pi * u)
+            te.beam.Width0 = 0.36 * k
+            te.beam.Width1 = 0.14 * k
+            te.beam.CurveSize0 = te.side * (2.6 + sd.row * 0.75) * (0.7 + 0.5 * k)
+        end
+    end
+
+    -- =========================================================================
+    -- MONARCH'S GREATSWORD (real Trail + blade flames + drag sparks + crater burst)
+    -- =========================================================================
     local gs = a.greatsword
     if gs and gs.hand then
         local hcf = gs.hand.CFrame
@@ -8349,7 +9188,7 @@ function X.bootDrawArise(c)
         local raiseK = win(r, A.EYES + 0.16, 0.52)
         local plantK = strike
         local hitT = beat
-        local dragAngle = math.acos(math.clamp((gripPos.Y - 0.035) / -gs.tipY, 0, 1))
+        local dragAngle = math.acos(math.clamp((gripPos.Y - floorY - 0.035) / -gs.tipY, 0, 1))
         local dragRot = yaw * CFrame.Angles(0, -0.32, 0) * CFrame.Angles(-dragAngle, 0, 0)
         local liftRot = yaw * CFrame.Angles(1.62, 0, -0.38)
         local windRot = yaw * CFrame.Angles(2.64, 0, -0.5)
@@ -8358,9 +9197,8 @@ function X.bootDrawArise(c)
         if hitT >= 0 then
             if not gs.plantP then
                 local point = gripPos + plant.UpVector * gs.tipY
-                gs.plantP = Vector3.new(point.X, 0.06, point.Z)
+                gs.plantP = Vector3.new(point.X, floorY + 0.06, point.Z)
             end
-            -- Keep the blade directed into the original crack as the torso recovers.
             local up = gripPos - gs.plantP
             if up.Y > 0.2 then
                 local right = up:Cross(yaw.ZVector).Unit
@@ -8369,110 +9207,79 @@ function X.bootDrawArise(c)
         end
         local base = CFrame.new(gripPos) * ready:Lerp(plant, plantK)
         for _, gp in ipairs(gs.parts) do gp.part.CFrame = base * gp.off end
+        gs.trailHost.CFrame = base
         local tipPos = (base * CFrame.new(0, gs.tipY, 0)).Position
 
-        -- Glow: fuller and edges wake with the eyes, flare on the slam
-        local glow = math.min(1, 0.3 + 0.35 * win(r, A.EYES, 0.3) + 0.35 * raiseK * (0.8 + 0.2 * math.sin(t * 18)) + 0.7 * burst)
+        -- Blade glow + PointLight
+        local glow = math.min(1, 0.35 + 0.35 * win(r, A.EYES, 0.3) + 0.35 * raiseK * (0.8 + 0.2 * math.sin(t * 18)) + 0.7 * burst)
         for _, fp in ipairs(gs.fullers) do fp.Transparency = 1 - glow * vis end
-        for _, ep in ipairs(gs.edges) do ep.Transparency = 1 - math.min(1, 0.25 + 0.6 * glow) * vis end
-        if gs.core then gs.core.Transparency = 1 - math.min(1, 0.4 + 0.6 * glow) * vis end
+        for _, ep in ipairs(gs.edges) do ep.Transparency = 1 - math.min(1, 0.3 + 0.65 * glow) * vis end
+        if gs.core then gs.core.Transparency = 1 - math.min(1, 0.45 + 0.55 * glow) * vis end
+        if gs.coreLight then gs.coreLight.Brightness = (0.8 + 2.4 * glow + 4.5 * hit) * vis end
         if hitT >= 0 then X.bootCue("ariseSwordPlant", "impact") end
 
-        -- Afterimages along the slam swing
-        local ghostK = win(beat, -swing, 0.07) * (1 - win(beat, 0, 0.22))
-        if ghostK > 0 and not reduced then
-            table.insert(gs.hist, {time = raw, cf = base})
-            while #gs.hist > 1 and gs.hist[2].time < raw - 0.18 do table.remove(gs.hist, 1) end
-        end
-        for i, gp in ipairs(gs.ghosts) do
-            local sample = raw - i * 0.032
-            local hcf2
-            for j = #gs.hist - 1, 1, -1 do
-                local lo, hi = gs.hist[j], gs.hist[j + 1]
-                if lo.time <= sample and hi.time > lo.time then
-                    hcf2 = lo.cf:Lerp(hi.cf, math.clamp((sample - lo.time) / (hi.time - lo.time), 0, 1))
-                    break
-                end
-            end
-            if hcf2 and ghostK > 0 and not reduced then
-                gp.CFrame = hcf2 * gs.ghostOff
-                gp.Transparency = 1 - ghostK * (0.55 - i * 0.1) * vis
-            else
-                gp.Transparency = 1
-            end
+        -- Real Trail ribbon during raise, windup, and downswing
+        local trailOn = a.worldActive and (raiseK > 0.08 and hitT < 0.22) and not reduced
+        gs.trail.Enabled = trailOn
+
+        -- Blade smoke & flames
+        if a.useParticles and gs.bladeSmoke then
+            local bOn = a.worldActive and keep > 0.05
+            gs.bladeSmoke.Enabled = bOn
+            gs.bladeFlame.Enabled = bOn and (raiseK > 0.05 or glow > 0.45)
+            gs.bladeSmoke.Rate = 18 * a.rateScale * (0.7 + 0.9 * glow)
+            gs.bladeFlame.Rate = 22 * a.rateScale * (0.5 + 1.3 * glow)
         end
 
-        -- Sparks where the point scrapes the floor during the walk-in
-        local dragging = (1 - raiseK) * (1 - plantK) * (tipPos.Y < 0.45 and 1 or 0)
-        local floorP = Vector3.new(tipPos.X, 0.06, tipPos.Z)
-        for _, spk in ipairs(gs.sparks) do
-            local life = (t * spk.sp + spk.ph) % 1
-            local dir = Vector3.new(math.sin(spk.ang) * 0.9, 0, -math.cos(spk.ang))
-            local p = floorP + dir * life * 1.3 + Vector3.new(0, life * 1.1 - life * life * 1.4, 0)
-            spk.part.CFrame = CFrame.lookAt(p, p + dir + Vector3.new(0, 0.6 - life * 1.2, 0))
-            spk.part.Transparency = 1 - (1 - life) * dragging * moving * vis
+        -- Real floor drag sparks during the walk-in
+        local dragging = (1 - raiseK) * (1 - plantK) * ((tipPos.Y - floorY) < 0.45 and 1 or 0) * moving
+        gs.dragNode.CFrame = CFrame.new(tipPos.X, floorY + 0.08, tipPos.Z)
+        if a.useParticles and gs.dragSparks then
+            gs.dragSparks.Enabled = a.worldActive and dragging > 0.08
+            gs.dragSparks.Rate = 42 * a.rateScale * dragging
         end
 
-        -- Crater: shock ring and cracks where the point went in
-        if hitT >= 0 then
+        -- Crater on sword plant: one-shot Emit() sparks/smoke + PointLight + shock ring + cracks
+        if hitT >= 0 and gs.plantP then
+            gs.craterNode.CFrame = CFrame.new(gs.plantP + Vector3.new(0, 0.15, 0))
+            gs.craterLight.Brightness = (8.5 * FX.decay(hitT, 4.5) + 2.0 * burst) * keep * vis
+            if a.useParticles and gs.craterSparks and not a.craterFired and a.worldActive then
+                a.craterFired = true
+                local sc = math.max(0.35, a.rateScale)
+                gs.craterSparks:Emit(math.floor(70 * sc))
+                gs.craterSmoke:Emit(math.floor(34 * sc))
+            end
 
             local rk = math.clamp(hitT / 0.55, 0, 1)
             if rk < 1 then
-                local d = 0.5 + 9 * gs.k * FX.outExpo(rk)
+                local d = 0.5 + 11 * gs.k * FX.outExpo(rk)
                 gs.ring.Size = Vector3.new(0.04, d, d)
                 gs.ring.CFrame = CFrame.new(gs.plantP + Vector3.new(0, 0.04, 0)) * CFrame.Angles(0, 0, math.pi / 2)
-                gs.ring.Transparency = 1 - 0.85 * (1 - rk) ^ 1.5 * vis
+                gs.ring.Transparency = 1 - 0.88 * (1 - rk) ^ 1.5 * vis
             else
                 gs.ring.Transparency = 1
             end
-            local ck = FX.outExpo(math.clamp(hitT / 0.25, 0, 1))
+            local ck2 = FX.outExpo(math.clamp(hitT / 0.25, 0, 1))
             for _, cr in ipairs(gs.cracks) do
-                local len = cr.len * ck
+                local len = cr.len * ck2
                 local dir = Vector3.new(math.cos(cr.ang), 0, math.sin(cr.ang))
                 local mid = gs.plantP + dir * (len * 0.5) + Vector3.new(0, 0.035, 0)
-                cr.part.Size = Vector3.new(0.08 * gs.k, 0.03, math.max(0.05, len))
+                cr.part.Size = Vector3.new(0.09 * gs.k, 0.03, math.max(0.05, len))
                 cr.part.CFrame = CFrame.lookAt(mid, mid + dir)
-                cr.part.Transparency = 1 - math.min(1, 0.9 * (0.5 + 0.5 * FX.decay(hitT, 2.5)) + 0.4 * burst) * keep * vis
+                cr.part.Transparency = 1 - math.min(1, 0.92 * (0.5 + 0.5 * FX.decay(hitT, 2.5)) + 0.4 * burst) * keep * vis
             end
         else
+            gs.craterLight.Brightness = 0
             gs.ring.Transparency = 1
             for _, cr in ipairs(gs.cracks) do cr.part.Transparency = 1 end
         end
     end
 
-    -- Light runs out along the floor, then arcs back into the open hand.
-    local palm = a.handPos or Vector3.new(-1, 3.5, 3.2)
-    for _, path in ipairs(a.paths) do
-        local age = r - path.at
-        local back = r - (A.EYES - 0.08 + path.delay * 0.72)
-        local returning = back >= 0
-        local u = returning and back / 0.31 or (age + 0.28) / 0.28
-        if u > 0 and u < 1 and not reduced then
-            local start = returning and path.pool or path.source
-            local finish = returning and palm or path.pool
-            local arch = path.bend
-            if returning then arch += Vector3.new(0, 4.1 + 0.53 * path.row, 0) end
-            local q = returning and u * u or u
-            local point = start:Lerp(finish, q) + arch * (4 * q * (1 - q))
-            local tangent = finish - start + arch * (4 - 8 * q)
-            local k = math.sin(math.pi * u)
-            local width = 0.045 + 0.12 * k
-            path.star.CFrame = CFrame.new(point)
-            path.star.Size = Vector3.one * width
-            path.star.Transparency = 1 - sceneK * k
-            local len = (returning and 1.65 or 1.05) * k
-            path.tail.Size = Vector3.new(width * 0.48, width * 0.48, math.max(0.02, len))
-            path.tail.CFrame = CFrame.lookAt(point, point + tangent) * CFrame.new(0, 0, len * 0.5)
-            path.tail.Transparency = 1 - 0.88 * sceneK * k
-        else
-            path.star.Transparency, path.tail.Transparency = 1, 1
-        end
-    end
-
-    -- Fan from the shoulder line, overshoot once, then fold inward from the tips.
-    -- The front edge faces the camera. No geometry is allocated during playback.
+    -- =========================================================================
+    -- SHADOW SOVEREIGN MANTLE (obsidian blades + shadow-smoke plumes)
+    -- =========================================================================
     local fold = win(r, A.COLLAPSE - 0.08, 0.38)
-    local anchor = Vector3.new(0, 3.45, 2.15)
+    local anchor = ORIGIN + Vector3.new(0, 3.45, 2.15)
     for _, feather in ipairs(a.mantle) do
         local u, side = feather.u, feather.side
         local age = beat - 0.08 - u * 0.38
@@ -8483,81 +9290,101 @@ function X.bootDrawArise(c)
             local span = reduced and 1 or fan + 0.12 * recoil
             local sweep = (1 - fold) * span
             local breathe = 0.16 * math.sin(t * 2.8 - u * 4) * rm
-            local root = anchor + Vector3.new(side * (0.62 + u * 1.65), 0.4 - 1.68 * u, -0.55 * u)
-            local tip = anchor + Vector3.new(side * (1 + sweep * (5.4 + 1.85 * math.sin(math.pi * u))),
-                (5.5 - 6.7 * u + breathe) * sweep + 1.4 * fold, -1.6 - u * 1.5)
-            local axis = CFrame.lookAt((root + tip) * 0.5, tip)
-            local length = (tip - root).Magnitude
-            local width = (0.36 + 0.26 * (1 - u)) * (1 - 0.85 * fold)
+            local rootP = anchor + Vector3.new(side * (0.62 + u * 1.65), 0.4 - 1.68 * u, -0.55 * u)
+            local tipP = anchor + Vector3.new(side * (1 + sweep * (5.6 + 1.9 * math.sin(math.pi * u))),
+                (5.6 - 6.8 * u + breathe) * sweep + 1.4 * fold, -1.6 - u * 1.5)
+            local axis = CFrame.lookAt((rootP + tipP) * 0.5, tipP)
+            local length = (tipP - rootP).Magnitude
+            local width = (0.38 + 0.26 * (1 - u)) * (1 - 0.85 * fold)
             feather.blade.Size = Vector3.new(0.12, width, length)
             feather.blade.CFrame = axis * CFrame.Angles(0, 0, side * 0.32)
             feather.blade.Transparency = 1 - 0.94 * alpha
-            feather.edge.Size = Vector3.new(0.068, 0.062, length * 1.04)
+            feather.edge.Size = Vector3.new(0.07, 0.065, length * 1.04)
             feather.edge.CFrame = feather.blade.CFrame * CFrame.new(-side * 0.065, width * 0.49, 0)
             local gleam = FX.decay(age - 0.36, 3.4) + FX.decay(r - A.COLLAPSE + 0.08 - u * 0.09, 14)
-            feather.edge.Transparency = 1 - alpha * math.min(1, 0.48 + gleam)
+            feather.edge.Transparency = 1 - alpha * math.min(1, 0.52 + gleam)
+            if feather.plumeEm then
+                feather.plumeEm.Enabled = a.worldActive and alpha > 0.15
+                feather.plumeEm.Rate = 10 * a.rateScale * alpha
+            end
         else
             feather.blade.Transparency, feather.edge.Transparency = 1, 1
+            if feather.plumeEm then feather.plumeEm.Enabled = false end
         end
     end
 
-    -- Compose from the current pose. Use one continuous orbit, then pull
-    -- back on the downswing and let the army fill the frame during the bow.
+    -- =========================================================================
+    -- CINEMATIC CAMERA + LIGHTING POST-PROCESSING (Bloom / DoF / ColorCorrection)
+    -- =========================================================================
+    local closeK = win(r, A.EYES + 0.04, 0.49)
+    local revealK = win(beat, -swing, swing + 0.035)
     do
         local aspect = w / math.max(1, h)
         local extra = math.clamp(1.32 / math.max(0.35, aspect) - 1, 0, 2)
         local advance = win(r, 0, A.EYES + 0.25)
-        local close = win(r, A.EYES + 0.04, 0.49)
-        local reveal = win(beat, -swing, swing + 0.035)
         local retreat = win(r, A.NAME + 0.04, A.COLLAPSE - A.NAME)
         local angle = math.rad(-19 + 30 * advance)
-        local wide = Vector3.new(0, 2.85, -3)
-        local eye = a.headPos or Vector3.new(0, 4.6, 3.2)
+        local wide = ORIGIN + Vector3.new(0, 2.85, -3)
+        local eye = a.headPos or (ORIGIN + Vector3.new(0, 4.6, 3.2))
         local focus = eye:Lerp(a.handPos or eye, 0.32)
         a.focus = a.focus and a.focus:Lerp(focus, 1 - math.exp(-c.dt * 10)) or focus
         local pos = wide + CFrame.Angles(0, angle, 0) * Vector3.new(0, 2.7 - 2.8 * advance, 25 - 5 * advance + 9 * extra)
-        local near = a.focus + Vector3.new(-2.6, 0.18, 7.4 + 3 * extra - 0.7 * freeze)
-        local hero = Vector3.new(1.6 - 3.1 * retreat, 1.65 + 2.75 * retreat,
-            14 + 5 * retreat + 8 * extra + 3 * win(beat, 0, 0.85))
-        local look = wide:Lerp(a.focus, close):Lerp(Vector3.new(0, 3.1 + collapse, 1 - 5 * retreat), reveal)
-        pos = pos:Lerp(near, close):Lerp(hero, reveal)
-        local fov = lerp(49 - 4 * advance, 39, close)
-        fov = lerp(fov, 46 + 6 * hit + 3 * retreat, reveal)
-        -- Track the sword drag, climb above the paths, then descend to eye level.
+        local near = a.focus + Vector3.new(-2.6, 0.18, 7.2 + 3 * extra - 0.75 * freeze)
+        local hero = ORIGIN + Vector3.new(1.6 - 3.1 * retreat, 1.65 + 2.85 * retreat,
+            14.5 + 5.2 * retreat + 8 * extra + 3 * win(beat, 0, 0.85))
+        local look = wide:Lerp(a.focus, closeK):Lerp(ORIGIN + Vector3.new(0, 3.2 + collapse, 1 - 5.2 * retreat), revealK)
+        pos = pos:Lerp(near, closeK):Lerp(hero, revealK)
+        local fov = lerp(49 - 4 * advance, 38, closeK)
+        fov = lerp(fov, 46 + 7 * hit + 3 * retreat, revealK)
+
+        -- Track the blade drag at floor level, sweep into crane overhead, then descend to close-up
         local opening = 1 - win(r, 0.19, 0.43)
         local crane = win(r, 0.24, 0.49) * (1 - win(r, 0.76, 0.57))
-        local track = Vector3.new(4.3 - 2.6 * advance, 0.83 + 1.2 * advance, 8.4 + 5 * extra)
+        local track = ORIGIN + Vector3.new(4.3 - 2.6 * advance, 0.85 + 1.2 * advance, 8.4 + 5 * extra)
         pos = pos:Lerp(track, opening) + Vector3.new(0, 9.4, -2) * crane
-        look = look:Lerp(Vector3.new(0, 1.6, 0.1 + 3.5 * walk), opening)
+        look = look:Lerp(ORIGIN + Vector3.new(0, 1.6, 0.1 + 3.5 * walk), opening)
         look += Vector3.new(0, -1.25, -1.6) * crane
-        -- Rise above the kneeling ranks as the mantle closes.
+
+        -- Rise above the kneeling army as the mantle folds into the gate
         pos += Vector3.new(0, 5.5, -2.4) * fold
-        look = look:Lerp(Vector3.new(0, 2.2, -2), fold)
-        local kick = 0.105 * FX.decay(beat, 7)
+        look = look:Lerp(ORIGIN + Vector3.new(0, 2.4, -3), fold)
+
+        local kick = 0.14 * FX.decay(beat, 7)
         if reduced then
-            pos, look, fov, kick = Vector3.new(0, 3.8, 19 + 9 * extra), wide, 48, 0
+            pos, look, fov, kick = ORIGIN + Vector3.new(0, 3.8, 19 + 9 * extra), wide, 48, 0
         end
-        a.cam.CFrame = CFrame.lookAt(pos, look)
+        world.camCF = CFrame.lookAt(pos, look)
             * CFrame.new(math.sin(beat * 51) * kick, -math.cos(beat * 43) * kick, 0)
             * CFrame.Angles(0, 0, math.sin(beat * 36) * kick * 0.09)
-        a.cam.FieldOfView = fov
+        world.camFOV = fov
     end
 
-    -- Fog, smoke, embers
-    for _, f in ipairs(a.fog) do
-        local d = maxd * f.size
-        local x = ((f.x + t * f.sp) % 1.4) - 0.2
-        local px, py = x * w, f.y * h
-        px, py = lerp(px, cx, collapse), lerp(py, cy, collapse)
-        f.frame.Size = UDim2.fromOffset(d * (1 - 0.8 * collapse), d * 0.28 * (1 - 0.8 * collapse))
-        f.frame.Position = UDim2.fromOffset(px, py)
-        f.frame.BackgroundTransparency = 1 - f.alpha * sceneK * (1 + burst)
+    -- Dynamic Lighting Post-Processing
+    if world and a.usePostFx then
+        local closeOnly = closeK * (1 - revealK)
+        if world.bloom then
+            world.bloom.Intensity = 1.2 + 0.55 * freeze + 1.45 * hit
+            world.bloom.Size = 26 + 16 * hit
+        end
+        if world.dof then
+            world.dof.FocusDistance = lerp(22, 8.5, closeOnly)
+            world.dof.InFocusRadius = lerp(32, 6.5, closeOnly)
+            world.dof.FarIntensity = lerp(0.08, 0.48, closeOnly)
+        end
+        if world.cc then
+            world.cc.Saturation = lerp(0.14, -0.58, freeze) + 0.25 * hit
+            world.cc.Contrast = 0.22 + 0.22 * freeze + 0.18 * hit
+            world.cc.Brightness = -0.06 * freeze + 0.16 * FX.decay(beat, 9) * rm
+            world.cc.TintColor = Color3.fromRGB(235, 224, 255):Lerp(Color3.fromRGB(190, 170, 255), freeze * 0.7)
+        end
     end
+
+    -- Subtle 2D foreground smoke & embers framing the lens
     local smokeK = win(r, A.RISE - 0.1, 0.6) * vis
     for _, s in ipairs(a.smoke) do
         s.y -= dts * s.vy * (1 + 2 * burst)
         s.rot += dts * s.spin
-        if s.y < 0.35 and collapse <= 0 then
+        if s.y < 0.45 and collapse <= 0 then
             s.y = 1.05 + a.rng:NextNumber(0, 0.1)
             s.x = a.rng:NextNumber(-0.05, 1.05)
         end
@@ -8567,7 +9394,7 @@ function X.bootDrawArise(c)
         s.img.Size = UDim2.fromOffset(d * (1 - 0.85 * collapse), d * (1 - 0.85 * collapse))
         s.img.Position = UDim2.fromOffset(px, py)
         s.img.Rotation = s.rot + collapse * 400
-        local fadeTop = math.clamp((s.y - 0.35) / 0.3, 0, 1)
+        local fadeTop = math.clamp((s.y - 0.45) / 0.3, 0, 1)
         s.img.ImageTransparency = 1 - s.alpha * smokeK * fadeTop
     end
     local emberK = win(r, A.RISE, 0.5) * vis
@@ -8587,8 +9414,8 @@ function X.bootDrawArise(c)
     end
 
     a.vig.Size = UDim2.fromOffset(maxd * 1.25, maxd * 1.0)
-    a.vigStroke.Thickness = maxd * 0.6
-    a.vigStroke.Transparency = 1 - 0.75 * sceneK
+    a.vigStroke.Thickness = maxd * 0.55
+    a.vigStroke.Transparency = 1 - 0.68 * sceneK
 
     -- Shockwaves
     for i, sh in ipairs(a.shocks) do
@@ -8603,17 +9430,17 @@ function X.bootDrawArise(c)
         end
     end
 
-    -- Whisper, then the slam
+    -- Whisper ("a r i s e"), then ARISE slam
     local wK = win(r, A.FREEZE, 0.05) * (1 - win(r, A.NAME - 0.03, 0.03)) * vis
     a.whisper.MaxVisibleGraphemes = math.max(0, math.floor((r - A.FREEZE) * 30))
-    a.whisper.TextTransparency = 1 - 0.85 * wK
+    a.whisper.TextTransparency = 1 - 0.88 * wK
     local shown = (r >= A.NAME and 1 or 0) * (1 - win(r, A.NAME + 0.42, 0.22)) * vis
-    local fit = math.min(1, w / 410, h / 660)
-    local scale = fit * (reduced and 1 or lerp(1.32, 1, FX.outBack(math.clamp(beat / 0.32, 0, 1))))
+    local fitScale = math.min(1, w / 410, h / 660)
+    local scale = fitScale * (reduced and 1 or lerp(1.34, 1, FX.outBack(math.clamp(beat / 0.32, 0, 1))))
     for _, s in ipairs(a.titleScales) do s.Scale = scale end
     a.title.TextTransparency = 1 - shown
-    a.title.TextStrokeTransparency = 1 - shown * 0.4
-    a.titleStroke.Transparency = 1 - shown * 0.8
+    a.title.TextStrokeTransparency = 1 - shown * 0.45
+    a.titleStroke.Transparency = 1 - shown * 0.82
     local jitter = reduced and 0 or (math.sin(raw * 131) * 3 * hit)
     local off = (4 + 16 * hit) * (reduced and 0.3 or 1)
     a.titleBlue.Position = UDim2.new(0.5, -off + jitter, 0.70, 0)
@@ -8623,20 +9450,18 @@ function X.bootDrawArise(c)
     a.subJp.TextTransparency = 1 - shown * win(r, A.NAME + 0.09, 0.16)
     a.subEn.TextTransparency = 1 - 0.85 * shown * win(r, A.NAME + 0.16, 0.16)
 
-    -- Pinpoint where the gate pinches shut
+    -- Pinpoint where the gate pinches shut into the Crystal Emblem
     local pinT = math.clamp((r - (V.IMPACT - 0.18)) / 0.18, 0, 1)
-    local pinS = 4 + 26 * FX.pulse01(pinT)
+    local pinS = 4 + 28 * FX.pulse01(pinT)
     a.pin.Size = UDim2.fromOffset(pinS, pinS)
     a.pin.BackgroundTransparency = 1 - FX.pulse01(pinT) * vis
 
-    -- Release the vignette as the sword descends, then flash on contact.
+    -- Release the dark pulse as the sword descends, then flash on contact
     local since = r - A.NAME
     a.dark.BackgroundTransparency = 1 - 0.42 * freeze * (1 - strike) * vis
-    local slamFlash = 0.29 * FX.decay(since * stretch, 9)
-    local openFlash = 0.25 * FX.decay(raw, 10)
+    local slamFlash = 0.32 * FX.decay(since * stretch, 9)
+    local openFlash = 0.28 * FX.decay(raw, 10)
     a.flash.BackgroundTransparency = 1 - math.clamp(slamFlash + openFlash, 0, 0.85) * rm * vis
-
-    -- Keep text and screen edges stable. The camera carries the impulse.
 end
 
 -- Real game state for the information overload. Every read is guarded; any
@@ -9641,7 +10466,8 @@ function X.bootDrawWorld(c)
     local o, FX, C = c.o, X.bootFx, X.bootFx.C
     local e, dt, rm, live, win = c.e, c.dt, c.rm, c.live, X.bootFx.win
 
-    o.sky.BackgroundTransparency = 1 - win(e, 0, 0.5)
+    local ariseLive = o.arise and o.arise.worldActive
+    o.sky.BackgroundTransparency = ariseLive and 1 or (1 - win(e, 0, 0.5))
 
     -- Ignition
     local voidOn = o.void ~= nil or o.arise ~= nil
@@ -10038,12 +10864,31 @@ function X.bootDraw(raw, fade, dt)
         scale = math.clamp(math.min(w, h) / 700, 0.5, 1.2),
     }
 
-    -- Pre-roll: the real game shows through, greys out and tightens before the dome
+    -- Pre-roll: the real game shows through, greys out and tightens before the dome.
+    -- For Arise's live 3D workspace stage, keep o.root transparent until the gate
+    -- pinches shut at V.IMPACT so the real 3D stage renders unobstructed behind the HUD.
     if FX.VOID.ENABLED then
         local pre = FX.VOID.PRE or 0
-        o.root.BackgroundTransparency = (c.raw < 0) and 1 or 0
-        local gameK = (pre > 0 and win(c.raw, -pre, pre * 0.5) or 1) * (1 - fade)
-        X.bootGameFx(gameK)
+        if o.arise then
+            local rArise = c.raw < 0 and c.raw or (c.raw / FX.ariseStretch())
+            if c.raw < 0 then
+                o.root.BackgroundTransparency = 1
+                local gameK = (pre > 0 and win(c.raw, -pre, pre * 0.5) or 1) * (1 - fade)
+                X.bootGameFx(gameK)
+            elseif rArise < FX.VOID.IMPACT then
+                local handoff = win(rArise, FX.VOID.IMPACT - 0.14, 0.14)
+                o.root.BackgroundTransparency = 1 - handoff
+                X.bootGameFx(0)
+            else
+                o.root.BackgroundTransparency = 0
+                local gameK = (1 - fade)
+                X.bootGameFx(gameK)
+            end
+        else
+            o.root.BackgroundTransparency = (c.raw < 0) and 1 or 0
+            local gameK = (pre > 0 and win(c.raw, -pre, pre * 0.5) or 1) * (1 - fade)
+            X.bootGameFx(gameK)
+        end
     end
 
     -- Letterbox + title fit
