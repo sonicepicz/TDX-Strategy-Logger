@@ -54,6 +54,14 @@
 -- Intro sounds — anchor "FX.SOUNDS ="
 --   Each entry is a sound id or nil (silent); volumes in "FX.SOUNDVOL =".
 --
+-- Unlimited Void pacing & VFX — anchor "FX.VOID ="
+--   Live 3D cosmic workspace stage (Y = 7500) with a 3D Gargantua black hole,
+--   Keplerian accretion disk, twin relativistic Beam jets, orbiting infinity
+--   rings, floating avatar silhouette, ParticleEmitters, and Lighting Post-FX.
+--   STRETCH = 2.6       Seconds to crystal = (PRE + IMPACT * STRETCH) * boot.pace (~13.5s).
+--   PARTICLES = true    Enable 3D ParticleEmitters (nebula, stardust, polar jets, supernova).
+--   POST_FX = true      Enable temporary Bloom, DepthOfField, and ColorCorrection grading.
+--
 -- Arise pacing & VFX — anchor "FX.ARISE ="
 --   Live 3D workspace stage with ParticleEmitters, Beams, Trails, Highlights,
 --   PointLights, and cinematic Lighting post-processing (Bloom / DoF / Grade).
@@ -150,6 +158,38 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v7.0  (2026-12-20)  — Gemini
+--   • Complete Unlimited Void ("無量空処") 3D Workspace Rework:
+--     - Replaced the flat 2D/ViewportFrame cosmos with a live client-only 3D
+--       workspace domain (`TDXVoidStage` at Y = 7500, enclosed 600-stud pitch-
+--       black chamber) driven by a `Last + 1000` (priority 3000) Scriptable
+--       camera (`TDXVoidCamera`) plus direct per-frame Camera writes so TDX's
+--       lobby/match camera cannot overwrite it.
+--     - Built a colossal 3D Gargantua black hole singularity with an event
+--       horizon sphere, pulsing Neon photon ring, dual gravitational-lensing
+--       halo arcs, 3-tier Keplerian accretion disk (ice-white, electric cyan,
+--       champagne-gold/violet), twin relativistic polar Beam + ParticleEmitter
+--       jets, 3 counter-rotating sacred infinity rings with energy-tether Beams,
+--       3D deep-space starfield, hyper-velocity warp streaks, volumetric nebula
+--       clouds, and a one-shot supernova `Emit()` detonation on `無量空処`.
+--     - Added your own avatar levitating weightlessly in zero-G facing the
+--       singularity (with a cyan-white `Highlight` rim, glowing Six Eyes dots,
+--       and rising cursed-energy particles) as the camera sweeps past them into
+--       a wide orbital reveal around the black hole.
+--     - Upgraded the time-stop (`V.FREEZE`) with real 3D ParticleEmitter
+--       `TimeScale = 0.03` freeze, desaturated ColorCorrection, tightened DoF,
+--       and high-speed game-intel + kanji flood, followed by true manga
+--       high-contrast impact frames on `無量空処` and gravitational collapse
+--       straight into the crystal emblem handoff.
+--     - Added `FX.VOID.STRETCH = 2.6` (~13.5s to crystal at default pace),
+--       `PARTICLES = true`, `POST_FX = true`, `FX.voidStretch()`, and
+--       `X.bootVoidWorldCleanup()` (restores Camera, Lighting, Fog, Atmosphere,
+--       and hidden `PlayerGui` `ScreenGui`s on handoff, Skip, error, or exit).
+--   • NOT TESTED in Roblox Studio or a live TDX match. Check the Six Eyes ->
+--     3D cosmos transition, camera framing past your floating avatar into the
+--     black hole, impact-frame timing on `無量空処`, and clean Camera/HUD/
+--     Lighting restore on Skip and after crystal handoff.
+--
 -- v6.1  (2026-12-20)  — Gemini
 --   • Fixed Arise v6.0 3D stage not appearing (camera stayed locked on the
 --     lobby character while only FOV/Lighting/2D embers played):
@@ -6349,21 +6389,24 @@ FX.TIERS = {
 -- crystal's impact lands exactly as the void collapses into its eye.
 -- Set ENABLED = false to get the original warp-tunnel intro back.
 FX.VOID = {
-    ENABLED  = true,
-    SLIT     = 0.10,  -- the Six Eyes tear open
-    ZOOM     = 0.70,  -- camera falls into the pupil
-    OPEN     = 0.95,  -- inside the void: streams, glyphs, nebulae
-    EYE      = 1.35,  -- cosmic eye opens over the accretion disk
-    FREEZE   = 1.75,  -- time stops: a held breath before the name
-    NAME     = 2.10,  -- 無量空処 slam + flash + negative frames
-    COLLAPSE = 2.95,  -- everything is dragged into the eye
-    IMPACT   = 3.35,  -- eye pinches shut; the crystal's impact fires here
-    PRE      = 0.60,  -- pre-roll: the real game greys out, then a dome swallows it
+    ENABLED   = true,
+    SLIT      = 0.10,  -- the Six Eyes tear open
+    ZOOM      = 0.70,  -- camera falls into the pupil -> enters 3D cosmic domain
+    OPEN      = 0.95,  -- inside the void: zero-G silhouette, Gargantua, streams, nebulae
+    EYE       = 1.35,  -- wide orbital reveal of Gargantua + twin relativistic jets
+    FREEZE    = 1.75,  -- time stops: particles TimeScale-freeze, game intel floods in
+    NAME      = 2.10,  -- 無量空処 slam + supernova burst + manga impact frames
+    COLLAPSE  = 2.95,  -- gravitational collapse drags everything into the singularity
+    IMPACT    = 3.35,  -- singularity pinches shut; the crystal's impact fires here
+    PRE       = 0.60,  -- pre-roll: the real game greys out, then a dome swallows it
+    STRETCH   = 2.6,   -- ~13.5 s to crystal at pace 1.45 including pre-roll
+    PARTICLES = true,  -- enable 3D ParticleEmitters (nebula, stardust, polar jets, supernova)
+    POST_FX   = true,  -- enable temporary Bloom, DepthOfField, and ColorCorrection
 }
 FX.VOIDTIERS = {
-    high = {stream = 420, disk = 240, lines = 44, rush = 170, intel = 36, shardRings = 5},
-    mid  = {stream = 260, disk = 150, lines = 28, rush = 100, intel = 24, shardRings = 4},
-    low  = {stream = 130, disk = 70,  lines = 14, rush = 45,  intel = 12, shardRings = 3},
+    high = {stream = 140, disk = 72, lines = 44, rush = 95, intel = 36, shardRings = 5, stars3D = 220, beams = 18, rateScale = 1.0},
+    mid  = {stream = 90,  disk = 48, lines = 28, rush = 60, intel = 24, shardRings = 4, stars3D = 140, beams = 12, rateScale = 0.68},
+    low  = {stream = 50,  disk = 30, lines = 14, rush = 32, intel = 12, shardRings = 3, stars3D = 75,  beams = 6,  rateScale = 0.42},
 }
 -- ---------- Which opening plays ----------
 -- "void"  = Unlimited Void (domain expansion)
@@ -6407,10 +6450,14 @@ function FX.ariseStretch()
     return (FX.introKind() == "arise") and math.max(1, FX.ARISE.STRETCH or 1) or 1
 end
 
+function FX.voidStretch()
+    return (FX.introKind() == "void") and math.max(1, FX.VOID.STRETCH or 1) or 1
+end
+
 function FX.voidLead()
     if not FX.VOID.ENABLED then return 0 end
-    -- Stretch the crystal handoff when Arise runs long so impact still lines up.
-    return FX.VOID.IMPACT * FX.ariseStretch() - 1.50 + (FX.VOID.PRE or 0)
+    local stretch = (FX.introKind() == "arise") and FX.ariseStretch() or FX.voidStretch()
+    return FX.VOID.IMPACT * stretch - 1.50 + (FX.VOID.PRE or 0)
 end
 
 function FX.tier()
@@ -6523,6 +6570,7 @@ end
 function X.bootDestroy()
     local b = X.boot
     if X.bootAriseWorldCleanup then pcall(X.bootAriseWorldCleanup) end
+    if X.bootVoidWorldCleanup then pcall(X.bootVoidWorldCleanup) end
     X.bootGameFxRestore()
     b.shatter = nil
     b.shatterOff = nil
@@ -7204,6 +7252,7 @@ function X.bootBuild()
             X.bootBuildVoid(o, tierName)
         end
     elseif intro == "void" then
+        if X.bootVoidWorldCleanup then pcall(X.bootVoidWorldCleanup) end
         X.bootBuildVoid(o, tierName)
     end
     X.bootBuildEmblem(o, tier)
@@ -9637,16 +9686,120 @@ function X.bootGatherIntel()
     return out
 end
 
+-- Tear down Unlimited Void's client-only 3D cosmic stage and restore Camera,
+-- Lighting, Fog, Atmosphere, and hidden PlayerGui ScreenGuis. Safe to call repeatedly.
+function X.bootVoidWorldCleanup()
+    local b = X.boot
+    local w = b.voidWorld
+    pcall(function() RunService:UnbindFromRenderStep("TDXVoidCamera") end)
+    if not w then
+        pcall(function()
+            local stray = workspace:FindFirstChild("TDXVoidStage")
+            if stray then stray:Destroy() end
+        end)
+        return
+    end
+    b.voidWorld = nil
+    if w.cam and w.cam.Parent then
+        pcall(function()
+            w.cam.CameraType = w.savedCamType or Enum.CameraType.Custom
+            if w.savedFov then w.cam.FieldOfView = w.savedFov end
+            if w.savedCamCF and w.savedCamType == Enum.CameraType.Scriptable then
+                w.cam.CFrame = w.savedCamCF
+            end
+        end)
+    end
+    if w.lightingSaved then
+        pcall(function()
+            local Lighting = game:GetService("Lighting")
+            for prop, val in pairs(w.lightingSaved) do
+                pcall(function() Lighting[prop] = val end)
+            end
+        end)
+    end
+    if w.atmoSaved then
+        for _, rec in ipairs(w.atmoSaved) do
+            if rec.inst and rec.inst.Parent then
+                pcall(function()
+                    rec.inst.Density = rec.Density
+                    rec.inst.Haze = rec.Haze
+                end)
+            end
+        end
+    end
+    if w.hiddenGuis then
+        for _, g in ipairs(w.hiddenGuis) do
+            if g and g.Parent then
+                pcall(function() g.Enabled = true end)
+            end
+        end
+    end
+    for _, fx in ipairs({w.bloom, w.dof, w.cc}) do
+        if fx then pcall(function() fx:Destroy() end) end
+    end
+    if w.stage then
+        pcall(function() w.stage:Destroy() end)
+    end
+end
+
 function X.bootBuildVoid(o, tierName)
     local make, FX, C = X.bootMake, X.bootFx, X.bootFx.C
     local nk, ck, rgb = FX.nk, FX.ck, FX.rgb
     local cfg = FX.VOIDTIERS[tierName] or FX.VOIDTIERS.mid
     local rng = Random.new(1515)
-    local v = {rng = rng, negative = false}
+    local rateScale = (FX.VOID.PARTICLES ~= false) and (cfg.rateScale or 1.0) or 0
+    local useParticles = FX.VOID.PARTICLES ~= false
+    local usePostFx = FX.VOID.POST_FX ~= false
+
+    X.bootVoidWorldCleanup()
+
+    local ORIGIN = Vector3.new(0, 7500, 0)
+    local BH_POS = ORIGIN + Vector3.new(0, 1.5, -52)
+    local stage = Instance.new("Folder")
+    stage.Name = "TDXVoidStage"
+    stage.Parent = workspace
+
+    local world = {
+        stage = stage,
+        cam = workspace.CurrentCamera,
+        camBound = false,
+        camCF = CFrame.new(ORIGIN + Vector3.new(0, 2, 18), BH_POS),
+        camFOV = 62,
+        lightingApplied = false,
+        uiHidden = false,
+    }
+    X.boot.voidWorld = world
+
+    local v = {
+        rng = rng,
+        t = 0,
+        negative = false,
+        origin = ORIGIN,
+        bhPos = BH_POS,
+        stage = stage,
+        world = world,
+        worldActive = false,
+        worldReleased = false,
+        emitters = {},
+        supernovaFired = false,
+        rateScale = rateScale,
+        useParticles = useParticles,
+        usePostFx = usePostFx,
+    }
     o.void = v
 
     local centre = UDim2.fromScale(0.5, FX.GEMSCREENY)
     local white = Color3.new(1, 1, 1)
+    local iceCyan = rgb(130, 230, 255)
+    local electricBlue = rgb(55, 165, 255)
+    local deepViolet = rgb(95, 45, 225)
+    local cosmicMagenta = rgb(185, 85, 255)
+    local warmGold = rgb(255, 200, 110)
+    local warmWhite = rgb(255, 248, 232)
+
+    local TEX_SMOKE   = "rbxasset://textures/particles/smoke_main.dds"
+    local TEX_FIRE    = "rbxasset://textures/particles/fire_main.dds"
+    local TEX_SPARKLE = "rbxasset://textures/particles/sparkles_main.dds"
 
     v.layer = make("Frame", o.root, {
         Name = "UnlimitedVoid", Size = UDim2.fromScale(1, 1),
@@ -9668,6 +9821,394 @@ function X.bootBuildVoid(o, tierName)
         round(f)
         return f
     end
+    local function part(props, parent)
+        props.Anchored, props.CanCollide, props.CanQuery, props.CanTouch, props.CastShadow = true, false, false, false, false
+        return make("Part", parent or stage, props)
+    end
+    local function addEmitter(parent, props, track)
+        props.Enabled = false
+        props.Rate = (props.Rate or 0) * rateScale
+        local em = make("ParticleEmitter", parent, props)
+        if track ~= false then
+            v.emitters[#v.emitters + 1] = {em = em, baseRate = (props.Rate or 0)}
+        end
+        return em
+    end
+
+    -- =========================================================================
+    -- LIVE 3D WORKSPACE COSMIC DOMAIN (Y = 7500, enclosed 600-stud void chamber)
+    -- =========================================================================
+    local wallColor = rgb(1, 1, 4)
+    local chamberSpecs = {
+        {Vector3.new(600, 2, 600),   Vector3.new(0, 300, 0)},
+        {Vector3.new(600, 2, 600),   Vector3.new(0, -300, 0)},
+        {Vector3.new(600, 600, 2),   Vector3.new(0, 0, -300)},
+        {Vector3.new(600, 600, 2),   Vector3.new(0, 0, 300)},
+        {Vector3.new(2, 600, 600),   Vector3.new(-300, 0, 0)},
+        {Vector3.new(2, 600, 600),   Vector3.new(300, 0, 0)},
+    }
+    for i, sp in ipairs(chamberSpecs) do
+        part({
+            Name = "VoidShell" .. i,
+            Size = sp[1],
+            CFrame = CFrame.new(ORIGIN + sp[2]),
+            Color = wallColor,
+            Material = Enum.Material.SmoothPlastic,
+            Reflectance = 0,
+        })
+    end
+
+    -- 3D Deep-Space Starfield surrounding the entire cosmic domain
+    local starColors = {white, rgb(200, 232, 255), rgb(175, 145, 255), iceCyan, warmWhite}
+    for i = 1, (cfg.stars3D or 140) do
+        local theta = rng:NextNumber(0, math.pi * 2)
+        local phi = math.acos(rng:NextNumber(-0.92, 0.92))
+        local dist = rng:NextNumber(115, 265)
+        local sz = rng:NextNumber(0.18, 0.72)
+        part({
+            Name = "VoidStar",
+            Shape = Enum.PartType.Ball,
+            Size = Vector3.one * sz,
+            CFrame = CFrame.new(ORIGIN + Vector3.new(
+                math.sin(phi) * math.cos(theta) * dist,
+                math.cos(phi) * dist,
+                math.sin(phi) * math.sin(theta) * dist
+            )),
+            Color = starColors[i % #starColors + 1],
+            Material = Enum.Material.Neon,
+        })
+    end
+
+    -- 3D Gargantua Black Hole Singularity
+    v.bhCore = part({
+        Name = "EventHorizon",
+        Shape = Enum.PartType.Ball,
+        Size = Vector3.one * 15,
+        CFrame = CFrame.new(BH_POS),
+        Color = rgb(0, 0, 0),
+        Material = Enum.Material.SmoothPlastic,
+        Reflectance = 0,
+    })
+    v.bhLight = make("PointLight", v.bhCore, {
+        Color = iceCyan,
+        Brightness = 0,
+        Range = 60,
+        Shadows = false,
+    })
+
+    -- Photon Ring + Dual Gravitational-Lensing Halo Arcs (Interstellar / JJK silhouette)
+    v.photonSegs = {}
+    local function buildRingSegs(count, radius, thick, col, list)
+        local arcLen = (radius * math.pi * 2 / count) * 1.16
+        for i = 1, count do
+            local ang = (i / count) * math.pi * 2
+            local p = part({
+                Name = "HaloArc",
+                Size = Vector3.new(thick, thick, arcLen),
+                Color = col,
+                Material = Enum.Material.Neon,
+                Transparency = 1,
+            })
+            list[#list + 1] = {part = p, a = ang, r = radius, thick = thick, arcLen = arcLen}
+        end
+    end
+    buildRingSegs(32, 8.1, 0.34, white, v.photonSegs)
+
+    v.lensTopSegs = {}
+    v.lensBotSegs = {}
+    buildRingSegs(28, 9.8, 0.42, warmWhite, v.lensTopSegs)
+    buildRingSegs(24, 9.4, 0.28, iceCyan, v.lensBotSegs)
+
+    -- 3-Tier 3D Keplerian Accretion Disk (inner white-cyan, mid electric blue/violet, outer gold)
+    v.diskCF = CFrame.new(BH_POS) * CFrame.Angles(math.rad(16), 0, math.rad(-11))
+    v.disk3D = {}
+    local diskCount = cfg.disk or 48
+    local diskPalette = {warmWhite, iceCyan, electricBlue, warmGold, cosmicMagenta}
+    for i = 1, diskCount do
+        local tierFrac = (i - 1) / math.max(1, diskCount - 1)
+        local rad = 10.5 + tierFrac ^ 0.85 * 28
+        local col = (tierFrac < 0.22) and warmWhite
+            or (tierFrac < 0.52) and ((i % 2 == 0) and iceCyan or electricBlue)
+            or (tierFrac < 0.78) and ((i % 2 == 0) and warmGold or cosmicMagenta)
+            or deepViolet
+        local len = rng:NextNumber(2.6, 7.2) * (0.65 + 0.7 * tierFrac)
+        local thick = rng:NextNumber(0.14, 0.34)
+        local p = part({
+            Name = "AccretionArc",
+            Size = Vector3.new(thick, thick * 0.55, len),
+            Color = col,
+            Material = Enum.Material.Neon,
+            Transparency = 1,
+        })
+        v.disk3D[i] = {
+            part = p,
+            r = rad,
+            yOff = rng:NextNumber(-0.45, 0.45) * (0.4 + tierFrac),
+            a = rng:NextNumber(0, math.pi * 2),
+            w = 14 / (rad ^ 1.15),
+            len = len,
+            thick = thick,
+        }
+    end
+
+    -- Twin Relativistic Polar Jets (North & South towering Beams + plasma ParticleEmitters)
+    v.jetBeams = {}
+    v.jetEmitters = {}
+    local jetAxis = CFrame.new(BH_POS) * CFrame.Angles(math.rad(16), 0, math.rad(-11))
+    for dirIdx, sign in ipairs({1, -1}) do
+        local baseNode = part({Name = "JetBase" .. dirIdx, Size = Vector3.one * 0.2, CFrame = jetAxis * CFrame.new(0, sign * 7.6, 0), Transparency = 1})
+        local tipNode  = part({Name = "JetTip"  .. dirIdx, Size = Vector3.one * 0.2, CFrame = jetAxis * CFrame.new(0, sign * 155, 0), Transparency = 1})
+        local a0 = make("Attachment", baseNode, {})
+        local a1 = make("Attachment", tipNode, {})
+        local coreBeam = make("Beam", baseNode, {
+            Attachment0 = a0, Attachment1 = a1,
+            Color = ColorSequence.new({ck(0, white), ck(0.25, iceCyan), ck(0.7, electricBlue), ck(1, deepViolet)}),
+            Transparency = NumberSequence.new({nk(0, 0.12), nk(0.4, 0.35), nk(1, 1)}),
+            Width0 = 2.6, Width1 = 18,
+            FaceCamera = true, LightEmission = 1, LightInfluence = 0,
+            Segments = 8, Enabled = false,
+        })
+        local outerBeam = make("Beam", baseNode, {
+            Attachment0 = a0, Attachment1 = a1,
+            Color = ColorSequence.new({ck(0, iceCyan), ck(0.5, cosmicMagenta), ck(1, deepViolet)}),
+            Transparency = NumberSequence.new({nk(0, 0.45), nk(0.5, 0.7), nk(1, 1)}),
+            Width0 = 5.5, Width1 = 36,
+            FaceCamera = true, LightEmission = 1, LightInfluence = 0,
+            Segments = 8, Enabled = false,
+        })
+        v.jetBeams[#v.jetBeams + 1] = {core = coreBeam, outer = outerBeam}
+        if useParticles then
+            local em = addEmitter(baseNode, {
+                Texture = TEX_SPARKLE,
+                Color = ColorSequence.new({ck(0, white), ck(0.4, iceCyan), ck(1, cosmicMagenta)}),
+                Size = NumberSequence.new({nk(0, 0.4), nk(0.35, 1.05), nk(1, 0)}),
+                Transparency = NumberSequence.new({nk(0, 0.1), nk(0.7, 0.45), nk(1, 1)}),
+                Lifetime = NumberRange.new(1.4, 2.6),
+                Rate = 24,
+                Speed = NumberRange.new(38, 72),
+                EmissionDirection = sign > 0 and Enum.NormalId.Top or Enum.NormalId.Bottom,
+                SpreadAngle = Vector2.new(8, 8),
+                LightEmission = 1,
+                LightInfluence = 0,
+            })
+            v.jetEmitters[#v.jetEmitters + 1] = em
+        end
+    end
+
+    -- 3 Giant Counter-Rotating Sacred Infinity Rings + Curved Energy-Tether Beams
+    v.sacredRings = {}
+    local ringConfigs = {
+        {rad = 24, segs = 28, col = iceCyan,       tiltX = 52,  tiltZ = 24,  speed = 0.55, thick = 0.18},
+        {rad = 33, segs = 32, col = cosmicMagenta, tiltX = -38, tiltZ = 64,  speed = -0.42, thick = 0.15},
+        {rad = 42, segs = 36, col = electricBlue,  tiltX = 76,  tiltZ = -48, speed = 0.30, thick = 0.12},
+    }
+    for ri, rc in ipairs(ringConfigs) do
+        local segs = {}
+        local arcLen = (rc.rad * math.pi * 2 / rc.segs) * 1.08
+        for i = 1, rc.segs do
+            local p = part({
+                Name = "SacredArc",
+                Size = Vector3.new(rc.thick, rc.thick, arcLen),
+                Color = rc.col,
+                Material = Enum.Material.Neon,
+                Transparency = 1,
+            })
+            segs[i] = {part = p, a = (i / rc.segs) * math.pi * 2}
+        end
+        v.sacredRings[ri] = {
+            segs = segs, rad = rc.rad, tiltX = math.rad(rc.tiltX), tiltZ = math.rad(rc.tiltZ),
+            speed = rc.speed, thick = rc.thick, arcLen = arcLen,
+        }
+    end
+
+    v.tetherBeams = {}
+    local bhAttach = make("Attachment", v.bhCore, {})
+    for i = 1, (cfg.beams or 12) do
+        local theta = (i / (cfg.beams or 12)) * math.pi * 2
+        local elev = rng:NextNumber(-0.55, 0.55)
+        local dist = rng:NextNumber(42, 68)
+        local node = part({
+            Name = "VoidTetherNode" .. i,
+            Size = Vector3.one * 0.2,
+            CFrame = CFrame.new(BH_POS + Vector3.new(
+                math.cos(theta) * math.cos(elev) * dist,
+                math.sin(elev) * dist,
+                math.sin(theta) * math.cos(elev) * dist
+            )),
+            Transparency = 1,
+        })
+        local att = make("Attachment", node, {})
+        local col = (i % 3 == 0) and cosmicMagenta or ((i % 2 == 0) and iceCyan or electricBlue)
+        local bm = make("Beam", node, {
+            Attachment0 = att, Attachment1 = bhAttach,
+            Color = ColorSequence.new({ck(0, col), ck(0.6, white), ck(1, iceCyan)}),
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.25, 0.25), nk(0.85, 0.15), nk(1, 0.6)}),
+            Width0 = 0.25, Width1 = 0.9,
+            CurveSize0 = rng:NextNumber(-18, 18), CurveSize1 = rng:NextNumber(-12, 12),
+            FaceCamera = true, LightEmission = 1, LightInfluence = 0,
+            Segments = 14, Enabled = false,
+        })
+        v.tetherBeams[i] = {node = node, beam = bm, theta = theta, elev = elev, dist = dist, sp = rng:NextNumber(0.25, 0.65)}
+    end
+
+    -- 3D Spiralling Inward Light Streams & Hyper-Velocity Warp Streaks
+    local streamColors = {white, rgb(195, 232, 255), cosmicMagenta, iceCyan}
+    v.stream3D = {}
+    for i = 1, (cfg.stream or 90) do
+        local p = part({
+            Name = "VoidStream",
+            Size = Vector3.new(0.11, 0.11, 1.4),
+            Color = streamColors[i % #streamColors + 1],
+            Material = Enum.Material.Neon,
+            Transparency = 1,
+        })
+        v.stream3D[i] = {
+            part = p,
+            r = rng:NextNumber(0.12, 1.25),
+            a = rng:NextNumber(0, math.pi * 2),
+            yTilt = rng:NextNumber(-0.42, 0.42),
+            sp = rng:NextNumber(0.22, 0.65),
+            spin = rng:NextNumber(0.35, 0.95),
+        }
+    end
+
+    v.rush3D = {}
+    for i = 1, (cfg.rush or 60) do
+        local ang = rng:NextNumber(0, math.pi * 2)
+        local rad = 5 + rng:NextNumber() ^ 0.75 * 44
+        local p = part({
+            Name = "VoidRush",
+            Size = Vector3.new(0.1, 0.1, 1.8),
+            Color = streamColors[i % #streamColors + 1],
+            Material = Enum.Material.Neon,
+            Transparency = 1,
+        })
+        v.rush3D[i] = {
+            part = p,
+            x = math.cos(ang) * rad,
+            y = math.sin(ang) * rad,
+            z = rng:NextNumber(-130, 35),
+            sp = rng:NextNumber(0.65, 1.45),
+        }
+    end
+
+    -- Volumetric 3D Nebula Clouds, Stardust & One-Shot Supernova Burst
+    if useParticles then
+        local nebOffsets = {
+            {Vector3.new(-28, 12, -38), electricBlue, deepViolet},
+            {Vector3.new(30, -10, -42), cosmicMagenta, deepViolet},
+            {Vector3.new(0, 22, -62),   iceCyan, electricBlue},
+            {Vector3.new(-16, -18, -28), deepViolet, cosmicMagenta},
+        }
+        v.nebulaEms = {}
+        for i, no in ipairs(nebOffsets) do
+            local nPart = part({Name = "NebulaNode" .. i, Size = Vector3.new(18, 12, 18), CFrame = CFrame.new(ORIGIN + no[1]), Transparency = 1})
+            v.nebulaEms[i] = addEmitter(nPart, {
+                Texture = TEX_SMOKE,
+                Color = ColorSequence.new({ck(0, rgb(6, 4, 22)), ck(0.45, no[2]), ck(0.8, no[3]), ck(1, rgb(4, 3, 16))}),
+                Size = NumberSequence.new({nk(0, 10), nk(0.5, 22), nk(1, 28)}),
+                Transparency = NumberSequence.new({nk(0, 1), nk(0.25, 0.72), nk(0.75, 0.8), nk(1, 1)}),
+                Lifetime = NumberRange.new(3.5, 6.0),
+                Rate = 7,
+                Speed = NumberRange.new(1.0, 3.2),
+                SpreadAngle = Vector2.new(180, 180),
+                Rotation = NumberRange.new(0, 360),
+                RotSpeed = NumberRange.new(-16, 16),
+                LightEmission = 0.65,
+                LightInfluence = 0,
+            })
+        end
+
+        v.bhCoronaEm = addEmitter(v.bhCore, {
+            Texture = TEX_FIRE,
+            Color = ColorSequence.new({ck(0, white), ck(0.3, iceCyan), ck(0.7, electricBlue), ck(1, deepViolet)}),
+            Size = NumberSequence.new({nk(0, 3.5), nk(0.45, 9.5), nk(1, 0)}),
+            Transparency = NumberSequence.new({nk(0, 1), nk(0.2, 0.35), nk(0.8, 0.75), nk(1, 1)}),
+            Lifetime = NumberRange.new(1.0, 2.0),
+            Rate = 26,
+            Speed = NumberRange.new(5, 14),
+            SpreadAngle = Vector2.new(180, 180),
+            Drag = 1.8,
+            Rotation = NumberRange.new(0, 360),
+            RotSpeed = NumberRange.new(-90, 90),
+            LightEmission = 1,
+            LightInfluence = 0,
+        })
+
+        v.supernovaSparks = addEmitter(v.bhCore, {
+            Texture = TEX_SPARKLE,
+            Color = ColorSequence.new({ck(0, white), ck(0.3, iceCyan), ck(0.7, cosmicMagenta), ck(1, electricBlue)}),
+            Size = NumberSequence.new({nk(0, 0.55), nk(0.35, 1.35), nk(1, 0)}),
+            Transparency = NumberSequence.new({nk(0, 0), nk(0.65, 0.25), nk(1, 1)}),
+            Lifetime = NumberRange.new(1.0, 2.1),
+            Rate = 0,
+            Speed = NumberRange.new(38, 92),
+            SpreadAngle = Vector2.new(180, 180),
+            Drag = 1.6,
+            LightEmission = 1,
+            LightInfluence = 0,
+        }, false)
+        v.supernovaRing = addEmitter(v.bhCore, {
+            Texture = TEX_SMOKE,
+            Color = ColorSequence.new({ck(0, white), ck(0.35, iceCyan), ck(0.75, cosmicMagenta), ck(1, deepViolet)}),
+            Size = NumberSequence.new({nk(0, 4.5), nk(0.4, 16), nk(1, 26)}),
+            Transparency = NumberSequence.new({nk(0, 0.15), nk(0.6, 0.58), nk(1, 1)}),
+            Lifetime = NumberRange.new(1.1, 1.9),
+            Rate = 0,
+            Speed = NumberRange.new(24, 58),
+            SpreadAngle = Vector2.new(180, 180),
+            Drag = 2.4,
+            Rotation = NumberRange.new(0, 360),
+            RotSpeed = NumberRange.new(-80, 80),
+            LightEmission = 0.9,
+            LightInfluence = 0,
+        }, false)
+    end
+
+    -- Zero-G Floating Player Avatar Silhouette facing Gargantua
+    pcall(function()
+        local av = X.bootAriseAvatar() or X.bootAriseDummy()
+        av.Name = "VoidCaster"
+        X.bootArisePrep(av, false)
+        av.Parent = stage
+        local casterPos = ORIGIN + Vector3.new(0, -1.2, 4.5)
+        av:PivotTo(CFrame.lookAt(casterPos, BH_POS))
+        v.caster = av
+        v.casterBase = CFrame.lookAt(casterPos, BH_POS)
+        v.casterHighlight = make("Highlight", av, {
+            Name = "VoidCasterRim",
+            Adornee = av,
+            FillColor = rgb(16, 28, 65),
+            FillTransparency = 0.82,
+            OutlineColor = iceCyan,
+            OutlineTransparency = 0.12,
+            DepthMode = Enum.HighlightDepthMode.Occluded,
+            Enabled = true,
+        })
+        local torso = av:FindFirstChild("UpperTorso") or av:FindFirstChild("Torso") or av:FindFirstChild("HumanoidRootPart")
+        if torso then
+            make("PointLight", torso, {Color = iceCyan, Brightness = 1.4, Range = 18, Shadows = false})
+            if useParticles then
+                v.casterAura = addEmitter(torso, {
+                    Texture = TEX_SPARKLE,
+                    Color = ColorSequence.new({ck(0, white), ck(0.45, iceCyan), ck(1, cosmicMagenta)}),
+                    Size = NumberSequence.new({nk(0, 0.12), nk(0.4, 0.28), nk(1, 0)}),
+                    Transparency = NumberSequence.new({nk(0, 0.1), nk(0.7, 0.4), nk(1, 1)}),
+                    Lifetime = NumberRange.new(1.2, 2.2),
+                    Rate = 18,
+                    Speed = NumberRange.new(1.2, 3.6),
+                    SpreadAngle = Vector2.new(60, 60),
+                    Acceleration = Vector3.new(0, 2.2, 0),
+                    LightEmission = 1,
+                    LightInfluence = 0,
+                })
+            end
+        end
+    end)
+
+    -- =========================================================================
+    -- 2D FOREGROUND & OPENING LAYER (Dome, Blindfold, Six Eyes, Intel, 無量空処)
+    -- =========================================================================
 
     -- Domain dome: spreads out from the player's character over the real game
     v.dome = frame(v.layer, {
@@ -9680,98 +10221,15 @@ function X.bootBuildVoid(o, tierName)
         Color = ColorSequence.new({ck(0, C.cyan), ck(0.5, C.violet), ck(1, C.cyan)}),
     })
 
-    -- Ink / barrier: the black that the pupil becomes
+    -- Ink portal rim: expands as we plunge into the Six Eyes pupil, then fades to reveal 3D cosmos
     v.ink = frame(v.layer, {
         Name = "Ink", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = rgb(0, 0, 3), ZIndex = 1,
+        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = rgb(0, 0, 3), ZIndex = 2,
     })
     round(v.ink)
-    v.inkStroke = make("UIStroke", v.ink, {Color = C.cyan, Thickness = 3, Transparency = 1})
+    v.inkStroke = make("UIStroke", v.ink, {Color = C.cyan, Thickness = 4, Transparency = 1})
 
-    -- Nebula clouds
-    v.neb = {}
-    local nebSpec = {
-        {rgb(110, 60, 230), -0.18, 0.06, 1.25, 14, 0.34},
-        {rgb(40, 170, 255), 0.20, 0.22, 1.05, -10, 0.28},
-        {rgb(190, 90, 255), 0.00, 0.00, 0.80, 22, 0.30},
-        {rgb(30, 60, 200), 0.10, -0.20, 1.40, 6, 0.22},
-    }
-    for i, s in ipairs(nebSpec) do
-        local f = frame(v.layer, {
-            Name = "VoidNebula" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
-            BackgroundColor3 = s[1], ZIndex = 2,
-        })
-        round(f)
-        local g = make("UIGradient", f, {
-            Transparency = NumberSequence.new({nk(0, 1), nk(0.5, 0.15), nk(1, 1)}),
-        })
-        v.neb[i] = {frame = f, grad = g, dx = s[2], dy = s[3], size = s[4], spin = s[5], rot = i * 50, alpha = s[6]}
-    end
-
-    -- 3D vortex, oversized so its vanishing point sits on the crystal's height
-    local over = 2 * math.max(FX.GEMSCREENY, 1 - FX.GEMSCREENY) + 0.02
-    v.vp = make("ViewportFrame", v.layer, {
-        Name = "VoidVortex", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        Size = UDim2.fromScale(over, over),
-        BackgroundTransparency = 1, ImageTransparency = 1,
-        Ambient = rgb(220, 230, 255), LightColor = white, ZIndex = 3,
-    })
-    v.cam = make("Camera", v.vp, {FieldOfView = 75, CFrame = CFrame.new()})
-    v.vp.CurrentCamera = v.cam
-
-    local function neon(color, size)
-        return make("Part", v.vp, {
-            Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
-            CastShadow = false, Material = Enum.Material.Neon, Color = color, Size = size,
-        })
-    end
-
-    -- Infinite starfield: static, far away; only the camera roll moves it
-    local starCount = math.floor(cfg.stream * 0.4)
-    for _ = 1, starCount do
-        local a = rng:NextNumber(0, math.pi * 2)
-        local rr = rng:NextNumber(8, 150)
-        local s = rng:NextNumber(0.08, 0.28)
-        local p = neon(rng:NextNumber() < 0.2 and rgb(190, 170, 255) or rgb(225, 235, 255), Vector3.one * s)
-        p.Shape = Enum.PartType.Ball
-        p.CFrame = CFrame.new(math.cos(a) * rr, math.sin(a) * rr, -rng:NextNumber(120, 220))
-    end
-
-    local streamColors = {rgb(255, 255, 255), rgb(200, 230, 255), rgb(170, 140, 255), rgb(120, 220, 255)}
-    v.stream = {}
-    for i = 1, cfg.stream do
-        v.stream[i] = {
-            part = neon(streamColors[i % #streamColors + 1], Vector3.new(0.06, 0.06, 0.4)),
-            r = rng:NextNumber(0.05, 1.2), a = rng:NextNumber(0, math.pi * 2),
-            sp = rng:NextNumber(0.25, 0.8), spin = rng:NextNumber(0.25, 0.75),
-        }
-    end
-
-    -- Depth: stars rushing toward and past the lens (fogged with distance)
-    v.rush = {}
-    local rushColors = {rgb(255, 255, 255), rgb(210, 230, 255), rgb(180, 160, 255), rgb(140, 225, 255)}
-    for i = 1, (cfg.rush or 0) do
-        local a = rng:NextNumber(0, math.pi * 2)
-        local rr = 1.2 + rng:NextNumber() ^ 0.8 * 30
-        v.rush[i] = {
-            part = neon(rushColors[i % #rushColors + 1], Vector3.new(0.07, 0.07, 0.5)),
-            x = math.cos(a) * rr, y = math.sin(a) * rr, z = -rng:NextNumber(4, 230),
-            sp = rng:NextNumber(0.6, 1.4),
-        }
-        v.rush[i].part.Transparency = 1
-    end
-
-    v.diskCF = CFrame.new(0, 0, -95) * CFrame.Angles(math.rad(72), 0, math.rad(14))
-    v.disk = {}
-    for i = 1, cfg.disk do
-        local r = 12 + rng:NextNumber() ^ 0.7 * 24
-        v.disk[i] = {
-            part = neon(rng:NextNumber() < 0.45 and C.champagne or C.cyan, Vector3.new(0.12, 0.12, 0.9)),
-            r = r, a = rng:NextNumber(0, math.pi * 2), w = 9 / r ^ 1.2,
-        }
-    end
-
-    -- Data lines rushing in from the edges
+    -- Data lines rushing in from the edges (framing the 3D cosmos)
     v.lines = {}
     for i = 1, cfg.lines do
         local col = (i % 4 == 0) and C.violet or C.ice
@@ -9780,86 +10238,31 @@ function X.bootBuildVoid(o, tierName)
         })
         make("UIGradient", f, {Transparency = NumberSequence.new({nk(0, 0), nk(0.35, 0.4), nk(1, 1)})})
         v.lines[i] = {
-            frame = f, col = col, d = rng:NextNumber(0.2, 1), a = rng:NextNumber(0, 360),
+            frame = f, col = col, d = rng:NextNumber(0.25, 1), a = rng:NextNumber(0, 360),
             sp = rng:NextNumber(0.4, 1.2), len = rng:NextNumber(60, 220),
-            thick = (i % 5 == 0) and 2 or 1, alpha = rng:NextNumber(0.35, 0.85),
+            thick = (i % 5 == 0) and 2 or 1, alpha = rng:NextNumber(0.28, 0.72),
         }
     end
 
-    -- Glyph storm: infinite information flooding toward the eye
+    -- Glyph storm: infinite information flooding toward the singularity
     local glyphPool = {"無", "量", "空", "処", "∞", "領", "域", "展", "開", "術", "式", "0", "1", "Σ", "π", "λ", "Ω", "∴", "∫", "Δ"}
     v.glyphs = {}
-    for i = 1, math.floor(cfg.lines * 0.8) do
+    for i = 1, math.floor(cfg.lines * 0.75) do
         local col = (i % 3 == 0) and C.violet or C.ice
         local lbl = make("TextLabel", v.layer, {
             Name = "VoidGlyph" .. i, AnchorPoint = Vector2.new(0.5, 0.5),
             Size = UDim2.fromOffset(44, 44), BackgroundTransparency = 1,
             Text = glyphPool[i % #glyphPool + 1], Font = Enum.Font.GothamBold,
-            TextSize = rng:NextInteger(12, 28), TextColor3 = col, TextTransparency = 1, ZIndex = 4,
+            TextSize = rng:NextInteger(13, 28), TextColor3 = col, TextTransparency = 1, ZIndex = 4,
         })
         v.glyphs[i] = {label = lbl, col = col, d = rng:NextNumber(0.3, 1.1), a = rng:NextNumber(0, math.pi * 2),
-            sp = rng:NextNumber(0.25, 0.7), alpha = rng:NextNumber(0.3, 0.85)}
+            sp = rng:NextNumber(0.25, 0.7), alpha = rng:NextNumber(0.28, 0.78)}
     end
     v.glyphPool = glyphPool
 
-    -- Cosmic eye: halo, pupil, ring of light, counter-rotating iris ring
-    v.halo = frame(v.layer, {
-        Name = "EyeHalo", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = C.cyan, ZIndex = 4,
-    })
-    round(v.halo)
-    make("UIGradient", v.halo, {Transparency = NumberSequence.new({nk(0, 0.2), nk(0.5, 0.75), nk(1, 1)})})
-
-    v.eye = frame(v.layer, {
-        Name = "Eye", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        Size = UDim2.fromOffset(0, 0), BackgroundColor3 = rgb(0, 0, 0), ZIndex = 5,
-    })
-    round(v.eye)
-    v.eyeRing = make("UIStroke", v.eye, {Color = white, Thickness = 4, Transparency = 1})
-    v.eyeGrad = make("UIGradient", v.eyeRing, {
-        Color = ColorSequence.new({ck(0, C.cyan), ck(0.35, white), ck(0.6, C.violet), ck(1, C.cyan)}),
-    })
-    v.iris = frame(v.layer, {
-        Name = "Iris", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        Size = UDim2.fromOffset(0, 0), ZIndex = 6,
-    })
-    round(v.iris)
-    v.irisRing = make("UIStroke", v.iris, {Color = white, Thickness = 2, Transparency = 1})
-    v.irisGrad = make("UIGradient", v.irisRing, {
-        Color = ColorSequence.new({ck(0, C.violet), ck(0.5, white), ck(1, C.violet)}),
-        Transparency = NumberSequence.new({nk(0, 0), nk(0.45, 0.9), nk(0.55, 0.9), nk(1, 0)}),
-    })
+    -- Pinpoint of blinding light where the singularity pinches shut into the Crystal
     v.pin = disc(v.layer, "Pinpoint", white, 0, 7, centre)
     v.pin.BackgroundTransparency = 1
-
-    -- Gargantua: the eye becomes a black hole. Front disk band (Doppler-bright on
-    -- the left) and the lensed back of the disk bent over the top and bottom.
-    local warmWhite, deepGold = Color3.fromRGB(255, 246, 225), Color3.fromRGB(255, 170, 70)
-    v.lens = frame(v.layer, {
-        Name = "LensedArc", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        Size = UDim2.fromOffset(0, 0), Rotation = -8, ZIndex = 4,
-    })
-    round(v.lens)
-    v.lensStroke = make("UIStroke", v.lens, {Color = warmWhite, Thickness = 8, Transparency = 1})
-    make("UIGradient", v.lensStroke, {
-        Rotation = 90,
-        Color = ColorSequence.new({ck(0, warmWhite), ck(0.5, deepGold), ck(1, deepGold)}),
-        Transparency = NumberSequence.new({nk(0, 0), nk(0.3, 0.25), nk(0.42, 1), nk(0.58, 1), nk(0.72, 0.5), nk(1, 0.35)}),
-    })
-    v.band = frame(v.layer, {
-        Name = "DiskBand", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre,
-        BackgroundColor3 = white, Rotation = -8, ZIndex = 6,
-    })
-    round(v.band)
-    make("UIGradient", v.band, {
-        Color = ColorSequence.new({ck(0, deepGold), ck(0.3, warmWhite), ck(0.5, white), ck(0.75, deepGold), ck(1, Color3.fromRGB(180, 80, 40))}),
-        Transparency = NumberSequence.new({nk(0, 1), nk(0.12, 0.35), nk(0.3, 0.02), nk(0.5, 0.1), nk(0.8, 0.45), nk(1, 1)}),
-    })
-    v.bandCore = frame(v.band, {
-        Name = "BandCore", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-        Size = UDim2.new(1, 0, 0.18, 0), BackgroundColor3 = white, BackgroundTransparency = 1, ZIndex = 6,
-    })
-    make("UIGradient", v.bandCore, {Transparency = NumberSequence.new({nk(0, 1), nk(0.3, 0), nk(0.7, 0.4), nk(1, 1)})})
 
     -- Information flood: endless rows of text pouring through the victim's mind
     v.flood = {}
@@ -9879,7 +10282,7 @@ function X.bootBuildVoid(o, tierName)
         v.flood[i] = {label = lbl, y = 0.08 + (i - 1) * 0.105, dir = (i % 2 == 0) and 1 or -1, sp = rng:NextNumber(0.5, 1.4)}
     end
 
-    -- Infinite information: the player's own game state pouring in at the freeze
+    -- Infinite information: the player's own game state pouring in at the time-stop
     v.intelPool = X.bootGatherIntel()
     local intelColors = {C.ice, C.cyan, white, C.champagne, C.violet}
     v.intel = {}
@@ -9903,7 +10306,6 @@ function X.bootBuildVoid(o, tierName)
         Font = Enum.Font.Code, TextSize = 30, TextColor3 = white, TextStrokeColor3 = C.cyan,
         TextTransparency = 1, TextStrokeTransparency = 1, ZIndex = 9,
     })
-    -- The slow rows carry the same real data instead of random glyphs
     if #v.intelPool > 0 then
         for i, f in ipairs(v.flood) do
             local parts = {}
@@ -9912,9 +10314,9 @@ function X.bootBuildVoid(o, tierName)
         end
     end
 
-    -- Time-stop tint (the held breath before the name)
+    -- Time-stop & impact-frame tint
     v.freezeTint = frame(v.layer, {
-        Name = "FreezeTint", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(10, 14, 30), ZIndex = 7,
+        Name = "FreezeTint", Size = UDim2.fromScale(1, 1), BackgroundColor3 = rgb(8, 14, 34), ZIndex = 6,
     })
 
     -- Domain barrier sealing in from the screen edges at the very start
@@ -9942,9 +10344,7 @@ function X.bootBuildVoid(o, tierName)
         v.shocks[i] = {frame = f, stroke = make("UIStroke", f, {Color = col, Thickness = 3, Transparency = 1})}
     end
 
-    -- The Six Eyes: a slit that tears open on a blazing iris, then swallows us
-    -- Soft glow: stacked pills, each shorter and narrower, so it fades out
-    -- vertically as well as horizontally (a single frame left a hard edge).
+    -- The Six Eyes: a slit that tears open on a blazing iris, then swallows us into 3D space
     v.sixGlow = frame(v.layer, {
         Name = "SixEyesGlow", AnchorPoint = Vector2.new(0.5, 0.5), Position = centre, ZIndex = 8,
     })
@@ -10012,8 +10412,7 @@ function X.bootBuildVoid(o, tierName)
         lash.Visible = false
     end
 
-    -- Almond eyelids: each lid is the arc of a big circle; a black stroke outside
-    -- the circle masks the slit's square corners, a thin glowing stroke is the lid line.
+    -- Almond eyelids
     v.lids = {}
     for i = 1, 2 do
         local mask = frame(v.layer, {
@@ -10061,7 +10460,7 @@ function X.bootBuildVoid(o, tierName)
     -- Title-card brush stroke behind 無量空処
     v.brush = frame(v.layer, {
         Name = "BrushStroke", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.71),
-        BackgroundColor3 = rgb(14, 6, 34), BackgroundTransparency = 1, Rotation = -3, ZIndex = 6,
+        BackgroundColor3 = rgb(8, 12, 30), BackgroundTransparency = 1, Rotation = -3, ZIndex = 6,
     })
     make("UIGradient", v.brush, {Transparency = NumberSequence.new({nk(0, 1), nk(0.08, 0.15), nk(0.85, 0.05), nk(1, 1)})})
     v.brushEdge = frame(v.brush, {
@@ -10098,17 +10497,13 @@ function X.bootBuildVoid(o, tierName)
     })
 end
 
--- Negative frame: flips the palette for a frame or two at the slam.
+-- Negative manga impact frame: flips 2D overlay + 3D ColorCorrection for a crisp flash.
 function X.bootVoidNegative(v, on)
     if v.negative == on then return end
     v.negative = on
-    local black, white = Color3.new(0, 0, 0), Color3.new(1, 1, 1)
-    v.ink.BackgroundColor3 = on and Color3.fromRGB(235, 240, 255) or Color3.fromRGB(0, 0, 3)
-    v.vp.ImageColor3 = on and black or white
-    v.eye.BackgroundColor3 = black
+    local black = Color3.new(0, 0, 0)
     for _, l in ipairs(v.lines) do l.frame.BackgroundColor3 = on and black or l.col end
     for _, g in ipairs(v.glyphs) do g.label.TextColor3 = on and black or g.col end
-    for _, n in ipairs(v.neb) do n.frame.Visible = not on end
 end
 
 function X.bootDrawVoid(c)
@@ -10116,20 +10511,144 @@ function X.bootDrawVoid(c)
     local v = o.void
     if not v then return end
     local V, win, lerp = FX.VOID, FX.win, FX.lerp
-    local r, dt, rm = c.raw, c.dt, c.rm
+    local stretch = FX.voidStretch()
+    local raw = c.raw
+    local r = raw < 0 and raw or (raw / stretch)
+    local dt, rm = c.dt, c.rm
     local reduced = rm < 1
+    local ORIGIN = v.origin
+    local BH_POS = v.bhPos
+    local world = v.world
 
     local vis = 1 - win(r, V.IMPACT - 0.02, 0.25)
     v.layer.Visible = vis > 0.001
+
+    -- Hand off back to the real game camera & tear down the 3D cosmos at V.IMPACT
+    if r >= V.IMPACT then
+        v.worldActive = false
+        if not v.worldReleased then
+            v.worldReleased = true
+            X.bootVoidWorldCleanup()
+        end
+        return
+    end
     if not v.layer.Visible then return end
 
     local w, h, maxd = c.w, c.h, c.maxDim
     local cx, cy = w * 0.5, h * FX.GEMSCREENY
     local burst = FX.decay(r - V.NAME, 3)
+    local hit = FX.decay((r - V.NAME) * stretch, 3)
+
+    -- Activate live 3D cosmic workspace stage once the camera plunges into the Six Eyes pupil
+    local enter3D = V.ZOOM + 0.12
+    if r >= enter3D and not v.worldReleased and world and world.stage and world.stage.Parent then
+        v.worldActive = true
+        if not world.camBound then
+            world.camBound = true
+            local cam = workspace.CurrentCamera
+            world.cam = cam
+            if cam then
+                world.savedCamType = cam.CameraType
+                world.savedCamCF = cam.CFrame
+                world.savedFov = cam.FieldOfView
+                cam.CameraType = Enum.CameraType.Scriptable
+            end
+            pcall(function()
+                RunService:BindToRenderStep("TDXVoidCamera", Enum.RenderPriority.Last.Value + 1000, function()
+                    local liveCam = workspace.CurrentCamera
+                    if liveCam and v.worldActive and world.camCF then
+                        if liveCam.CameraType ~= Enum.CameraType.Scriptable then
+                            liveCam.CameraType = Enum.CameraType.Scriptable
+                        end
+                        liveCam.CFrame = world.camCF
+                        liveCam.FieldOfView = world.camFOV or 62
+                    end
+                end)
+            end)
+        end
+        if not world.uiHidden then
+            world.uiHidden = true
+            world.hiddenGuis = {}
+            pcall(function()
+                for _, child in ipairs(playerGui:GetChildren()) do
+                    if child:IsA("ScreenGui") and child.Enabled then
+                        local n = child.Name
+                        if n ~= "TDXCinematicBoot" and n ~= "TDXMidnightIvoryTransform" and n ~= "TDXIntroPrompt" then
+                            child.Enabled = false
+                            world.hiddenGuis[#world.hiddenGuis + 1] = child
+                        end
+                    end
+                end
+            end)
+        end
+        if not world.lightingApplied then
+            world.lightingApplied = true
+            pcall(function()
+                local Lighting = game:GetService("Lighting")
+                world.lightingSaved = {
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                    Brightness = Lighting.Brightness,
+                    ClockTime = Lighting.ClockTime,
+                    ExposureCompensation = Lighting.ExposureCompensation,
+                    FogStart = Lighting.FogStart,
+                    FogEnd = Lighting.FogEnd,
+                }
+                world.atmoSaved = {}
+                for _, child in ipairs(Lighting:GetChildren()) do
+                    if child:IsA("Atmosphere") then
+                        world.atmoSaved[#world.atmoSaved + 1] = {
+                            inst = child,
+                            Density = child.Density,
+                            Haze = child.Haze,
+                        }
+                        pcall(function()
+                            child.Density = 0
+                            child.Haze = 0
+                        end)
+                    end
+                end
+                Lighting.ClockTime = 0
+                Lighting.Brightness = 0.35
+                Lighting.Ambient = Color3.fromRGB(28, 36, 78)
+                Lighting.OutdoorAmbient = Color3.fromRGB(16, 22, 52)
+                Lighting.ExposureCompensation = 0.18
+                Lighting.FogStart = 100000
+                Lighting.FogEnd = 100000
+
+                if v.usePostFx then
+                    world.bloom = Instance.new("BloomEffect")
+                    world.bloom.Name = "TDXVoidBloom"
+                    world.bloom.Intensity = 1.4
+                    world.bloom.Size = 30
+                    world.bloom.Threshold = 0.8
+                    world.bloom.Parent = Lighting
+
+                    world.dof = Instance.new("DepthOfFieldEffect")
+                    world.dof.Name = "TDXVoidDoF"
+                    world.dof.FarIntensity = 0.08
+                    world.dof.NearIntensity = 0
+                    world.dof.FocusDistance = 52
+                    world.dof.InFocusRadius = 40
+                    world.dof.Parent = Lighting
+
+                    world.cc = Instance.new("ColorCorrectionEffect")
+                    world.cc.Name = "TDXVoidCC"
+                    world.cc.Contrast = 0.2
+                    world.cc.Saturation = 0.16
+                    world.cc.Brightness = 0
+                    world.cc.TintColor = Color3.fromRGB(228, 240, 255)
+                    world.cc.Parent = Lighting
+                end
+            end)
+        end
+    else
+        v.worldActive = false
+    end
 
     -- ---------- Domain dome over the real game (pre-roll) ----------
     local PRE = V.PRE or 0
-    local domeOn = PRE > 0 and r < 0.05
+    local domeOn = PRE > 0 and raw < 0.05
     v.dome.Visible = domeOn
     if domeOn then
         if not v.domeAt then
@@ -10146,7 +10665,7 @@ function X.bootDrawVoid(c)
             v.domeAt = (ok and at) or Vector2.new(cx, h * 0.55)
         end
         local dx, dy = v.domeAt.X, v.domeAt.Y
-        local k = math.clamp((r + PRE * 0.6) / (PRE * 0.6), 0, 1)
+        local k = math.clamp((raw + PRE * 0.6) / (PRE * 0.6), 0, 1)
         k = k * k
         local reach = 2 * math.sqrt(math.max(dx, w - dx) ^ 2 + math.max(dy, h - dy) ^ 2) + 24
         local d = reach * k
@@ -10155,36 +10674,38 @@ function X.bootDrawVoid(c)
         v.domeRim.Thickness = 2 + 5 * k
         v.domeRim.Transparency = d > 1 and 0.1 or 1
     end
-    local collapse = math.clamp((r - V.COLLAPSE) / (V.IMPACT - V.COLLAPSE), 0, 1)
-    collapse = collapse * collapse * collapse
+
+    local collapseLin = math.clamp((r - V.COLLAPSE) / (V.IMPACT - V.COLLAPSE), 0, 1)
+    local collapse = collapseLin * collapseLin * collapseLin
     local keep = 1 - collapse
     local drift = rm * keep
-    -- Starts during the zoom so there is no dead black beat inside the pupil.
-    local inside = win(r, V.ZOOM + 0.10, 0.45)
-    local pull = (0.25 + 1.4 * win(r, V.OPEN, 1.1) + 2.5 * burst + 6 * collapse) * (0.4 + 0.6 * rm)
-    -- Time stop: the world nearly freezes for a held breath before the name
+    local inside = win(r, enter3D, 0.35)
+    local pull = (0.3 + 1.45 * win(r, V.OPEN, 1.0) + 2.6 * burst + 6.5 * collapse) * (0.4 + 0.6 * rm)
+
+    -- Time stop: the cosmos freezes via ParticleEmitter.TimeScale while real game intel floods in
     local freeze = win(r, V.FREEZE, 0.08) * (1 - win(r, V.NAME - 0.02, 0.04))
     local dts = dt * (1 - 0.97 * freeze)
+    v.t += dts
+    local t = v.t
     if r >= V.FREEZE then X.bootCue("voidFreeze", "lock") end
-    -- Drone bed: drops to near silence for the time-stop, then returns
+
+    -- Sound cues
     local drone = o.sounds and o.sounds.drone
     if drone then
         drone.Volume = (FX.SOUNDVOL.drone or 0.5) * vis * c.live
-            * (1 - 0.95 * freeze) * math.clamp((r + (V.PRE or 0)) / 0.4, 0, 1)
+            * (1 - 0.95 * freeze) * math.clamp((raw + PRE) / 0.4, 0, 1)
     end
-
-    -- Cues (reuse the existing sound slots)
     if r >= V.SLIT then X.bootCue("voidSlit", "ignite") end
     if r >= V.ZOOM then X.bootCue("voidZoom", "whoosh") end
     if r >= V.OPEN then X.bootCue("voidOpen", "warp") end
     if r >= V.NAME then X.bootCue("voidName", "slam") end
-    if r >= V.NAME - 2.75 / X.boot.pace then X.bootCue("voidRise", "rise") end
+    if r >= V.NAME - (2.75 / (X.boot.pace * stretch)) then X.bootCue("voidRise", "rise") end
     X.bootCue("voidDrone", "drone")
     if r >= V.COLLAPSE then X.bootCue("voidCollapse", "whoosh") end
 
-    -- ---------- The Six Eyes ----------
+    -- ---------- The Six Eyes & Blindfold (Act I) ----------
     local unit = math.min(w, h)
-    local zoomT = math.clamp((r - V.ZOOM) / (V.OPEN + 0.12 - V.ZOOM), 0, 1)
+    local zoomT = math.clamp((r - V.ZOOM) / (V.OPEN + 0.10 - V.ZOOM), 0, 1)
     local zoom = 1 + 40 * zoomT ^ 3
     local irisD = unit * 0.36 * zoom
     local pupilD = irisD * 0.30
@@ -10196,8 +10717,7 @@ function X.bootDrawVoid(c)
         for _, lid in ipairs(v.lids) do lid.mask.Visible, lid.rim.Visible = false, false end
         for _, l in ipairs(v.lashes) do l.frame.Visible = false end
     end
-    -- Blindfold lifts off just before the slit tears open
-    local foldA = win(r, -0.14, 0.10) * (1 - win(r, 0.07, 0.10))
+    local foldA = win(r, -0.06, 0.06) * (1 - win(r, 0.07, 0.10))
     v.blindfold.Visible = foldA > 0.001
     if v.blindfold.Visible then
         local lift = FX.outExpo((r - 0.02) / 0.16)
@@ -10207,21 +10727,19 @@ function X.bootDrawVoid(c)
         v.blindfold.GroupTransparency = 1 - foldA
     end
     if sixAlive then
-        local tear = FX.outExpo((r - V.SLIT) / 0.4)
+        local tear = FX.outExpo((r - V.SLIT) / 0.36)
         local slitW = unit * 0.95 * (1 + 0.15 * tear) * zoom
         local slitH = math.max(0, unit * 0.30 * tear * zoom)
         v.slit.Size = UDim2.fromOffset(slitW, slitH)
         v.irisHolder.Size = UDim2.fromOffset(irisD, irisD)
         v.irisHolder.Rotation = 0
-        v.fibers.Rotation = r * 25
-        local dilate = 1 + 0.25 * math.sin(r * 18) * win(r, 0.45, 0.2)
+        v.fibers.Rotation = raw * 22
+        local dilate = 1 + 0.25 * math.sin(raw * 14) * win(r, 0.45, 0.2)
         v.pupil.Size = UDim2.fromScale(0.30 * dilate, 0.30 * dilate)
         local lashA = (tear > 0.01 and 1 or 0) * (1 - zoomT)
-        -- Iris shimmer
-        v.stromaGrad.Rotation = 90 + r * 70
-        v.collar.BackgroundTransparency = 0.15 + 0.15 * math.sin(r * 9)
-        v.irisGlow.BackgroundTransparency = 1 - (0.3 + 0.12 * math.sin(r * 7))
-        -- Almond lids
+        v.stromaGrad.Rotation = 90 + raw * 60
+        v.collar.BackgroundTransparency = 0.15 + 0.15 * math.sin(raw * 8)
+        v.irisGlow.BackgroundTransparency = 1 - (0.3 + 0.12 * math.sin(raw * 6))
         local lidOn = tear > 0.01
         local W = slitW
         local sag = math.max(1, slitH * 0.5)
@@ -10254,7 +10772,6 @@ function X.bootDrawVoid(c)
             l.frame.BackgroundTransparency = 1 - 0.85 * lashA
         end
         local glowS = slitW * 1.3
-        -- Keep the glow clear of the top letterbox bar so it is never cut flat.
         local roomAbove = math.max(4, (cy - c.bar * h) * 2 - 8)
         v.sixGlow.Size = UDim2.fromOffset(glowS, math.clamp(slitH * 1.8, 4, roomAbove))
         local glowA = 0.55 * tear * (1 - zoomT)
@@ -10263,84 +10780,260 @@ function X.bootDrawVoid(c)
         end
     end
 
-    -- Ink: the pupil becomes the whole world
+    -- Portal rim flashes as we plunge through the pupil into the 3D cosmos
     local inkD = zoomT > 0 and math.min(maxd * 2.6, pupilD * 0.98) or 0
-    if r > V.OPEN + 0.12 then inkD = maxd * 2.6 end
     v.ink.Size = UDim2.fromOffset(inkD, inkD)
-    v.ink.BackgroundTransparency = 1 - vis
-    v.inkStroke.Transparency = 1 - 0.9 * zoomT * (1 - zoomT) * 4 * vis
+    v.ink.BackgroundTransparency = 1 -- transparent fill so live 3D cosmos renders behind it
+    v.inkStroke.Transparency = 1 - 0.92 * zoomT * (1 - zoomT) * 4 * vis
 
-    -- ---------- Inside the void ----------
-    local nebVis = win(r, V.OPEN, 1.0) * keep * vis
-    for _, n in ipairs(v.neb) do
-        local d = maxd * n.size * (1 - 0.5 * collapse)
-        n.frame.Size = UDim2.fromOffset(d, d * 0.7)
-        n.frame.Position = UDim2.fromOffset(
-            cx + n.dx * w * keep - math.sin(r * 0.9) * 14 * drift * n.size,
-            cy + n.dy * h * keep - math.cos(r * 0.7) * 9 * drift * n.size)
-        n.grad.Rotation = n.rot + r * n.spin * 6 * (1 + 4 * collapse)
-        n.frame.BackgroundTransparency = 1 - math.min(1, n.alpha * nebVis * (1 + 0.6 * burst))
+    -- =========================================================================
+    -- LIVE 3D COSMIC DOMAIN ANIMATION (Gargantua, Disk, Jets, Rings, Caster)
+    -- =========================================================================
+    local bhGrow = FX.outExpo((r - enter3D) / 0.55) * (1 - 0.94 * collapse)
+    local bhScale = math.max(0.06, bhGrow * (1 + 0.14 * hit))
+    v.bhCore.Size = Vector3.one * (15 * bhScale)
+    v.bhLight.Brightness = (2.2 + 3.2 * hit + 1.5 * collapse) * inside * keep
+
+    -- ParticleEmitter TimeScale slow-motion freeze + one-shot Supernova detonation
+    local timeScale = freeze > 0.05 and lerp(1, 0.03, freeze) or 1
+    for _, rec in ipairs(v.emitters) do
+        rec.em.Enabled = v.worldActive and inside > 0.05 and keep > 0.05
+        rec.em.TimeScale = timeScale
+    end
+    if v.worldActive and r >= V.NAME and not v.supernovaFired then
+        v.supernovaFired = true
+        if v.supernovaSparks then pcall(function() v.supernovaSparks:Emit(math.floor(110 * v.rateScale)) end) end
+        if v.supernovaRing then pcall(function() v.supernovaRing:Emit(math.floor(42 * v.rateScale)) end) end
     end
 
-    v.vp.ImageTransparency = 1 - inside * vis
-    v.cam.FieldOfView = 75 + 25 * (1 - inside) - 12 * collapse
-    -- Slow handheld drift through the volume: parallax between near and far layers
-    v.cam.CFrame = CFrame.new(
-            math.sin(r * 0.9) * 2.2 * drift, math.cos(r * 0.7) * 1.4 * drift, -6 * win(r, V.OPEN, 2.0) * drift)
-        * CFrame.Angles(math.sin(r * 0.6) * 0.035 * drift, math.cos(r * 0.5) * 0.04 * drift,
-            r * 0.35 * rm + collapse * 2.2)
-    -- Stars rushing past the lens
-    local rushVis = inside * vis
-    local rushSpeed = (40 + 90 * win(r, V.OPEN, 0.8) + 160 * burst + 260 * collapse) * (0.4 + 0.6 * rm)
-    for _, p in ipairs(v.rush) do
-        if rushVis < 0.01 then
+    -- Photon Ring & Gravitational Lensing Halo Arcs
+    local haloAlpha = math.clamp(inside * keep, 0, 1)
+    local camLookCF = world.camCF and CFrame.lookAt(BH_POS, world.camCF.Position) or CFrame.new(BH_POS)
+    local function updateHaloRing(segs, baseCF, spinAngle, scaleMul, alphaMul)
+        for _, s in ipairs(segs) do
+            if haloAlpha < 0.01 then
+                s.part.Transparency = 1
+            else
+                local ang = s.a + spinAngle
+                local rad = s.r * bhScale * scaleMul
+                local pos = baseCF * Vector3.new(math.cos(ang) * rad, math.sin(ang) * rad, 0)
+                local nxt = baseCF * Vector3.new(math.cos(ang + 0.15) * rad, math.sin(ang + 0.15) * rad, 0)
+                s.part.Size = Vector3.new(s.thick * (1 + 0.5 * hit), s.thick * (1 + 0.5 * hit), math.max(0.2, s.arcLen * bhScale * scaleMul))
+                s.part.CFrame = CFrame.lookAt(pos, nxt)
+                s.part.Transparency = 1 - math.min(1, haloAlpha * alphaMul)
+            end
+        end
+    end
+    updateHaloRing(v.photonSegs, camLookCF, t * 1.4, 1.0, 0.96)
+    updateHaloRing(v.lensTopSegs, camLookCF * CFrame.Angles(math.rad(14), 0, math.rad(-10)), -t * 0.85, 1.0, 0.82)
+    updateHaloRing(v.lensBotSegs, camLookCF * CFrame.Angles(math.rad(-22), 0, math.rad(12)), t * 0.7, 1.0, 0.7)
+
+    -- 3-Tier Keplerian Accretion Disk
+    local spinUp = (0.55 + 1.4 * win(r, V.OPEN, 0.9) + 3.2 * burst + 9.0 * collapse) * (0.4 + 0.6 * rm)
+    for _, d in ipairs(v.disk3D) do
+        d.a += dts * spinUp * d.w
+        if bhGrow < 0.01 then
+            d.part.Transparency = 1
+        else
+            local rad = math.max(0.5, d.r * bhGrow)
+            local pos = v.diskCF * Vector3.new(math.cos(d.a) * rad, d.yOff * bhGrow, math.sin(d.a) * rad)
+            local ahead = v.diskCF * Vector3.new(math.cos(d.a + 0.16) * rad, d.yOff * bhGrow, math.sin(d.a + 0.16) * rad)
+            d.part.Size = Vector3.new(d.thick, d.thick * 0.55, math.max(0.3, d.len * (0.4 + 0.6 * bhGrow) * (1 + 0.35 * hit)))
+            d.part.CFrame = CFrame.lookAt(pos, ahead)
+            d.part.Transparency = 1 - math.min(1, inside * keep * (0.85 + 0.15 * hit))
+        end
+    end
+
+    -- Twin Relativistic Polar Jets
+    local jetK = win(r, V.EYE - 0.15, 0.55) * keep * (v.worldActive and 1 or 0)
+    local jetFlare = 1 + 1.15 * hit + 0.5 * burst
+    for _, jb in ipairs(v.jetBeams) do
+        local on = jetK > 0.02
+        jb.core.Enabled = on
+        jb.outer.Enabled = on
+        if on then
+            jb.core.Width0 = 2.4 * jetK * jetFlare
+            jb.core.Width1 = 18 * jetK * jetFlare
+            jb.outer.Width0 = 5.5 * jetK * jetFlare
+            jb.outer.Width1 = 36 * jetK * jetFlare
+        end
+    end
+
+    -- 3 Counter-Rotating Sacred Infinity Rings
+    local ringK = win(r, V.OPEN, 0.6) * keep
+    for _, sr in ipairs(v.sacredRings) do
+        local ringCF = CFrame.new(BH_POS)
+            * CFrame.Angles(sr.tiltX + t * sr.speed * 0.35, t * sr.speed, sr.tiltZ)
+        local rad = math.max(1, sr.rad * (0.25 + 0.75 * ringK))
+        for _, s in ipairs(sr.segs) do
+            if ringK < 0.01 then
+                s.part.Transparency = 1
+            else
+                local pos = ringCF * Vector3.new(math.cos(s.a) * rad, 0, math.sin(s.a) * rad)
+                local nxt = ringCF * Vector3.new(math.cos(s.a + 0.15) * rad, 0, math.sin(s.a + 0.15) * rad)
+                s.part.Size = Vector3.new(sr.thick, sr.thick, math.max(0.3, sr.arcLen * (0.25 + 0.75 * ringK)))
+                s.part.CFrame = CFrame.lookAt(pos, nxt)
+                s.part.Transparency = 1 - 0.78 * ringK * (1 + 0.25 * hit)
+            end
+        end
+    end
+
+    -- Curved Energy-Tether Beams feeding the singularity
+    local tetherOn = v.worldActive and ringK > 0.08
+    for _, tb in ipairs(v.tetherBeams) do
+        tb.beam.Enabled = tetherOn
+        if tetherOn then
+            local ang = tb.theta + t * tb.sp
+            local dist = tb.dist * (0.2 + 0.8 * keep)
+            tb.node.CFrame = CFrame.new(BH_POS + Vector3.new(
+                math.cos(ang) * math.cos(tb.elev) * dist,
+                math.sin(tb.elev) * dist,
+                math.sin(ang) * math.cos(tb.elev) * dist
+            ))
+            tb.beam.Width1 = (0.7 + 1.4 * hit + 0.8 * collapse) * ringK
+        end
+    end
+
+    -- 3D Spiralling Inward Light Streams & Hyper-Velocity Warp Streaks
+    for _, s in ipairs(v.stream3D) do
+        s.r -= dts * s.sp * pull * (0.3 + s.r)
+        s.a += dts * s.spin * pull / (s.r + 0.2)
+        if s.r < 0.16 then
+            if collapse > 0 then
+                s.r = 0.16
+            else
+                s.r = 1.05 + v.rng:NextNumber() * 0.25
+                s.a = v.rng:NextNumber(0, math.pi * 2)
+            end
+        end
+        if inside < 0.01 then
+            s.part.Transparency = 1
+        else
+            local R = s.r * 52 * (0.14 + 0.86 * keep)
+            local pos = BH_POS + Vector3.new(math.cos(s.a) * R, math.sin(s.a) * R * 0.75 + s.yTilt * R, math.sin(s.a * 0.7) * 18 * keep)
+            local look = BH_POS + Vector3.new(math.cos(s.a + 0.28) * R * 0.72, math.sin(s.a + 0.28) * R * 0.55 + s.yTilt * R * 0.7, 0)
+            s.part.Size = Vector3.new(0.11, 0.11, math.min(16, 0.6 + pull * (0.8 + s.r * 2.4)))
+            s.part.CFrame = CFrame.lookAt(pos, look)
+            s.part.Transparency = 1 - inside * keep * 0.88
+        end
+    end
+
+    local rushSpeed = (45 + 85 * win(r, V.OPEN, 0.8) + 150 * burst + 240 * collapse) * (0.4 + 0.6 * rm)
+    for _, p in ipairs(v.rush3D) do
+        if inside < 0.01 then
             p.part.Transparency = 1
         else
             p.z += dts * rushSpeed * p.sp
-            if p.z > 2 then
-                p.z = -220 - v.rng:NextNumber() * 30
-                local a = v.rng:NextNumber(0, math.pi * 2)
-                local rr = 1.2 + v.rng:NextNumber() ^ 0.8 * 30
-                p.x, p.y = math.cos(a) * rr, math.sin(a) * rr
+            if p.z > 40 then
+                p.z = -140 - v.rng:NextNumber() * 35
+                local ang = v.rng:NextNumber(0, math.pi * 2)
+                local rad = 5 + v.rng:NextNumber() ^ 0.75 * 44
+                p.x, p.y = math.cos(ang) * rad, math.sin(ang) * rad
             end
-            local len = math.clamp(rushSpeed * p.sp * 0.045, 0.3, 18)
+            local len = math.clamp(rushSpeed * p.sp * 0.05, 0.5, 22)
             local squeeze = 0.2 + 0.8 * keep
-            p.part.Size = Vector3.new(0.07, 0.07, len)
-            p.part.CFrame = CFrame.new(p.x * squeeze, p.y * squeeze, p.z - len * 0.5)
-            local near = 1 - math.clamp(-p.z / 230, 0, 1) ^ 1.5
-            p.part.Transparency = 1 - near * rushVis
+            p.part.Size = Vector3.new(0.1, 0.1, len)
+            p.part.CFrame = CFrame.new(ORIGIN + Vector3.new(p.x * squeeze, p.y * squeeze, p.z))
+            local near = 1 - math.clamp(math.abs(p.z + 40) / 140, 0, 1) ^ 1.4
+            p.part.Transparency = 1 - near * inside * keep * 0.9
         end
     end
-    for _, p in ipairs(v.stream) do
-        p.r -= dts * p.sp * pull * (0.35 + p.r)
-        p.a += dts * p.spin * pull / (p.r + 0.18)
-        if p.r < 0.02 then
-            if collapse > 0 then
-                p.r = 0.02
-            else
-                p.r = 1 + v.rng:NextNumber() * 0.2
-                p.a = v.rng:NextNumber() * math.pi * 2
+
+    -- Zero-G Floating Player Avatar Silhouette bobbing weightlessly in foreground
+    if v.caster and v.casterBase then
+        local floatY = math.sin(t * 1.4) * 0.55 * rm
+        local floatRoll = math.sin(t * 0.85) * 0.04 * rm
+        v.caster:PivotTo(v.casterBase * CFrame.new(0, floatY, 0) * CFrame.Angles(0, 0, floatRoll))
+        if v.casterHighlight then
+            v.casterHighlight.OutlineTransparency = 1 - math.min(1, (0.72 + 0.28 * hit) * inside * keep)
+        end
+    end
+
+    -- =========================================================================
+    -- CINEMATIC 3D CAMERA CHOREOGRAPHY + POST-PROCESSING
+    -- =========================================================================
+    do
+        local orbitReveal = win(r, V.EYE - 0.1, 0.65)
+        local freezeZoom  = win(r, V.FREEZE, 0.30) * (1 - win(r, V.NAME, 0.14))
+        local slamSweep   = win(r, V.NAME, 0.75)
+
+        -- Shot 1: Sweeping over the floating avatar's shoulder toward Gargantua
+        local overShoulder = ORIGIN + Vector3.new(3.8 - 2.4 * win(r, enter3D, 0.5), 1.6, 14.5 - 4.0 * win(r, enter3D, 0.5))
+        -- Shot 2: Wide orbital crane sweep showing accretion disk & twin relativistic jets
+        local orbAng = math.rad(-24 + 58 * orbitReveal + 75 * slamSweep)
+        local orbDist = 66 - 10 * freezeZoom + 12 * slamSweep * (1 - collapse)
+        local orbPos = BH_POS + Vector3.new(
+            math.sin(orbAng) * orbDist,
+            8.5 * math.sin(orbAng * 0.8) + 4.5 * orbitReveal - 3.5 * freezeZoom,
+            math.cos(orbAng) * orbDist
+        )
+        -- Shot 3: Gravitational collapse dive straight into the event horizon
+        local divePos = BH_POS + Vector3.new(0, 0.5, lerp(orbDist, 9.5, collapse))
+
+        local camPos = overShoulder:Lerp(orbPos, orbitReveal):Lerp(divePos, collapse)
+        local lookAt = BH_POS + Vector3.new(0, 1.2 * (1 - orbitReveal), 0)
+        local fov = lerp(64, 54, orbitReveal)
+        fov = lerp(fov, 40, freezeZoom)
+        fov = lerp(fov, 62 + 12 * hit, slamSweep)
+        fov = lerp(fov, 32, collapse)
+
+        local kick = (0.35 * hit + 0.25 * collapse) * (reduced and 0 or 1)
+        local dutch = (math.sin(t * 0.55) * 0.08 + 0.16 * slamSweep + 0.85 * collapse) * (reduced and 0 or 1)
+        if reduced then
+            camPos = BH_POS + Vector3.new(0, 4.5, 58)
+            lookAt = BH_POS
+            fov = 56
+        end
+        world.camCF = CFrame.lookAt(camPos, lookAt)
+            * CFrame.new(math.sin(raw * 67) * kick, math.cos(raw * 53) * kick, 0)
+            * CFrame.Angles(0, 0, dutch)
+        world.camFOV = fov
+        if v.worldActive then
+            local liveCam = workspace.CurrentCamera
+            if liveCam then
+                if liveCam.CameraType ~= Enum.CameraType.Scriptable then
+                    liveCam.CameraType = Enum.CameraType.Scriptable
+                end
+                liveCam.CFrame = world.camCF
+                liveCam.FieldOfView = world.camFOV
             end
         end
-        local R = p.r * 46 * (0.15 + 0.85 * keep)
-        local z = -24 - (1 - math.min(p.r, 1)) ^ 1.6 * 150
-        local pos = Vector3.new(math.cos(p.a) * R, math.sin(p.a) * R * 0.82, z)
-        local look = Vector3.new(math.cos(p.a + 0.25) * R * 0.7, math.sin(p.a + 0.25) * R * 0.6, z - 14)
-        p.part.Size = Vector3.new(0.06, 0.06, math.min(14, 0.25 + pull * (0.6 + p.r * 2.2)))
-        p.part.CFrame = CFrame.lookAt(pos, look)
     end
 
-    local grow = FX.outExpo((r - V.EYE + 0.1) / 1.0) * (1 - 0.92 * collapse)
-    local spinUp = (0.4 + 1.6 * win(r, V.OPEN, 1.2) + 3 * burst + 10 * collapse) * (0.4 + 0.6 * rm)
-    for _, p in ipairs(v.disk) do
-        p.a += dts * spinUp * p.w
-        local rr = math.max(0.05, p.r * grow)
-        local pos = v.diskCF * Vector3.new(math.cos(p.a) * rr, 0, math.sin(p.a) * rr)
-        local ahead = v.diskCF * Vector3.new(math.cos(p.a + 0.2) * rr, 0, math.sin(p.a + 0.2) * rr)
-        p.part.Transparency = grow > 0.01 and 0 or 1
-        p.part.CFrame = CFrame.lookAt(pos, ahead)
+    -- Negative-frame flicker at the 無量空処 slam (skipped under Reduced Motion)
+    local since = r - V.NAME
+    local neg = not reduced and ((since >= 0.02 and since < 0.07) or (since >= 0.11 and since < 0.15))
+    X.bootVoidNegative(v, neg)
+
+    -- Dynamic Lighting Post-Processing (Bloom / DoF / ColorCorrection + Manga Impact Frames)
+    if world and v.usePostFx then
+        if world.bloom then
+            world.bloom.Intensity = 1.35 + 0.55 * freeze + 1.55 * hit + 0.8 * collapse
+            world.bloom.Size = 28 + 18 * hit
+        end
+        if world.dof then
+            world.dof.FocusDistance = lerp(52, 42, freeze)
+            world.dof.InFocusRadius = lerp(42, 16, freeze)
+            world.dof.FarIntensity = lerp(0.08, 0.42, freeze)
+        end
+        if world.cc then
+            if neg then
+                world.cc.Saturation = -1
+                world.cc.Contrast = 1.45
+                world.cc.Brightness = 0.22
+                world.cc.TintColor = Color3.fromRGB(245, 250, 255)
+            else
+                world.cc.Saturation = lerp(0.16, -0.72, freeze) + 0.28 * hit
+                world.cc.Contrast = 0.2 + 0.28 * freeze + 0.22 * hit
+                world.cc.Brightness = -0.08 * freeze + 0.18 * hit
+                world.cc.TintColor = Color3.fromRGB(228, 240, 255):Lerp(Color3.fromRGB(165, 205, 255), freeze * 0.75)
+            end
+        end
     end
 
+    -- =========================================================================
+    -- 2D FOREGROUND OVERLAYS (Data Lines, Glyphs, Game Intel, Typography)
+    -- =========================================================================
     local linesVis = win(r, V.OPEN + 0.1, 0.4) * vis
     for _, l in ipairs(v.lines) do
         l.d -= dts * l.sp * pull * 0.5
@@ -10379,47 +11072,23 @@ function X.bootDrawVoid(c)
         gl.label.TextTransparency = 1 - glyphVis * gl.alpha * math.min(1, gl.d * 4)
     end
 
-    -- Cosmic eye
-    local eyeOpen = FX.outBack((r - V.EYE) / 0.6)
-    local eyeS = math.max(0, 150 * c.scale * eyeOpen * (1 + 0.6 * burst) * (1 - collapse))
-    v.eye.Size = UDim2.fromOffset(eyeS, eyeS)
-    v.eye.BackgroundTransparency = 1 - vis
-    v.eyeRing.Transparency = 1 - win(r, V.EYE, 0.3) * vis
-    v.eyeRing.Thickness = 3 + 5 * burst + 6 * collapse
-    v.eyeGrad.Rotation = (r * 140 * (1 + 3 * collapse)) % 360
-    v.iris.Size = UDim2.fromOffset(eyeS * 0.62, eyeS * 0.62)
-    v.irisRing.Transparency = 1 - win(r, V.EYE + 0.1, 0.3) * vis
-    v.irisGrad.Rotation = (-r * 220 * (1 + 3 * collapse)) % 360
-    v.halo.Size = UDim2.fromOffset(eyeS * 3.2, eyeS * 3.2)
-    v.halo.BackgroundTransparency = 1 - math.min(1, 0.55 * win(r, V.EYE, 0.5) * (1 + burst + collapse)) * vis
-    -- Pinpoint of light where the eye pinches shut
+    -- Pinpoint of blinding light where the singularity pinches shut
     local pinT = math.clamp((r - (V.IMPACT - 0.18)) / 0.18, 0, 1)
-    local pinS = 4 + 26 * FX.pulse01(pinT)
+    local pinS = 4 + 34 * FX.pulse01(pinT)
     v.pin.Size = UDim2.fromOffset(pinS, pinS)
     v.pin.BackgroundTransparency = 1 - FX.pulse01(pinT) * vis
 
-    -- Gargantua
-    local bh = win(r, V.EYE + 0.15, 0.45) * vis * (1 - collapse)
-    v.band.Size = UDim2.fromOffset(eyeS * 4.4, math.max(2, eyeS * 0.2))
-    v.band.Rotation = -8 + 1.5 * math.sin(r * 2.3) * rm
-    v.band.BackgroundTransparency = 1 - 0.95 * bh
-    v.bandCore.BackgroundTransparency = 1 - 0.8 * bh
-    v.lens.Size = UDim2.fromOffset(eyeS * 1.5, eyeS * 1.5)
-    v.lensStroke.Thickness = math.max(1, eyeS * 0.11)
-    v.lensStroke.Transparency = 1 - 0.9 * bh
-
     -- Information flood (builds after the name, peaks into the collapse)
-    local floodVis = win(r, V.NAME + 0.25, 0.4) * vis
-    -- Rows that cross the title band step back while the name is on screen.
+    local floodVis = win(r, V.NAME + 0.22, 0.4) * vis
     local titleOn = (r >= V.NAME and 1 or 0) * (1 - win(r, V.COLLAPSE - 0.1, 0.35))
     for _, f in ipairs(v.flood) do
-        local x = 0.5 + f.dir * ((r * f.sp * 0.6 * (1 + 3 * collapse)) % 1 - 0.5) * 0.66
+        local x = 0.5 + f.dir * ((raw * f.sp * 0.45 * (1 + 2.5 * collapse)) % 1 - 0.5) * 0.66
         f.label.Position = UDim2.fromScale(x, f.y)
         local band = (f.y > 0.58 and f.y < 0.86) and (1 - 0.9 * titleOn) or 1
-        f.label.TextTransparency = 1 - floodVis * band * (0.25 + 0.35 * collapse) * (v.negative and 0 or 1)
+        f.label.TextTransparency = 1 - floodVis * band * (0.24 + 0.36 * collapse) * (v.negative and 0 or 1)
     end
 
-    -- Information overload: the world freezes, the player's own data does not
+    -- Information overload: the 3D cosmos freezes, the player's own game data pours in
     local intelVis = win(r, V.FREEZE - 0.03, 0.05) * (1 - 0.6 * win(r, V.NAME, 0.25))
         * (1 - win(r, V.COLLAPSE + 0.05, 0.3)) * vis * (v.negative and 0 or 1)
     local pool = v.intelPool
@@ -10446,14 +11115,13 @@ function X.bootDrawVoid(c)
     v.intelCore.TextTransparency = 1 - coreVis
     v.intelCore.TextStrokeTransparency = 1 - 0.4 * coreVis
     if coreVis > 0.01 then
-        v.intelCore.Text = pool[math.floor(r * 40) % #pool + 1]
+        v.intelCore.Text = pool[math.floor(raw * 32) % #pool + 1]
     end
 
-    -- Time-stop tint + heartbeat on the ring
-    v.freezeTint.BackgroundTransparency = 1 - 0.45 * freeze * vis
-    v.eyeRing.Thickness += 3 * freeze * math.abs(math.sin(r * 22))
+    -- Time-stop subtle tint
+    v.freezeTint.BackgroundTransparency = 1 - 0.32 * freeze * vis
 
-    -- Domain barrier closing in from the edges, sealing us inside
+    -- Domain barrier closing in from the edges at the very start
     local seal = FX.outExpo(r / 0.32)
     local barrierOn = r < V.SLIT + 0.25
     v.barrier.Visible, v.barrierRim.Visible = barrierOn, barrierOn
@@ -10466,29 +11134,24 @@ function X.bootDrawVoid(c)
         v.barrierRimStroke.Transparency = 1 - 0.8 * FX.pulse01(math.clamp(r / 0.4, 0, 1))
     end
 
-    -- Shockwaves
+    -- Chromatic shockwaves at the 無量空処 slam
     for i, sh in ipairs(v.shocks) do
-        local t = (r - V.NAME - (i - 1) * 0.04) / 0.8
-        if t > 0 and t < 1 then
-            local d = 60 + maxd * 1.3 * FX.outExpo(t) + (i == 2 and -6 or i == 3 and 6 or 0)
+        local st = (r - V.NAME - (i - 1) * 0.035) / 0.65
+        if st > 0 and st < 1 then
+            local d = 60 + maxd * 1.3 * FX.outExpo(st) + (i == 2 and -6 or i == 3 and 6 or 0)
             sh.frame.Size = UDim2.fromOffset(d, d)
-            sh.stroke.Thickness = 6 * (1 - t) + 1
-            sh.stroke.Transparency = 1 - (i == 1 and 0.85 or 0.55) * (1 - t) * rm * vis
+            sh.stroke.Thickness = 6 * (1 - st) + 1
+            sh.stroke.Transparency = 1 - (i == 1 and 0.85 or 0.55) * (1 - st) * rm * vis
         else
             sh.stroke.Transparency = 1
         end
     end
 
-    -- Negative-frame flicker at the slam (skipped under Reduced Motion)
-    local since = r - V.NAME
-    local neg = not reduced and ((since >= 0.03 and since < 0.09) or (since >= 0.14 and since < 0.18))
-    X.bootVoidNegative(v, neg)
+    -- 2D HUD shake on slam & collapse
+    local shake = (11 * hit + 12 * collapse) * (reduced and 0 or 1)
+    v.layer.Position = UDim2.fromOffset(math.sin(raw * 97) * shake, math.cos(raw * 83) * shake)
 
-    -- Shake
-    local shake = (12 * burst + 14 * collapse) * (reduced and 0 or 1)
-    v.layer.Position = UDim2.fromOffset(math.sin(r * 97) * shake, math.cos(r * 83) * shake)
-
-    -- Chant: one character per beat, each with a thump
+    -- Chant: 領域展開 (one character per beat, each with a thump)
     local chantT = (r - 0.04) / 0.14
     local count = math.clamp(math.floor(chantT) + 1, 0, 4)
     if r < 0.04 then count = 0 end
@@ -10501,31 +11164,29 @@ function X.bootDrawVoid(c)
     v.chantJp.TextStrokeTransparency = 1 - 0.5 * chantOut * vis
     v.chantEn.TextTransparency = 1 - 0.85 * win(r, 0.5, 0.2) * chantOut * vis
 
-    -- Name slam on a brush stroke
+    -- Name slam on a brush stroke: 無量空処 / UNLIMITED VOID
     local shown = (r >= V.NAME and 1 or 0) * (1 - win(r, V.COLLAPSE - 0.1, 0.35)) * vis
     local brushK = FX.outExpo((r - V.NAME + 0.04) / 0.25)
-    -- Tall enough that the cyan edge runs under "UNLIMITED VOID", not through it
-    -- (+10 px covers the -3 degree tilt across the text width).
     local enBottom = 0.79 * h + (15 + 12) * 0.5
     local brushH = math.max(120 * c.scale, 2 * (enBottom + 10 - 0.71 * h))
     v.brush.Size = UDim2.new(1.15 * brushK, 0, 0, brushH)
-    v.brush.BackgroundTransparency = 1 - 0.85 * shown * brushK
+    v.brush.BackgroundTransparency = 1 - 0.82 * shown * brushK
     v.brushEdge.BackgroundTransparency = 1 - 0.8 * shown * brushK
-    local scale = lerp(2.4, 1, FX.outBack((r - V.NAME) / 0.35))
+    local scale = lerp(2.4, 1, FX.outBack((r - V.NAME) / 0.32))
     for _, s in ipairs(v.nameScales) do s.Scale = scale end
     v.name.TextTransparency = 1 - shown
     v.name.TextStrokeTransparency = 1 - shown * 0.5
     v.nameEn.TextTransparency = 1 - shown * win(r, V.NAME + 0.15, 0.3)
-    local off = (4 + 14 * burst) * (reduced and 0.3 or 1)
-    local jitter = reduced and 0 or (math.sin(r * 131) * 3 * burst)
+    local off = (4 + 14 * hit) * (reduced and 0.3 or 1)
+    local jitter = reduced and 0 or (math.sin(raw * 131) * 3 * hit)
     v.nameRed.Position = UDim2.new(0.5, -off + jitter, 0.70, 0)
     v.nameCyan.Position = UDim2.new(0.5, off - jitter, 0.70, 0)
-    v.nameRed.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
-    v.nameCyan.TextTransparency = 1 - shown * (0.25 + 0.6 * burst)
+    v.nameRed.TextTransparency = 1 - shown * (0.25 + 0.6 * hit)
+    v.nameCyan.TextTransparency = 1 - shown * (0.25 + 0.6 * hit)
 
-    -- Flashes: entering the pupil, and the slam (the old impact flash covers the collapse)
-    local enterFlash = 0.5 * FX.decay(r - (V.OPEN + 0.12), 9)
-    local slamFlash = 0.85 * FX.decay(r - V.NAME, 7)
+    -- Flashes: entering the 3D cosmos through the pupil, and the 無量空処 slam
+    local enterFlash = 0.55 * FX.decay((r - enter3D) * stretch, 6)
+    local slamFlash = 0.85 * FX.decay((r - V.NAME) * stretch, 6)
     v.flash.BackgroundTransparency = 1 - math.clamp(enterFlash + slamFlash, 0, 0.85) * rm * vis
 end
 
@@ -10890,9 +11551,9 @@ function X.bootDrawScreen(c)
     o.sweepGradient.Offset = Vector2.new(sweepX, 0)
     o.sweep.BackgroundTransparency = 1 - 0.45 * sweepGain * live
 
-    -- Vignette (keep light while the 3D Arise stage is live so it doesn't double-darken)
+    -- Vignette (keep light while a live 3D intro stage is active so it doesn't double-darken)
     local vig = math.clamp((0.7 + 0.3 * c.warp + 0.2 * c.collapse) * (1 - 0.65 * c.open), 0, 1)
-    if o.arise and o.arise.worldActive then
+    if (o.arise and o.arise.worldActive) or (o.void and o.void.worldActive) then
         vig = vig * 0.35
     end
     for _, v in ipairs(o.vigs) do
@@ -10994,6 +11655,28 @@ function X.bootDraw(raw, fade, dt)
             elseif rArise < FX.VOID.IMPACT then
                 local handoff = win(rArise, FX.VOID.IMPACT - 0.14, 0.14)
                 o.root.BackgroundTransparency = 1 - handoff
+                X.bootGameFx(0)
+            else
+                o.root.BackgroundTransparency = 0
+                local gameK = (1 - fade)
+                X.bootGameFx(gameK)
+            end
+        elseif o.void then
+            local rVoid = c.raw < 0 and c.raw or (c.raw / FX.voidStretch())
+            local enter3D = FX.VOID.ZOOM + 0.12
+            if c.raw < 0 then
+                o.root.BackgroundTransparency = 1
+                local gameK = (pre > 0 and win(c.raw, -pre, pre * 0.5) or 1) * (1 - fade)
+                X.bootGameFx(gameK)
+            elseif rVoid < enter3D then
+                -- Solid black behind the Blindfold & Six Eyes opening
+                o.root.BackgroundTransparency = 0
+                X.bootGameFx(0)
+            elseif rVoid < FX.VOID.IMPACT then
+                -- Fade transparent into the live 3D cosmos, then back to opaque for Crystal handoff
+                local reveal = win(rVoid, enter3D, 0.16)
+                local handoff = win(rVoid, FX.VOID.IMPACT - 0.14, 0.14)
+                o.root.BackgroundTransparency = reveal * (1 - handoff)
                 X.bootGameFx(0)
             else
                 o.root.BackgroundTransparency = 0
