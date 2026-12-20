@@ -55,11 +55,11 @@
 --   Each entry is a sound id or nil (silent); volumes in "FX.SOUNDVOL =".
 --
 -- Unlimited Void pacing & VFX — anchor "FX.VOID ="
---   A procedural iris opens onto a lensed black hole. The floating character
+--   V4 opens with a freeze, iris, charged orb, tunnel, sea and singularity. The caster
 --   uses a private 3D viewport and the same rig helpers as Arise.
---   STRETCH = 2.6       Seconds to crystal = (PRE + IMPACT * STRETCH) * boot.pace (~13.5s).
+--   STRETCH ≈ 4.762    24s to crystal at the default pace, including pre-roll.
 --   PARTICLES = true    Enables the moving starfield.
---   POST_FX = true      Adds light bloom along the disk.
+--   POST_FX = true      Enables map desaturation and extra bloom along the disk.
 --
 -- Arise pacing & VFX — anchor "FX.ARISE ="
 --   Live 3D workspace stage with ParticleEmitters, Beams, Trails, Highlights,
@@ -157,6 +157,41 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v10.3  (2026-12-20)  — Codex
+--   • Restored the patch history below the editor notes and preserved all earlier entries.
+--
+-- v10.2  (2026-12-20)  — Codex
+--   • Moved the complete patch history to the top of the full script. Only comments changed.
+--
+-- v10.1  (2026-12-20)  — Codex
+--   • Backfilled the three Unlimited Void entries above the original v7.0 history. Only comments changed in this revision.
+--   • The v8.0 through v10.0 numbers refer to the full script. V3 and V4 identify the corresponding cutscene releases.
+--
+-- v10.0  (2026-12-20)  — Codex
+--   • Unlimited Void V4. Extended the opening to 24 seconds at the default pace. The title lands at 20 seconds and the crystal follows at 24.
+--   • Removed the added fingers, finger animation and crossed light bars. The caster now holds a miniature black hole above a solid hand.
+--   • Adjusted the arm and camera paths to keep the orb clear of the face. The costume and hand changes apply only to the avatar copy.
+--   • Added a wide ocean shot with an eclipse, orbiting moons, reflected light and expanding ripples between the tunnel and the orbital reveal.
+--   • Added a quiet pause before the title. The standalone preview ends at the crystal cue and the full script continues into the panel.
+--   • Reused visual elements and reduced repeated layout work. Sustained slow frames lower secondary detail between shots.
+--   • Simulated R6, R15, Reduced Motion, quality changes and Skip. Check hand visibility, frame pacing and audio on a real device. The 60 fps video is an offline render.
+--
+-- v9.0  (2026-12-20)  — Codex
+--   • Unlimited Void V3. Extended the opening to 18 seconds so the avatar can cast the domain before entering it.
+--   • Kept the cloned avatar's clothing and accessories visible in close-up. Added a high collar, blue eye flare, raised arm and crossed light bars.
+--   • Added a desaturated map, spreading cracks and a heartbeat. The freeze is visual and the match continues.
+--   • Added fading avatar copies, a curved star tunnel, lensed starlight and a glyph rush before the title.
+--   • Added temporary filters for looping ambience and cleanup on Skip or completion.
+--   • Simulated R6 and R15 poses and tested Skip with mocked services. Check accessory alignment and sound restoration in Roblox.
+--
+-- v8.0  (2026-12-20)  — Codex
+--   • Unlimited Void first rework. The opening runs about 13.5 seconds to the crystal at the default pace.
+--   • Replaced the workspace stage with a drawn starfield and a private 3D viewport for the avatar, keeping the game camera free during the space sequence.
+--   • Animated the iris and revealed the black hole inside the pupil to close the gap between shots.
+--   • Replaced the scrolling player and match data with a short glyph spiral so the bilingual title stays readable.
+--   • Added a tilted disk, a timed shockwave and a collapse aligned with the crystal. Corrected the timing when Arise falls back to Unlimited Void.
+--   • Check the pupil transition, title margins and crystal handoff on a phone. The script compiled and the timing was simulated outside Roblox.
+--
 -- v7.0  (2026-12-20)  — Gemini
 --   • Complete Unlimited Void ("無量空処") 3D Workspace Rework:
 --     - Replaced the flat 2D/ViewportFrame cosmos with a live client-only 3D
@@ -6390,7 +6425,7 @@ FX.TIERS = {
 FX.VOID = {
     ENABLED   = true,
     SLIT      = 0.10,  -- iris opens
-    ZOOM      = 0.70,  -- dive through the pupil
+    ZOOM      = 0.70,  -- start of the horizon fade on the internal scene clock
     OPEN      = 0.95,  -- reveal the caster in orbit
     EYE       = 1.35,  -- pass the caster and bank toward the disk
     FREEZE    = 1.75,  -- time stops
@@ -6398,14 +6433,14 @@ FX.VOID = {
     COLLAPSE  = 2.95,  -- spiral inward
     IMPACT    = 3.35,  -- crystal handoff shared with Arise
     PRE       = 0.60,
-    STRETCH   = 2.6,
+    STRETCH   = (24/1.45 - .60)/3.35, -- 24 seconds including pre-roll
     PARTICLES = true,
     POST_FX   = true,
 }
 FX.VOIDTIERS = {
-    high = {stars=228, fibers=174, dust=54},
-    mid  = {stars=140, fibers=114, dust=38},
-    low  = {stars=72, fibers=72, dust=22},
+    high = {stars=228, fibers=174, dust=54, rows=144, echoes=6},
+    mid  = {stars=140, fibers=114, dust=38, rows=78, echoes=4},
+    low  = {stars=72, fibers=72, dust=22, rows=32, echoes=2},
 }
 -- ---------- Which opening plays ----------
 -- "void"  = Unlimited Void (domain expansion)
@@ -6571,6 +6606,7 @@ end
 function X.bootDestroy()
     local b = X.boot
     if X.bootAriseWorldCleanup then pcall(X.bootAriseWorldCleanup) end
+    if X.voidRestore then X.voidRestore(b.objects.void) end
     X.bootGameFxRestore()
     b.shatter = nil
     b.shatterOff = nil
@@ -9656,35 +9692,72 @@ end
 
 -- x,y are screen pixels. Angles use radians. Strokes take radius*2 and weight.
 local function paint(v,kind,z,x,y,w,h,a,col,opacity,str)
+    -- Cull offscreen particles before asking Roblox to update their layout.
+    if opacity<=.002 then return end
+    local extent=math.max(w,h)*.74
+    if x < -extent or y < -extent or x > v.w+extent or y > v.h+extent then return end
     local p = v.pool[kind]
     local i = p.used+1
     p.used = i
     local item = p[i] or allocate(v,kind)
     local f = item.f
     local alpha = math.clamp(opacity,0,1)
-    if alpha < .003 or w<=0 or h<=0 then f.Visible=false return end
-    f.Visible = true
-    f.ZIndex = z + v.offset
-    f.Position = UDim2.fromScale(x/v.w,y/v.h)
-    local stroke = item.stroke
-    f.Size = UDim2.fromScale(math.max(1,w)/v.w,math.max(1,stroke and w or h)/v.h)
-    if stroke then
-        stroke.Thickness = math.max(.65,h)
-        stroke.Transparency = 1-alpha
-        stroke.Color = col
-        if item.gradient then item.gradient.Rotation=deg(a) end
-    else
-        f.Rotation = deg(a)
-        if str then
-            f.Text = str
-            f.TextSize = math.max(1,math.round(h*.5))
-            f.TextColor3 = col
-            f.TextTransparency = 1-alpha
-        else
-            f.BackgroundColor3 = col
-            f.BackgroundTransparency = 1-alpha
-        end
+    if alpha < .003 or w<=0 or h<=0 then
+        f.Visible=false
+        item.drawn=false
+        return
     end
+    if not item.drawn then
+        f.Visible=true
+        item.drawn=true
+    end
+    if item.order~=z then
+        f.ZIndex=z
+        item.order=z
+    end
+    local px,py=x/v.w,y/v.h
+    if item.x~=px or item.y~=py then
+        f.Position=UDim2.fromScale(px,py)
+        item.x,item.y=px,py
+    end
+    local stroke=item.stroke
+    local sx,sy=math.max(1,w)/v.w,math.max(1,stroke and w or h)/v.h
+    if item.sx~=sx or item.sy~=sy then
+        f.Size=UDim2.fromScale(sx,sy)
+        item.sx,item.sy=sx,sy
+    end
+    if item.rotation~=a then
+        if item.gradient then
+            item.gradient.Rotation=deg(a)
+        elseif not stroke then
+            f.Rotation=deg(a)
+        end
+        item.rotation=a
+    end
+    if stroke then
+        if item.weight~=h then
+            stroke.Thickness=math.max(.65,h)
+            item.weight=h
+        end
+        if item.alpha~=alpha then stroke.Transparency=1-alpha end
+        if item.color~=col then stroke.Color=col end
+    elseif str then
+        if item.text~=str then
+            f.Text=str
+            item.text=str
+        end
+        local fontSize=math.max(1,math.round(h*.5))
+        if item.fontSize~=fontSize then
+            f.TextSize=fontSize
+            item.fontSize=fontSize
+        end
+        if item.color~=col then f.TextColor3=col end
+        if item.alpha~=alpha then f.TextTransparency=1-alpha end
+    else
+        if item.color~=col then f.BackgroundColor3=col end
+        if item.alpha~=alpha then f.BackgroundTransparency=1-alpha end
+    end
+    item.color,item.alpha=col,alpha
 end
 
 local function orb(v,z,x,y,d,col,k)
@@ -9706,72 +9779,212 @@ local function spark(v,z,x,y,d,a,k,col)
     orb(v,z+2,x,y,d*.048,white,k)
 end
 
+-- The live character never leaves the map. Pose only a sanitized copy.
 local function buildCaster(v)
-    local view = X.bootMake("ViewportFrame",v.layer,{
-        Name="Witness", BackgroundTransparency=1, AnchorPoint=centre, ZIndex=42,
-        Ambient=rgb(11,18,42), LightColor=rgb(121,221,255),
+    local view=X.bootMake("ViewportFrame",v.layer,{
+        Name="Caster", BackgroundTransparency=1, AnchorPoint=centre, ZIndex=42,
+        Ambient=rgb(131,139,171), LightColor=rgb(145,219,255),
         LightDirection=Vector3.new(-.65,-.22,.76), Visible=false,
     })
-    local camera = X.bootMake("Camera",view,{FieldOfView=35})
+    local camera=X.bootMake("Camera",view,{FieldOfView=35})
     view.CurrentCamera=camera
-    local world = X.bootMake("WorldModel",view,{})
-    local av = X.bootAriseAvatar() or X.bootAriseDummy()
-    X.bootArisePrep(av,true)
-    av.Parent = world
-    for _,part in ipairs(av:GetDescendants()) do
-        if part:IsA("BasePart") then part.Color=rgb(103,150,200) end
+    local world=X.bootMake("WorldModel",view,{})
+    local av=X.bootAriseAvatar() or X.bootAriseDummy()
+    X.bootArisePrep(av,false)
+    av.Parent=world
+    local head=av:FindFirstChild("Head")
+    local torso=av:FindFirstChild("UpperTorso") or av:FindFirstChild("Torso") or av.PrimaryPart
+    local hand=av:FindFirstChild("RightHand") or av:FindFirstChild("Right Arm")
+    local rig=X.bootAriseRig(av)
+    if not rig or not head or not torso then view:Destroy() return end
+    local s=clamp(torso.Size.X/2,.52,1.65)
+    local actor={view=view,cam=camera,rig=rig,head=head,torso=torso,hand=hand,
+        scale=s,echoes={}}
+    v.actor=actor
+    local function trim(label,width,height,depth,color)
+        return X.bootMake("Part",world,{Name=label,Size=Vector3.new(width*s,height*s,depth*s),
+            Color=color,Material=Enum.Material.SmoothPlastic,Anchored=true,
+            CanCollide=false,CanQuery=false,CanTouch=false,CastShadow=false})
     end
-    local rig = X.bootAriseRig(av)
-    if not rig then view:Destroy() return end
-    local _,size = av:GetBoundingBox()
-    v.actor={view=view,cam=camera,rig=rig,height=clamp(size.Y,4,10)}
+    -- Asymmetric indigo gorget with an illuminated seam.
+    actor.collar=trim("Split collar",1.81,.46,torso.Size.Z/s+.19,rgb(20,26,62))
+    actor.seam=trim("Ion piping",1.83,.037,torso.Size.Z/s+.21,ice)
+    actor.clasp=trim("Clasp",.18,.18,.05,pearl)
+    -- R15 packages may sculpt digits directly into the mesh. Keep the original
+    -- wrist pivot invisible and carry a solid block on that pivot.
+    actor.mitts={}
+    for _,side in ipairs({"Right","Left"}) do
+        local wrist=av:FindFirstChild(side.."Hand")
+        if wrist and wrist:IsA("BasePart") then
+            local size=wrist.Size
+            local shell=trim(side.."Glove",clamp(size.X/s,.52,.88),clamp(size.Y/s,.42,.71),
+                clamp(size.Z/s,.52,.87),wrist.Color)
+            shell.Parent=av
+            wrist.Transparency=1
+            table.insert(actor.mitts,{shell,wrist})
+        end
+    end
+    for _,p in ipairs(av:GetDescendants()) do
+        if p:IsA("BasePart") then
+            p.LocalTransparencyModifier=0
+            local n=string.lower(p.Name)
+            if n:find("thumb") or n:find("finger") or n:find("pinky") or n:match("hand%d") then
+                p.Transparency=1
+            end
+        end
+    end
+    -- Copy only geometry into small echo viewports. Reuse the main joint solve.
+    local sources={}
+    for _,p in ipairs(av:GetDescendants()) do
+        if p:IsA("BasePart") and p.Transparency<.98 and p.Archivable and #sources<32 then
+            table.insert(sources,p)
+        end
+    end
+    for i=1,v.cfg.echoes do
+        local f=X.bootMake("ViewportFrame",v.layer,{Name="Afterimage",AnchorPoint=centre,
+            BackgroundTransparency=1,Visible=false,CurrentCamera=camera,ZIndex=35,
+            Ambient=rgb(60,118,184),LightColor=ice,ImageColor3=i%2==0 and lilac or ice})
+        local copy={view=f,parts={}}
+        for _,src in ipairs(sources) do
+            local p=src:Clone()
+            if p then
+                for _,child in ipairs(p:GetChildren()) do
+                    if not child:IsA("DataModelMesh") then child:Destroy() end
+                end
+                p.Color=ice
+                p.Parent=f
+                table.insert(copy.parts,{p,src})
+            end
+        end
+        table.insert(actor.echoes,copy)
+    end
 end
 
-local function caster(v,x,y,d,t,k)
-    local actor = v.actor
-    if not actor then return end
-    local f=actor.view
-    f.Visible=k>.005
-    if not f.Visible then return end
-    f.Position=UDim2.fromScale(x/v.w,y/v.h)
-    f.Size=UDim2.fromScale(d*1.75/v.w,d*1.75/v.h)
-    f.ImageTransparency=1-k
-    local sway=sin(t*1.8)
-    local reach=win(t,.5,2.2)
-    local pivot=CFrame.Angles(.14,-.44+.28*reach,.13+.06*sway)
-    X.bootArisePose(actor.rig,pivot,{
-        waist=.08,waistY=-.12,neck=.30,neckY=-.1,
-        lShX=-.34,lShZ=-.35-.12*sway,rShX=.38+1.04*reach,rShZ=.30,
-        rEl=.22,lEl=.12,lHip=-.24,lHipZ=-.12,rHip=.35,rHipZ=.12,lKn=-.21,rKn=-.53,
+local function project(camera,point,x,y,side)
+    local p=camera.CFrame:PointToObjectSpace(point)
+    local f=side/(2*math.tan(rad(camera.FieldOfView*.5))*math.max(.1,-p.Z))
+    return x+p.X*f,y-p.Y*f,f
+end
+
+local function caster(v,x,y,side,t,k,motion,front)
+    local a=v.actor
+    if not a then return x,y end
+    if k<.003 then
+        a.view.Visible=false
+        for _,e in ipairs(a.echoes) do e.view.Visible=false end
+        return x,y
+    end
+    local view,s=a.view,a.scale
+    view.Visible=true
+    view.Position=UDim2.fromScale(x/v.w,y/v.h)
+    view.Size=UDim2.fromScale(side/v.w,side/v.h)
+    view.ImageTransparency=1-k
+    local sway=sin((front and v.clock or t)*1.69)*motion
+    local lift=win(t,3.95,.96)
+    local sign=front and lift or 0
+    local close=win(v.clock,4.02,1.57)
+    local turn=win(t,8.8,2.65)
+    local reach=win(t,9,1.95)
+    local body=front and CFrame.Angles(0,.07*sway,0) or CFrame.Angles(.13,-.28,.12+.066*sway)
+    local elbow=a.hand and a.hand.Name=="RightHand"
+    X.bootArisePose(a.rig,body,{
+        waist=front and -.045*sign or .08,waistY=front and -.12*sign or -.12,
+        neck=front and (-.18+.25*lift+.035*sway) or .28,neckY=.07*sway,
+        lShX=front and -.16 or -.34,lShZ=-.17-.15*motion-.08*sway,
+        rShX=front and (.17+(elbow and .75 or 1.60)*sign) or .38+1.04*reach,
+        rShZ=front and (.15-(elbow and .68 or .46)*sign) or .30,
+        rEl=front and (.22+1.64*sign) or .22,rWr=.17*sign,lEl=.12,
+        lHip=front and -.06 or -.24,lHipZ=-.12,rHip=front and .08 or .35,rHipZ=.12,
+        lKn=-.21,rKn=front and -.18 or -.53,
     })
-    actor.cam.CFrame=CFrame.new(.55,-.4,actor.height*2.78)*CFrame.Angles(.025,.035,0)
+    local neck=a.torso.CFrame*CFrame.new(0,a.torso.Size.Y*.5+.03*s,0)*CFrame.Angles(0,0,.095)
+    a.collar.CFrame=neck
+    a.seam.CFrame=neck*CFrame.new(0,.203*s,0)
+    a.clasp.CFrame=neck*CFrame.new(-.51*s,0,-a.collar.Size.Z*.5-.04*s)*CFrame.Angles(0,0,pi*.25)
+    local head=a.head
+    local aim=head.CFrame.Position
+    local source=aim
+    for _,pair in ipairs(a.mitts) do pair[1].CFrame=pair[2].CFrame end
+    if a.hand then
+        local hand=a.hand
+        local base=(hand.CFrame*CFrame.new(0,-hand.Size.Y*.42,0)).Position
+        source=base+Vector3.new(.05*s,(elbow and .63 or .89)*s,-.09*s)
+    end
+    local target,angle,distance,elevation
+    if front then
+        target=aim+Vector3.new(.12*s,-(.43-.17*close)*s,0)
+        local orbit=win(v.clock,3.89,3.17)
+        angle=pi+motion*(.39-(elbow and .76 or .56)*orbit)
+        distance=(9.1+motion*(-2.3*close+2.15*win(v.clock,5.81,1.45)))*s
+        elevation=-.46*s
+    else
+        target=Vector3.new(0,0,0)
+        angle=motion*(-.87+1.17*turn)
+        distance=13.4*s
+        elevation=-1.3*s
+    end
+    local pos=target+Vector3.new(sin(angle)*distance,elevation,cos(angle)*distance)
+    a.cam.CFrame=CFrame.lookAt(pos,target)
+    view.Ambient=front and rgb(129,139,174) or rgb(12,22,49)
+    if front then
+        local eye=head.CFrame*CFrame.new(-.176*head.Size.X,.025*head.Size.Y,-.51*head.Size.Z)
+        local ex,ey,f=project(a.cam,eye.Position,x,y,side)
+        spark(v,45,ex,ey,f*s*(.50+.29*sign),-.06,k*(.58+.42*sign),ice)
+    end
+    local gain=(v.t<2 or v.sea) and 0 or front and win(v.clock,4.1,.66)*(1-win(v.clock,5.52,1.23)) or win(t,9,.7)*(1-win(t,10.5,1.13))
+    for i,e in ipairs(a.echoes) do
+        local j=math.ceil(i*.5)
+        local sideSign=i%2==1 and -1 or 1
+        local ratio=(front and .67 or .77)^j
+        local delta=front and v.w*.20 or side*.65
+        e.view.Visible=gain>.01 and i<=v.cfg.echoes
+        if e.view.Visible then
+            e.view.Position=UDim2.fromScale((x+sideSign*delta*(1-ratio)/(front and .33 or .23))/v.w,
+                (y+(front and 1 or -1)*side*.105*(1-ratio))/v.h)
+            e.view.Size=UDim2.fromScale(side*ratio/v.w,side*ratio/v.h)
+            e.view.ImageTransparency=1-k*gain*.48*ratio
+            for _,pair in ipairs(e.parts) do pair[1].CFrame=pair[2].CFrame end
+        end
+    end
+    return project(a.cam,source,x,y,side)
 end
 
 function X.bootBuildVoid(o,tierName)
     local cfg = FX.VOIDTIERS[tierName] or FX.VOIDTIERS.mid
-    local v={pool={},seeds={},cfg=cfg,worldActive=false}
+    local v={pool={},seeds={},cfg=cfg,worldActive=false,slow=0,frames=0}
     o.void=v
     v.layer=X.bootMake("Frame",o.root,{
         Name="UnlimitedVoid",Size=UDim2.fromScale(1,1),BackgroundTransparency=1,
         BorderSizePixel=0,ZIndex=2,ClipsDescendants=true,
     })
-    v.dome=X.bootMake("Frame",v.layer,{
-        Name="DomainDome",AnchorPoint=centre,BackgroundColor3=black,BorderSizePixel=0,Visible=false,
-    })
-    X.bootMake("UICorner",v.dome,{CornerRadius=UDim.new(1,0)})
-    v.rim=X.bootMake("UIStroke",v.dome,{Color=ice,Thickness=2})
+    v.words={}
+    for i=1,cfg.rows do
+        local word={}
+        for j=1,8 do word[j]=glyphs[1+(i*7+j*j+i*j)%#glyphs] end
+        v.words[i]=table.concat(word)
+    end
     local rnd=Random.new(9941)
     for i=1,math.max(220,cfg.stars) do
         v.seeds[i]={rnd:NextNumber(),rnd:NextNumber(),rnd:NextNumber(),rnd:NextNumber(),rnd:NextNumber()}
     end
-    local counts={orb=22+math.ceil(cfg.fibers/3),ring=40,arc=23,ray=240+cfg.fibers+cfg.dust*2+math.ceil(cfg.stars/6),wash=18,box=cfg.stars+64,
-        kanji=22,caption=2}
+    local counts={
+        orb=26+math.ceil(cfg.fibers/3), ring=42, arc=28,
+        ray=262+cfg.dust*9, wash=22,
+        box=math.max(125,cfg.stars+16), kanji=cfg.rows+24, caption=2,
+    }
     for kind,n in pairs(counts) do
         v.pool[kind]={used=0}
         for i=1,n do allocate(v,kind) end
     end
     local ok,err=pcall(buildCaster,v)
-    if not ok then warn("[TDX] Void avatar unavailable",err) end
+    if not ok then
+        warn("[TDX] Void avatar unavailable",err)
+        if v.actor then
+            v.actor.view:Destroy()
+            for _,e in ipairs(v.actor.echoes) do e.view:Destroy() end
+        end
+        v.actor=nil
+    end
 end
 
 -- Ink lids. Tangents to two parabolas close over the iris without a rectangular crop.
@@ -9800,7 +10013,7 @@ end
 
 local function eye(v,r,V,x,y,u,motion)
     local open=FX.outExpo((r-V.SLIT)/.31)
-    local z=clamp((r-V.ZOOM)/math.max(.01,V.OPEN-V.ZOOM),0,1)
+    local z=win(r,.60,.15)
     local zoom=1+motion*12*z^3
     local radius=u*(.205+.019*win(r,V.SLIT,.56))*zoom
     local p=radius*(.45-.17*win(r,V.SLIT,.24)+.132*win(r,V.ZOOM-.17,.2)+.23*z)
@@ -9837,7 +10050,21 @@ local function eye(v,r,V,x,y,u,motion)
     for i=1,4 do
         paint(v,"ring",11,s,a,2*p+radius*i*.034,radius*.019,0,ice,.85/i)
     end
+    -- Star clusters refract around the contracting pupil.
+    for i=1,v.cfg.dust do
+        local q=v.seeds[i]
+        local b=q[1]*2*pi+t*(1+q[3])
+        local dist=p+(radius*.9-p)*q[2]
+        local px,py=s+dist*cos(b),a+dist*sin(b)
+        paint(v,"ray",11,px,py,radius*(.10+.33*q[2]),radius*.02,b+1.39,ice,.64)
+        paint(v,"box",11,px,py,radius*.013,radius*.013,b,white,.87)
+    end
     orb(v,12,s,a,p*2,black,1)
+    local ghost=win(r,.21,.24)*.73
+    paint(v,"arc",13,s,a,p*.72,p*.046,1.42,azure,ghost)
+    paint(v,"ring",13,s,a,p*.7,p*.018,0,ice,ghost)
+    paint(v,"ray",13,s,a,p*1.94,p*.021,-.28,ice,ghost)
+    paint(v,"ray",13,s,a,p*1.82,p*.17,-.28,blue,.48*ghost)
     paint(v,"arc",13,s,a,p*2,radius*.017,1.2+t,white,.96)
     paint(v,"arc",13,s,a,radius*1.85,radius*.012,-1.25,ice,.9)
     spark(v,14,s-radius*.33,a-radius*.26,radius*.8,-.14,k,white)
@@ -9861,6 +10088,19 @@ local function sky(v,x,y,u,t,drive,roll,fall,k)
     paint(v,"wash",3,x,y-.08*u,width,u*.28,-.32,azure,.11*k)
     paint(v,"wash",3,x,y+.015*u,width,u*.21,-.49,indigo,.27*k)
     paint(v,"wash",3,x,y,width,u*.072,-.55,azure,.06*k)
+    -- Layering translucent strands at different speeds gives the cloud bank depth.
+    for j=1,3 do
+        local b=-.45+.23*sin(t*.33+j*2)
+        for i=1,12 do
+            local q=v.seeds[12*j+i]
+            local p=(q[2]-.5)*1.84*u
+            local l=(q[1]-.5)*.35*u
+            local xx=x+p*cos(b)-l*sin(b)
+            local yy=y+p*sin(b)+l*cos(b)
+            paint(v,"ray",3,xx,yy,u*(.28+q[4]),u*(.025+.23*q[3]),b+.19*sin(t*.57+i),
+                j==1 and teal or j==2 and violet or azure,k*(.018+.056*q[5]))
+        end
+    end
     if not FX.VOID.PARTICLES then return end
     local span=math.sqrt(w*w+h*h)*.62
     for i=1,v.cfg.stars do
@@ -9868,6 +10108,12 @@ local function sky(v,x,y,u,t,drive,roll,fall,k)
         local z=1-((q[3]+t*(.071+.089*q[2]))%1)
         local dist=span*(.11+.68*q[1])/(.55+z*1.15)*(1-fall)
         local b=q[4]*pi*2+roll*(.2+q[1])+.58*fall
+        local lens=v.lens or 0
+        if lens>0 and dist>0 then
+            local bend=lens/math.max(lens,dist)
+            dist=(dist+math.sqrt(dist*dist+4*lens*lens))*.5
+            b+=.39*bend*bend
+        end
         local sx=x+dist*cos(b)
         local sy=y+dist*sin(b)
         local size=(1.15+.0039*u*q[2]^4)*(1.49-z*.72)
@@ -9981,6 +10227,326 @@ local function lettering(v,chars,sub,x,y,size,k,subGain,gap,attack,r)
     end
 end
 
+-- Normalized editorial seconds, including the shared pre-roll.
+function FX.voidTime(raw)
+    return 24*(raw+FX.VOID.PRE)/(FX.VOID.PRE+FX.VOID.IMPACT*FX.voidStretch())
+end
+
+function FX.voidWide(raw)
+    local t=FX.voidTime(raw)
+    return win(t,3.78,.62)*(1-win(t,22.32,1.66))
+end
+
+function X.voidRestore(v)
+    if not v or not v.external then return end
+    for _,obj in ipairs(v.external) do pcall(function() obj:Destroy() end) end
+    v.external,v.grade=nil,nil
+end
+
+local function freezeMix(v,t)
+    if not v.started then
+        v.started=true
+        v.external={}
+        pcall(function()
+            local function temporary(class,parent,props)
+                local fx=X.bootMake(class,parent,props)
+                table.insert(v.external,fx)
+                game:GetService("Debris"):AddItem(fx,32)
+                return fx
+            end
+            if FX.VOID.POST_FX then
+                v.grade=temporary("ColorCorrectionEffect",game:GetService("Lighting"),{Name="VoidStill"})
+            end
+            -- Filter only playing ambience. No changes to sound volumes or playback positions.
+            for _,parent in ipairs({game:GetService("SoundService"),workspace}) do
+                for _,snd in ipairs(parent:GetChildren()) do
+                    if snd:IsA("Sound") and snd.IsPlaying and snd.Looped and #v.external<12 then
+                        temporary("EqualizerSoundEffect",snd,{HighGain=-46,MidGain=-24,LowGain=-8})
+                    end
+                end
+            end
+        end)
+    end
+    if v.grade and v.grade.Parent then
+        local k=win(t,.06,.67)
+        v.grade.Saturation=-k
+        v.grade.Contrast=.27*k
+        v.grade.Brightness=-.22*k
+    end
+end
+
+local function fracture(v,t,u,motion)
+    freezeMix(v,t)
+    local w,h=v.w,v.h
+    if not v.focus then
+        local px,py=.5,.5
+        pcall(function()
+            local root=player.Character:FindFirstChild("HumanoidRootPart")
+            local p,shown=workspace.CurrentCamera:WorldToViewportPoint(root.Position)
+            if shown then px,py=clamp(p.X/w,.21,.79),clamp(p.Y/h,.23,.76) end
+        end)
+        v.focus={px,py}
+    end
+    local x,y=w*v.focus[1],h*v.focus[2]
+    local dark=win(t,1.50,.48)
+    -- Hold a still silhouette on the fracture point while the live map drains of colour.
+    local stand=win(t,.15,.51)*(1-win(t,1.46,.39))
+    if stand>.005 then
+        caster(v,x,y,u*.51,9,.92*stand,0,false)
+    elseif v.actor then v.actor.view.Visible=false end
+    paint(v,"box",1,w*.5,h*.5,w,h,0,night,.12+.52*win(t,0,1.5))
+    paint(v,"wash",3,x,y,math.max(w,h)*3,u*.66,-.05,blue,.35*stand)
+    paint(v,"ray",3,x,y,u*1.6,u*.004,-.05,ice,.62*stand)
+    spark(v,4,x,y,u*.63,.32,.78*stand,ice)
+    for i=1,13 do
+        local q=v.seeds[i]
+        local a=(i+q[1]*.72)*2*pi/13
+        local xx,yy=x+.062*u*cos(a),y+.062*u*sin(a)
+        for j=1,9 do
+            local b=a+sin(i*24+j*17)*.47
+            local len=(.026+.136*v.seeds[9*i+j][3])*u
+            local k=win(t,.22+j*.072+q[2]*.4,.112)
+            local dx,dy=cos(b)*len,sin(b)*len
+            paint(v,"box",5,xx+dx*k*.5,yy+dy*k*.5,len*k+1,u*.0018,b,ice,k*(1-j*.066))
+            if j%3==1 then
+                paint(v,"ray",6,xx,yy,len*2.1,u*.011,b,azure,.72*k)
+                paint(v,"ray",6,xx+len*.38*cos(b+.81),yy+len*.38*sin(b+.81),len,u*.002,b+.81,ice,k)
+            end
+            xx,yy=xx+dx,yy+dy
+        end
+    end
+    for i=1,2 do
+        local k=win(t,.23+(i-1)*.79,.83)
+        paint(v,"ring",7,x,y,(.13+.94*k)*u,u*.003,0,ice,(1-k)*k*2.8*motion)
+    end
+    paint(v,"box",59,w*.5,h*.5,w,h,0,black,dark)
+end
+
+local function casting(v,t,u,motion)
+    local w,h=v.w,v.h
+    local x,y=w*.5,h*.46
+    local enter=win(t,3.83,.26)
+    local snap=decay(v.clock-7.08,6)
+    local burst=win(t,5.27,.79)
+    local k=enter*(1-win(t,5.52,.48))
+    local focus=win(v.clock,4,1.35)
+    local lean=motion*(.065*(1-focus)+.007*snap*sin(29*(t-5.28)))
+    x+=lean*u
+    sky(v,x,y,u,t*.45*motion,.08,-.17,0,.87)
+    glow(v,9,x,y,u*2.2,u*1.2,-.2,blue,.87)
+    for i=1,7 do
+        paint(v,"arc",12,x,y,u*(.47+i*.074),u*(i==2 and .006 or .0018),i*2+v.clock*motion,ice,.72)
+    end
+    for i=1,16 do
+        local a=pi*i/8+.31*v.clock*motion
+        local d=(.418+.018*sin(t*3+i))*u
+        local s=.041*u
+        paint(v,"kanji",13,x+d*cos(a),y+d*sin(a),2*s,2*s,0,ice,.62,glyphs[1+i%#glyphs])
+    end
+    local px,py=caster(v,x,y,u*1.08,t,k,motion,true)
+    -- The charge sits in space above the hand. Light spirals into the core.
+    local time=v.clock
+    local charge=win(time,4.5,1.99)
+    local a=(time-4.5)*motion
+    local intensity=k*win(time,4.42,.55)*(1-win(time,7.08,.36))
+    local radius=u*(.009+.047*charge+.002*sin(a*5))
+    if intensity>.002 then
+        glow(v,45,px,py,radius*12,radius*9,-.04,blue,intensity*.94)
+        for i=1,9 do
+            local b=i/9
+            paint(v,"ring",46,px,py,radius*(2+1.55*b*b),radius*.142,0,azure,(1-b)*intensity*.48)
+        end
+        for i=1,3 do
+            local b=2.094*i+1.22*a
+            paint(v,"arc",47,px,py,radius*(2.2+i*.61),.0024*u,b,
+                i==1 and pearl or ice,intensity*.94)
+        end
+        if FX.VOID.PARTICLES then
+            for i=1,v.cfg.dust*2 do
+                local q=v.seeds[i]
+                local p=(q[2]+a*(.39+.52*q[3]))%1
+                local d=radius*(1.1+4.6*(1-p)^2)
+                local b=q[1]*2*pi+p*3.4+.94*a
+                local alpha=sin(p*pi)*intensity
+                paint(v,"ray",48,px+d*cos(b),py+d*sin(b),radius*(.26+.79*q[4]),.003*u,b+1.03,
+                    spectrum[1+i%6],alpha)
+            end
+        end
+        orb(v,49,px,py,2*radius,night,intensity)
+        paint(v,"ring",50,px,py,2*radius,.003*u,0,ice,intensity)
+        paint(v,"ray",51,px,py,radius*7.7,.005*u,-.16,white,intensity)
+        local theta=-.16+a*.82
+        orb(v,51,px+radius*cos(theta),py+radius*sin(theta),radius*.22,white,intensity)
+    end
+    local diameter=math.sqrt(w*w+h*h)*1.8*burst^2+2*radius*charge
+    if motion==1 then
+        orb(v,52,px,py,diameter,black,win(t,5.24,.06))
+        paint(v,"ring",53,px,py,diameter,u*.008,0,ice,.92*win(t,5.24,.06))
+        paint(v,"ring",54,px,py,diameter+u*.023,u*.003,0,azure,burst*2)
+    end
+    paint(v,"wash",55,x,y,w*2,u*.72,0,white,snap*.68*motion)
+    paint(v,"box",56,w*.5,h*.5,w,h,0,black,1-enter+win(t,5.83,.17))
+end
+
+-- Curved flight path with projected depth, banking rings and drifting clouds.
+local function tunnel(v,t,u,motion)
+    local w,h=v.w,v.h
+    local z=clamp((t-6)/3,0,1)
+    local fade=win(t,6,.18)*(1-win(t,8.52,.60))
+    local speed=motion*(z*2.5+z*z*1.8)
+    local r=pi*z*2
+    local x=w*.5+u*.19*sin(r)*motion*(1-win(t,8.25,.48))
+    local y=h*.5+u*.089*sin(1.5*r)*motion*(1-win(t,8.25,.48))
+    sky(v,x,y,u,speed,1.65*motion,-.22*speed,0,fade)
+    for i=1,13 do
+        local depth=(i/13+.35*speed)%1
+        local d=u*.055/(1.038-depth)
+        local a=i*2.4+speed*.72
+        local k=fade*win(depth,0,.25)*(1-win(depth,.89,.11))
+        local px=x+motion*d*.23*sin(a)
+        local py=y+motion*d*.21*cos(a)
+        paint(v,"arc",9,px,py,d,.011*d,a,ice,k*.88)
+        paint(v,"arc",10,px,py,d*1.08,.04*d,a+pi,violet,k*.52)
+    end
+    if FX.VOID.PARTICLES then
+        for i=1,v.cfg.dust*3 do
+            local q=v.seeds[i]
+            local depth=(q[1]+speed*(.5+.31*q[4]))%1
+            local d=(.042+.101*q[3])*u/(1.046-depth)
+            local a=q[2]*pi*2+speed*.26+.61*depth
+            local k=fade*win(depth,0,.17)*(1-win(depth,.94,.06))
+            paint(v,"ray",14,x+d*cos(a),y+d*sin(a),d*(.12+.88*q[4]*motion),
+                u*(.002+.006*q[5]^4),a+.17*motion,spectrum[1+i%6],k)
+        end
+    end
+    glow(v,16,x,y,u*.86,u*.96,0,azure,fade)
+    local dissolve=win(t,8.43,.31)
+    spark(v,17,x,y,u*(.32+.37*z),-.22,fade,white)
+    paint(v,"wash",54,w*.5,h*.5,w,h,0,ice,.43*dissolve)
+    paint(v,"box",55,w*.5,h*.5,w,h,0,ice,.59*dissolve*motion)
+
+end
+
+-- Each string is a bank of glyphs moved together. Recycle banks in depth.
+local function overload(v,t,x,y,u,motion)
+    if t<11.73 or t>=13.83 then return end
+    local progress=win(t,11.73,1.94)
+    local k=win(t,11.73,.36)*(1-win(t,13.56,.26))
+    local travel=motion*(progress*1.15+progress^3*2.84)
+    for i=1,v.cfg.rows do
+        local q=v.seeds[i]
+        local phase=(q[1]+travel*(.82+q[5]*.4))%1
+        local dist=u*(.107+1.10*(1-phase)^2)
+        local a=pi*2*q[2]+travel*.29+phase*.44
+        local sz=math.max(8,u*(.011+.019*q[3])*(1-.55*phase))
+        local fade=win(phase,.02,.17)*(1-win(phase,.61,.39))
+        local alpha=k*fade*(.27+.66*q[4])
+        local px,py=x+dist*cos(a),y+dist*sin(a)
+        paint(v,"kanji",39,px,py,sz*14,sz*2,a+pi*.5,
+            spectrum[1+i%6],alpha,v.words[i])
+    end
+end
+
+-- A low, wide view across the water between the flight and the orbital shot.
+-- Ripples spread in world space and flatten toward the vanishing line.
+local function stillSea(v,time,u,motion)
+    local w,h=v.w,v.h
+    local age=time-10.54
+    local arrive=win(age,0,.59)
+    local push=win(age,2.23,1.32)
+    local pull=win(age,0,2.32)
+    local clock=age*motion
+    local x=w*.5+u*.071*motion*(1-pull)
+    local water=h*(.649-.056*pull+.04*push)
+    local y=h*(.356+.016*pull+.129*push)
+    local radius=u*(.117+.039*pull-.119*push)
+    local gain=arrive*(1-push)
+    local tilt=-.076-.26*push
+    local peach=rgb(255,173,135)
+    local mist=rgb(128,100,245)
+    v.lens=radius
+    sky(v,x,y,u,clock*.6,.021+.23*push*motion,tilt,0,.84)
+    -- Light along the horizon and reflected twilight.
+    paint(v,"wash",5,w*.5,water,w*1.2,h*.78,0,mist,.42*gain)
+    paint(v,"wash",5,w*.5,water,w*1.2,h*.35,0,peach,.48*gain)
+    paint(v,"wash",6,w*.5,water,w*1.2,h*.112,0,pearl,.71*gain)
+    paint(v,"ray",7,x,water,w*1.35,h*.012,0,white,.87*gain)
+    for i=1,v.cfg.dust do
+        local q=v.seeds[i]
+        local xx=(q[2]-.5)*w
+        local alt=.055+.12*q[3]+.048*sin(xx/u*5+clock*.46)
+        local l=u*(.064+.29*q[1])
+        paint(v,"ray",7,x+xx,water-alt*u,l,u*(.002+.039*q[5]^3),-.03,
+            i%3==0 and peach or lilac,gain*(.06+.13*q[4]))
+    end
+    horizon(v,x,y,radius,tilt,clock*.43,.93,0)
+    for i=1,3 do
+        local d=radius*(2.83+i*.85)
+        local b=i*2.03+clock*.28
+        paint(v,"arc",24,x,y,d,u*.0014,b,pearl,gain*.6)
+        local mx,my=x+d*.5*cos(b+pi),y+d*.5*sin(b+pi)
+        local size=u*(.013+.008*i)
+        orb(v,25,mx,my,size,night,gain)
+        paint(v,"arc",26,mx,my,size,.0023*u,b+pi,ice,gain)
+    end
+    -- The water masks the lower sky. Broken horizontal speculars converge toward the sun.
+    local height=h-water
+    paint(v,"box",27,w*.5,water+height*.5,w,height,0,night,1-push)
+    paint(v,"wash",28,w*.5,water+height*.5,w,height,0,indigo,gain*.37)
+    paint(v,"ray",29,x,water,u*2.1,u*.012,0,white,gain)
+    local rows=v.cfg.dust*2+16
+    for i=1,rows do
+        local q=v.seeds[i]
+        local r=(i-.5)/rows
+        local z=r*r
+        local yy=water+z*height
+        local shimmer=sin(q[1]*23+clock*(1.5+q[5]*2))
+        local span=u*(.032+.19*z+.052*q[4])
+        local xx=x+span*(q[2]-.5+.14*shimmer)
+        local thick=math.max(.9,u*(.001+.004*z))
+        local light=gain*(1-.64*z)*(.76+.23*shimmer)
+        paint(v,"ray",30,xx,yy,span*(1.3+q[3]),thick,0,
+            i%3==1 and peach or ice,light)
+        paint(v,"ray",30,q[4]*w,yy,span*(.5+q[2]),thick,0,
+            i%2==1 and mist or azure,light*.51)
+    end
+    -- Elliptic ripple fronts, with the near lip drawn last.
+    for j=1,3 do
+        local f=(clock*.39+j/3)%1
+        local d=u*(.037+.39*f)
+        local alpha=.79*gain*sin(f*pi)
+        local count=v.cfg.dust>=36 and 28 or 18
+        for i=1,count do
+            local b=i*2*pi/count
+            local tangent=math.atan2(.136*cos(b),-sin(b))
+            local len=d*2*pi/count*math.sqrt(sin(b)^2+.0185*cos(b)^2)
+            paint(v,"ray",31,x+d*cos(b),water+.085*u+d*.136*sin(b),len*2.4,
+                u*.002,tangent,ice,alpha)
+        end
+    end
+    local side=u*(.56-.31*pull+.078*push)
+    local cy=water-.052*u+.012*u*sin(clock*2.7)
+    caster(v,x,cy,side,8.1+.59*clock,gain,motion,false)
+    local flare=1-arrive
+    paint(v,"wash",54,w*.5,h*.5,w,h,0,ice,.36*flare)
+    spark(v,55,w*.5,h*.5,u*.85,-.22,flare,white)
+    paint(v,"box",56,w*.5,h*.5,w,h,0,ice,.59*flare*motion)
+    spark(v,55,x,y,u*.83,-.22,push*.84,ice)
+end
+
+-- After the overload the halo contracts to a spark. The title is its release.
+local function hushFrame(v,t,u,motion)
+    local f=win(t,18.69,.92)
+    local alpha=win(t,18.63,.33)*(1-win(t,19.86,.14))
+    local x,y=v.w*.5,v.h*.426
+    local d=u*(.014+.37*(1-f))
+    for i=1,4 do
+        paint(v,"arc",46,x,y,d*(1+.16*i*(1-f)),u*.0018,
+            i*1.57+motion*f*1.5,ice,alpha*.78)
+    end
+    spark(v,48,x,y,u*(.23-.19*f),0,alpha,white)
+end
+
 local function cosmos(v,r,V,u,motion)
     local w,h=v.w,v.h
     local birth=win(r,V.ZOOM+.09,math.max(.05,V.OPEN-V.ZOOM+.018))
@@ -10000,11 +10566,12 @@ local function cosmos(v,r,V,u,motion)
     local acc=motion*(.43*(1-orbit)+1.08*(1-birth)+.84*hit+.65*collapse)
     local a=rad(-12+motion*(-13*(1-orbit)+19*drift-20*release+18*rest+42*collapse))
     local cx=w*.5
-    local x=cx+motion*u*(.13*orbit-.13*drift+.008*hit*sin(since*85))*keep
+    local x=cx+motion*u*(.13*orbit-.13*drift+.008*hit*sin(since*44))*keep
     local y=h*mix(.426+.076*(1-drift)-.044*release,FX.GEMSCREENY,collapse)
     local R=u*(.074+.142*orbit+.071*drift-.131*release+.018*rest)
     R=R*(.24+.76*birth)*(1-.29*build*motion*(1-release))*keep
-    local eclipse=1-win(r,V.NAME-.10,.084)*(1-release)
+    local eclipse=1-win(v.t,13.34,.33)*(1-release)
+    v.lens=R
     sky(v,x,y,u,t,acc,a,collapse,k*(.96-.59*lock*(1-release))*eclipse)
     if R>1 then horizon(v,x,y,R,a,t,k*(.11+.89*eclipse),hit*motion) end
     -- Eject the dust in depth on the downbeat, with a clear lane for the words.
@@ -10023,25 +10590,13 @@ local function cosmos(v,r,V,u,motion)
     end
 
     -- The caster drifts across the near plane. Leave the center free for the title.
-    local actorGain=win(r,V.OPEN-.025,.11)*(1-win(r,V.EYE+.05,V.FREEZE-V.EYE))*eclipse
-    local travel=motion*orbit
-    local dx=u*(.175+.21*travel)
-    local dy=u*(.135+.027*travel+.014*sin(t*1.9))
-    local d=u*(.258-.115*travel)
+    local actorGain=win(v.t,8.88,.45)*(1-win(v.t,11.27,.71))
+    local dx=math.min(w*.315,u*(.19+.24*motion*orbit))
+    local dy=u*(.135+.027*orbit+.014*sin(t*1.9))
+    local d=u*(.31-.15*motion*orbit)
     glow(v,36,x-dx,y+dy,d*2.3,d*2.2,-.28,azure,.58*actorGain)
-    caster(v,x-dx,y+dy,d,t,actorGain)
-
-    -- A short, silent inward spiral. No user identifiers or debug overlays.
-    local spiral=win(r,V.FREEZE-.14,.22)*(1-win(r,V.NAME-.105,.103))
-    if spiral>0 then
-        for i=1,10 do
-            local b=i*pi*.2+motion*(build*1.35+.06*t)
-            local dist=u*(.335+.054*v.seeds[i][2])*(1-.56*build*motion)
-            local size=u*(.022+.019*v.seeds[i][4])
-            paint(v,"kanji",40,x+dist*cos(b),y+dist*sin(b),size*2,size*2,0,
-                ice,spiral*.75,glyphs[i])
-        end
-    end
+    caster(v,x-dx,y+dy,d*1.75,v.t,actorGain,motion,false)
+    overload(v,v.t,x,y,u,motion)
     -- Punch out from a point. One expanding front, then settle into stillness.
     if since>=0 then
         local shock=clamp(since/.48,0,1)
@@ -10062,32 +10617,81 @@ local function cosmos(v,r,V,u,motion)
     spark(v,58,cx,h*FX.GEMSCREENY,u*(.035+.26*pin),0,pin,white)
 end
 
-local function sound(c,r,V,duration)
-    local drone=c.o.sounds and c.o.sounds.drone
-    local hush=win(r,V.FREEZE,.09)*(1-win(r,V.NAME,.11))
-    if drone then
-        drone.Volume=(FX.SOUNDVOL.drone or .5)*c.live*(1-.97*hush)
-            *win(c.raw,-V.PRE,.4)*(1-win(r,V.COLLAPSE,V.IMPACT-V.COLLAPSE))
+local function sound(c,t)
+    local o=c.o
+    local snd=o.sounds or {}
+    if snd.thump and not snd.voidPulse then
+        for i,key in ipairs({"voidPulse","voidReply"}) do
+            local beat=o.sounds.thump:Clone()
+            beat.Name=key
+            beat.PlaybackSpeed=i==1 and .64 or .82
+            beat.Volume=i==1 and .55 or .30
+            beat.Parent=o.void.layer
+            o.sounds[key]=beat
+        end
     end
+    local hush=win(t,13.32,.30)*(1-win(t,14,.23))
+    local gain=c.live*(1-hush)*(1-win(t,16,2))
+    if snd.drone then snd.drone.Volume=(FX.SOUNDVOL.drone or .6)*gain*win(t,0,.65) end
+    if snd.rise then snd.rise.Volume=(FX.SOUNDVOL.rise or .55)*gain end
+    if snd.whoosh then snd.whoosh.Volume=(FX.SOUNDVOL.whoosh or .6)*c.live*(1-hush) end
     X.bootCue("voidDrone","drone")
+    if t>=.22 then X.bootCue("heartA","voidPulse") end
+    if t>=.47 then X.bootCue("heartB","voidReply") end
+    if t>=1.01 then X.bootCue("heartC","voidPulse") end
+    if t>=1.26 then X.bootCue("heartD","voidReply") end
+    if t>=2.18 then X.bootCue("voidSlit","ignite") end
     for i=1,4 do
-        if r>=.04+(i-1)*.14 then X.bootCue("chant"..i,"thump") end
+        if t>=2.08+.42*(i-1) then X.bootCue("chant"..i,"thump") end
     end
-    if r>=V.SLIT then X.bootCue("voidSlit","ignite") end
-    if r>=V.ZOOM then X.bootCue("voidZoom","whoosh") end
-    if r>=V.OPEN then X.bootCue("voidOpen","warp") end
-    if r>=V.FREEZE then X.bootCue("voidFreeze","lock") end
-    if r>=V.NAME-2.75/duration then X.bootCue("voidRise","rise") end
-    if r>=V.NAME then X.bootCue("voidName","slam") end
-    if r>=V.COLLAPSE then X.bootCue("voidCollapse","whoosh") end
+    if t>=3.73 then X.bootCue("voidZoom","whoosh") end
+    if o.void.clock>=5.66 then X.bootCue("voidGather","ignite") end
+    if o.void.clock>=10.54 then X.bootCue("voidTide","thump") end
+    if t>=5.28 then X.bootCue("voidSeal","impact") end
+    if t>=5.94 then X.bootCue("voidFlight","whoosh") end
+    if t>=8.89 then X.bootCue("voidOpen","ignite") end
+    if t>=11.02 then X.bootCue("voidRise","rise") end
+    if t>=14 then X.bootCue("voidName","slam") end
+    if t>=16 then X.bootCue("voidCollapse","whoosh") end
+end
+
+local function phase(t,V)
+    if t<10.5 then return mix(V.OPEN,V.EYE,(t-9)/1.5) end
+    if t<12 then return mix(V.EYE,V.FREEZE,(t-10.5)/1.5) end
+    if t<14 then return mix(V.FREEZE,V.NAME,(t-12)/2) end
+    if t<16 then return mix(V.NAME,V.COLLAPSE,(t-14)/2) end
+    return mix(V.COLLAPSE,V.IMPACT,(t-16)/2)
 end
 
 function X.bootDrawVoid(c)
     local v,V=c.o.void,FX.VOID
     if not v or v.released then return end
-    local stretch=FX.voidStretch()
-    local r=c.raw<0 and c.raw or c.raw/stretch
-    if r>=V.IMPACT then
+    local seconds=FX.voidTime(c.raw)
+    -- Count actual frame times. Reduce secondary detail only between shots,
+    -- so a short hitch cannot change a visible pattern or shift the cues.
+    local previous=v.lastRaw
+    v.lastRaw=c.raw
+    if previous and c.raw>previous then
+        local dt=(c.raw-previous)*X.boot.pace
+        if dt<.2 then
+            v.frames+=1
+            if dt>1/27 then v.slow+=1 end
+        end
+        local last=FX.voidTime(previous)
+        if (last<2 and seconds>=2) or (last<7.8 and seconds>=7.8)
+            or (last<10.54 and seconds>=10.54) or (last<14.09 and seconds>=14.09) then
+            if v.frames>=12 and v.slow>v.frames*.42 then
+                if v.cfg==FX.VOIDTIERS.high then
+                    v.cfg=FX.VOIDTIERS.mid
+                else
+                    v.cfg=FX.VOIDTIERS.low
+                end
+            end
+            v.frames,v.slow=0,0
+        end
+    end
+    if seconds>=24-1e-6 then
+        X.voidRestore(v)
         v.released=true
         v.worldActive=false
         if c.o.sounds and c.o.sounds.drone then c.o.sounds.drone:Stop() end
@@ -10098,37 +10702,53 @@ function X.bootDrawVoid(c)
     local w,h=c.w,c.h
     local u=math.min(w,h)
     local motion=c.rm<1 and 0 or 1
-    v.w,v.h=w,h
-    sound(c,r,V,stretch*X.boot.pace)
-    v.dome.Visible=r<0
-    if r<0 then
-        local progress=win(r,-V.PRE*.68,math.max(.001,V.PRE*.68))
-        local d=math.sqrt(w*w+h*h)*1.04*(motion==0 and 1 or progress)
-        v.dome.BackgroundTransparency=motion==0 and 1-progress or 0
-        v.dome.Position=UDim2.fromScale(.5,.5)
-        v.dome.Size=UDim2.fromOffset(d,d)
-        v.rim.Transparency=d>2 and .16 or 1
-        return
-    end
+    -- Separate the shot clock from the 24-second soundtrack. Unchanged shots
+    -- keep their original playback rate. The two pauses carry independent motion.
+    local t=seconds
+    if seconds>=20 then t=seconds-6
+    elseif seconds>=18.95 then t=13.6+(seconds-18.95)*(.4/1.05)
+    elseif seconds>=14.09 then t=seconds-5.35
+    elseif seconds>=10.54 then t=8.74
+    elseif seconds>=7.08 then t=seconds-1.8
+    elseif seconds>=4.85 then t=4.85+(seconds-4.85)*(.43/2.23) end
+    v.w,v.h,v.t,v.clock=w,h,t,seconds
+    v.sea=seconds>=10.54 and seconds<14.09
     v.worldActive=true
-    for _,p in pairs(v.pool) do p.used=0 end
-    v.offset=0
-    paint(v,"box",1,w*.5,h*.5,w,h,0,black,1)
-    local transit=win(r,V.ZOOM+.125,.095)
-    if transit<1 then
-        eye(v,r,V,w*.5,h*.414,u,motion)
-        lettering(v,chant,"D O M A I N   E X P A N S I O N",w*.5,h*.702,
-            math.min(u*.067,w*.109),1-win(r,V.ZOOM-.05,.125),win(r,.45,.16),
-            1.19,motion,r)
-        paint(v,"box",60,w*.5,h*.5,w,h,0,black,transit)
+    if v.actor and ((t>=2 and t<3.83) or (t>=6 and not v.sea and seconds<10.54)) then
+        v.actor.view.Visible=false
+        for _,e in ipairs(v.actor.echoes) do e.view.Visible=false end
     end
-    if r>=V.ZOOM+.09 then
-        -- Draw the first stars inside the pupil before the edges disappear.
-        v.offset=transit<1 and 62 or 0
-        cosmos(v,r,V,u,motion)
+    sound(c,t)
+    for _,p in pairs(v.pool) do p.used=0 end
+    if t<2 then
+        fracture(v,t,u,motion)
+    else
+        if v.grade then v.grade:Destroy() v.grade=nil end
+        paint(v,"box",1,w*.5,h*.5,w,h,0,black,1)
+        if t<3.83 then
+            local r=(t-2)*.38
+            eye(v,r,V,w*.5,h*.414,u,motion)
+            lettering(v,chant,"D O M A I N   E X P A N S I O N",w*.5,h*.702,
+                math.min(u*.067,w*.109),1-win(t,3.59,.22),win(t,3.25,.22),
+                1.19,motion,(t-2.08)/3+.04)
+            paint(v,"box",60,w*.5,h*.5,w,h,0,black,win(t,3.67,.16))
+        elseif t<6 then
+            casting(v,t,u,motion)
+        elseif v.sea then
+            stillSea(v,seconds,u,motion)
+        elseif seconds<10.54 then
+            tunnel(v,t,u,motion)
+        else
+            local r=phase(t,V)
+            cosmos(v,r,V,u,motion)
+            if seconds>=18.63 and seconds<20 then hushFrame(v,seconds,u,motion) end
+            if t<9.12 then
+                spark(v,57,w*.5,h*.5,.83*u,-.22,1-win(t,8.74,.38),ice)
+            end
+        end
     end
     for _,p in pairs(v.pool) do
-        for i=p.used+1,(p.last or 0) do p[i].f.Visible=false end
+        for i=p.used+1,(p.last or 0) do p[i].f.Visible=false p[i].drawn=false end
         p.last=p.used
     end
 end
@@ -10604,12 +11224,7 @@ function X.bootDraw(raw, fade, dt)
                 X.bootGameFx(gameK)
             end
         elseif o.void then
-            o.root.BackgroundTransparency = c.raw < 0 and 1 or 0
-            if c.raw < 0 and FX.VOID.POST_FX and not b.reduced then
-                X.bootGameFx(win(c.raw, -pre, math.max(.001, pre * .5)) * (1 - fade))
-            elseif b.gameFx then
-                X.bootGameFxRestore()
-            end
+            o.root.BackgroundTransparency = FX.voidTime(c.raw)<2 and 1 or 0
         else
             o.root.BackgroundTransparency = (c.raw < 0) and 1 or 0
             local gameK = (pre > 0 and win(c.raw, -pre, pre * 0.5) or 1) * (1 - fade)
@@ -10621,9 +11236,7 @@ function X.bootDraw(raw, fade, dt)
     c.open = win(e, 4.00, 1.00)
     local barHold = FX.BARSTART - (FX.BARSTART - FX.BARHOLD) * win(e, 1.40, 0.8)
     if o.void then
-        -- Open the matte as the pupil dilates, return it before the crystal.
-        local r = c.raw / FX.voidStretch()
-        local wide = win(r, FX.VOID.ZOOM, .34) * (1 - win(r, FX.VOID.COLLAPSE, .38))
+        local wide = FX.voidWide(c.raw)
         barHold = FX.lerp(barHold, .075, wide)
     end
     c.bar = barHold * (1 - c.open)
@@ -10657,6 +11270,15 @@ function X.bootDraw(raw, fade, dt)
     c.assemble = FX.outExpo((e - 1.55) / 0.70)
 
     if o.arise then X.bootDrawArise(c) else X.bootDrawVoid(c) end
+    -- Initialize the hidden layers once, then resume their original clock
+    -- when they actually enter. Skip and the letterbox remain responsive.
+    if o.void and e<0 then
+        if o.void.backdropReady then
+            X.bootDrawScreen(c)
+            return
+        end
+        o.void.backdropReady=true
+    end
     X.bootDrawWorld(c)
     X.bootDrawEmblem(c)
     X.bootDrawTitle(c)
