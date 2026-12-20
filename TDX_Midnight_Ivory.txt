@@ -157,6 +157,11 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v11.1  (2026-12-20)  — Codex
+--   • Fixed the Arise startup error path that launched Unlimited Void. Only choosing Unlimited Void can start Domain Expansion.
+--   • Arise now cleans up partial builds and retries with six guards and fewer effects. A second failure uses a separate Arise scene in a viewport.
+--   • Tested both choices and forced setup failures in simulation. Live Roblox playback remains unverified.
+--
 -- v11.0  (2026-12-20)  — Codex
 --   • Arise opens in the Cathedral of the Eclipse. Braziers light down the aisle as an eye opens inside a rotating violet and gold sun.
 --   • Kept your avatar as the monarch and added a floating crown, gold clasps and a split cloak. The army now has armored guards with horned helmets, plumes, spears and distinct rank colors.
@@ -6493,14 +6498,13 @@ function FX.ariseStretch()
 end
 
 function FX.voidStretch()
-    -- Arise can fall back to this shot if its scene fails to build.
-    local active = X.boot.objects.void ~= nil or FX.introKind() == "void"
+    local active = FX.introKind() == "void"
     return active and math.max(1, FX.VOID.STRETCH or 1) or 1
 end
 
 function FX.voidLead()
     if not FX.VOID.ENABLED then return 0 end
-    local stretch = (FX.introKind() == "arise" and not X.boot.objects.void) and FX.ariseStretch() or FX.voidStretch()
+    local stretch = (FX.introKind() == "arise") and FX.ariseStretch() or FX.voidStretch()
     return FX.VOID.IMPACT * stretch - 1.50 + (FX.VOID.PRE or 0)
 end
 
@@ -7287,14 +7291,16 @@ function X.bootBuild()
     X.bootBuildScene(o, tier)
     local intro = X.bootFx.introKind()
     if intro == "arise" then
-        local okA, errA = pcall(X.bootBuildArise, o, tierName)
-        if not okA then
-            warn("[TDX] Arise intro failed to build; using Unlimited Void: " .. tostring(errA))
-            if X.bootAriseWorldCleanup then pcall(X.bootAriseWorldCleanup) end
-            if o.arise and o.arise.layer then pcall(function() o.arise.layer:Destroy() end) end
-            o.arise = nil
-            X.bootBuildVoid(o, tierName)
+        for attempt=1,2 do
+            local lite=attempt==2
+            local ok,err=pcall(X.bootBuildArise,o,lite and "low" or tierName,lite)
+            if ok and o.arise and o.arise.layer and o.arise.stage then break end
+            warn("[TDX] Arise build "..attempt.." failed. "..tostring(err))
+            X.bootAriseWorldCleanup()
+            if o.arise and o.arise.layer then o.arise.layer:Destroy() end
+            o.arise=nil
         end
+        if not o.arise then X.bootAriseViewport(o) end
     elseif intro == "void" then
         X.bootBuildVoid(o, tierName)
     end
@@ -8074,14 +8080,109 @@ do
     end
 end
 
-function X.bootBuildArise(o, tierName)
+-- A private viewport can still stage the summoning when workspace effects fail.
+function X.bootAriseViewport(o)
+    local make,V,F,A=X.bootMake,Vector3.new,CFrame.new,CFrame.Angles
+    local rgb=Color3.fromRGB
+    local a={compact=true,guards={},worldActive=false}
+    o.arise=a
+    local view=make("ViewportFrame",o.root,{Name="AriseViewport",Size=UDim2.fromScale(1,1),
+        BackgroundColor3=rgb(9,4,23),BorderSizePixel=0,ZIndex=2,Visible=false,
+        Ambient=rgb(135,112,190),LightColor=rgb(255,213,167),LightDirection=V(-1,-1,-1)})
+    a.layer=view
+    a.cam=make("Camera",view,{FieldOfView=49})
+    view.CurrentCamera=a.cam
+    local scene=make("WorldModel",view,{})
+    local function block(parent,size,cf,color,shape)
+        return make("Part",parent,{Anchored=true,CanCollide=false,Size=size,CFrame=cf,Color=color,
+            Shape=shape or Enum.PartType.Block,Material=Enum.Material.SmoothPlastic})
+    end
+    local gold,iris,ink=rgb(255,194,99),rgb(181,110,255),rgb(17,9,36)
+    block(scene,V(100,1,100),F(0,-0.5,0),rgb(41,25,72))
+    for i,d in ipairs({25,24.6,20,19,15,14.6}) do
+        block(scene,V(.15,d,d),F(0,10,-24+i*.2)*A(0,math.pi/2,0),i%2==0 and ink or i==3 and iris or gold,Enum.PartType.Cylinder)
+    end
+    for j=1,24 do
+        block(scene,V(.28,2.8,.3),F(0,10,-22)*A(0,0,j*math.pi/12)*F(0,11,0),j%2==0 and gold or iris)
+    end
+    for _,side in ipairs({-1,1}) do
+        for j=1,3 do
+            local x=side*(3+j*3.5)
+            local m=make("Model",scene,{})
+            local root=block(m,V(2,2,1),F(),ink)
+            m.PrimaryPart=root
+            block(m,V(1.4,1.4,1.4),F(0,1.65,0),ink)
+            block(m,V(1.3,.13,.08),F(0,1.68,.72),iris)
+            for _,d in ipairs({-1,1}) do
+                block(m,V(1,2,1),F(d*.51,-2,0),ink)
+                block(m,V(1,2,1),F(d*1.55,0,0),ink)
+                block(m,V(1.36,.47,1.4),F(d*1.55,.84,0),iris)
+                block(m,V(.16,1,.17),F(d*.68,2.31,0)*A(0,0,-d*.42),gold)
+            end
+            table.insert(a.guards,{m=m,x=x,j=j})
+            block(scene,V(.12,.06,36),F(x,.03,-6),gold)
+        end
+    end
+    local hero=X.bootAriseAvatar() or X.bootAriseDummy()
+    X.bootArisePrep(hero,false)
+    for _,v in ipairs(hero:GetDescendants()) do
+        if v:IsA("BasePart") then v.LocalTransparencyModifier=0 end
+    end
+    local ok,rig=pcall(X.bootAriseRig,hero)
+    if ok and rig and rig.animated then a.rig=rig end
+    a.hero=hero
+    hero.Parent=scene
+    a.title=make("TextLabel",o.root,{Name="AriseCommand",Size=UDim2.fromScale(.64,.12),
+        Position=UDim2.fromScale(.18,.66),BackgroundTransparency=1,Text="A R I S E",TextScaled=true,
+        TextColor3=gold,TextStrokeTransparency=.2,Font=Enum.Font.Garamond,ZIndex=3,Visible=false})
+end
+
+function X.bootDrawAriseViewport(c)
+    local a,fx=c.o.arise,X.bootFx
+    local r=c.raw/fx.ariseStretch()
+    local win,B=fx.win,fx.ARISE
+    if r<0 then return end
+    if r>=fx.VOID.IMPACT then
+        if not a.worldReleased then
+            a.worldReleased=true
+            a.layer:Destroy()
+            a.title:Destroy()
+        end
+        return
+    end
+    a.layer.Visible=true
+    local endK=win(r,B.COLLAPSE,.38)
+    local strike=win(r,B.NAME-.04,.12)
+    local close=win(r,1.18,.75)*(1-win(r,B.NAME,.22))*c.rm
+    local z=24-15*close+10*math.max(0,1.6-c.w/c.h)
+    a.cam.CFrame=CFrame.lookAt(Vector3.new(4*math.sin(r*2)*c.rm*(1-close),4.7,z),Vector3.new(0,4.1,0))
+    local pivot=CFrame.new(0,3-7*endK,2)*CFrame.Angles(0,math.pi,0)
+    if a.rig then
+        local p=X.bootAriseMonarchPoses(c.raw)
+        local pose=ariseMix(p.stand,p.windup,win(r,1.1,.7))
+        X.bootArisePose(a.rig,pivot,ariseMix(pose,p.command,strike))
+    else a.hero:PivotTo(pivot) end
+    for _,g in ipairs(a.guards) do
+        local rise=win(r,B.RISE+g.j*.19,.67)
+        local bow=win(r,B.NAME+.23+g.j*.07,.28)
+        g.m:PivotTo(CFrame.new(g.x,3-7*(1-rise+endK)-.67*bow,-g.j*4)*CFrame.Angles(bow*.48,0,0))
+    end
+    a.layer.ImageTransparency=1-win(r,0,.13)*(1-endK)
+    a.title.Visible=r>=B.NAME and r<B.COLLAPSE
+    if r>=B.SIGIL then X.bootCue("ariseSigil","ignite") end
+    if r>=B.RISE then X.bootCue("ariseGuards","thump") end
+    if r>=B.NAME then X.bootCue("ariseName","slam") end
+end
+
+
+function X.bootBuildArise(o, tierName, lite)
     local make, FX, C = X.bootMake, X.bootFx, X.bootFx.C
     local nk, ck, rgb = FX.nk, FX.ck, FX.rgb
     local cfg = FX.ARISETIERS[tierName] or FX.ARISETIERS.mid
     local rng = Random.new(777)
     local rateScale = (FX.ARISE.PARTICLES ~= false) and (cfg.rateScale or 1.0) or 0
-    local useParticles = FX.ARISE.PARTICLES ~= false
-    local usePostFx = FX.ARISE.POST_FX ~= false
+    local useParticles = not lite and FX.ARISE.PARTICLES ~= false
+    local usePostFx = not lite and FX.ARISE.POST_FX ~= false
 
     -- Clean any leftover stage from an interrupted run before creating a new one.
     X.bootAriseWorldCleanup()
@@ -8284,7 +8385,7 @@ function X.bootBuildArise(o, tierName)
     -- 3D ABYSSAL SHADOW GATE (towering portal behind the army)
     -- =========================================================================
     a.gatePos = ORIGIN + Vector3.new(0, 11.5, -24)
-    X.ariseHall(a,part,cfg)
+    if not lite then X.ariseHall(a,part,cfg) end
     a.gateCore3D = part({
         Name = "GateCore3D",
         Shape = Enum.PartType.Cylinder,
@@ -8662,7 +8763,8 @@ function X.bootBuildArise(o, tierName)
             p.Color = p.Color:Lerp(rgb(20, 12, 42), 0.48)
         end
     end
-    X.ariseRegalia(a,part)
+    a.crownY=1
+    if not lite then X.ariseRegalia(a,part) end
     a.monarchHighlight = make("Highlight", me, {
         Name = "MonarchRim",
         Adornee = me,
@@ -9830,7 +9932,7 @@ function X.bootDrawArise(c)
     -- Follow the procession, pass a front guard, then keep the face on the
     -- centerline while the blade rises. All camera distances are in studs.
     X.ariseRobe(a,t,rm,hit)
-    X.ariseRitual(a,r,t,rm,gateScale,keep,freeze,hit,beat)
+    if a.hall then X.ariseRitual(a,r,t,rm,gateScale,keep,freeze,hit,beat) end
     local closeK = win(r,A.EYES-0.10,0.60)
     local revealK = win(beat,-0.09,0.78)
     do
@@ -11626,7 +11728,11 @@ function X.bootDraw(raw, fade, dt)
     c.gemIn    = win(e, 1.45, 0.35)
     c.assemble = FX.outExpo((e - 1.55) / 0.70)
 
-    if o.arise then X.bootDrawArise(c) else X.bootDrawVoid(c) end
+    if o.arise then
+        if o.arise.compact then X.bootDrawAriseViewport(c) else X.bootDrawArise(c) end
+    elseif o.void then
+        X.bootDrawVoid(c)
+    end
     -- Initialize the hidden layers once, then resume their original clock
     -- when they actually enter. Skip and the letterbox remain responsive.
     if o.void and e<0 then
