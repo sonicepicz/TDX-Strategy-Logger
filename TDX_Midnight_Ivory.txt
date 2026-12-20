@@ -150,6 +150,31 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v6.1  (2026-12-20)  — Gemini
+--   • Fixed Arise v6.0 3D stage not appearing (camera stayed locked on the
+--     lobby character while only FOV/Lighting/2D embers played):
+--     - Bumped the `TDXAriseCamera` BindToRenderStep priority from
+--       `Enum.RenderPriority.Camera.Value + 1` (201) to
+--       `Enum.RenderPriority.Last.Value + 1000` (3000) and also apply
+--       CameraType/CFrame/FieldOfView directly each `bootDrawArise` frame so
+--       TDX's lobby/match camera scripts cannot overwrite `CurrentCamera.CFrame`.
+--     - Temporarily hide other enabled `PlayerGui` `ScreenGui`s (TDX lobby/match
+--       HUD and mobile `TouchGui`) while the 3D Shadow Realm is active, and
+--       restore them cleanly in `X.bootAriseWorldCleanup()` on handoff, Skip,
+--       or teardown.
+--     - Save and temporarily clear `Lighting.FogStart`/`FogEnd` and any
+--       `Atmosphere` child's `Density`/`Haze` while in the Y = 6500 chamber,
+--       restoring them cleanly on exit.
+--     - Improved 3D stage readability: raised stage `Ambient`/`OutdoorAmbient`,
+--       added two overhead `PointLight` fill nodes (monarch key + army rim),
+--       relaxed `armyHighlight.FillTransparency` (0.2 -> 0.75) so neon eyes and
+--       wisps stay crisp, and toned down double-stacked 2D vignettes while the
+--       3D stage is active.
+--   • NOT TESTED in Roblox Studio or a live TDX match. Check that the camera
+--     cuts cleanly to the Y = 6500 Shadow Realm when tapping Arise, that all
+--     lobby HUD / touch buttons hide during the cutscene and return on Skip or
+--     crystal handoff, and that Lighting/Fog/Atmosphere restore cleanly.
+--
 -- v6.0  (2026-12-20)  — Gemini
 --   • Major Arise rework: moved the 3D Shadow Realm out of ViewportFrame into a
 --     client-only workspace stage (Y = 6500, enclosed obsidian void chamber)
@@ -7648,6 +7673,23 @@ function X.bootAriseWorldCleanup()
             end
         end)
     end
+    if w.atmoSaved then
+        for _, rec in ipairs(w.atmoSaved) do
+            if rec.inst and rec.inst.Parent then
+                pcall(function()
+                    rec.inst.Density = rec.Density
+                    rec.inst.Haze = rec.Haze
+                end)
+            end
+        end
+    end
+    if w.hiddenGuis then
+        for _, g in ipairs(w.hiddenGuis) do
+            if g and g.Parent then
+                pcall(function() g.Enabled = true end)
+            end
+        end
+    end
     for _, fx in ipairs({w.bloom, w.dof, w.cc}) do
         if fx then pcall(function() fx:Destroy() end) end
     end
@@ -7783,6 +7825,32 @@ function X.bootBuildArise(o, tierName)
         Color = rgb(10, 7, 20),
         Material = Enum.Material.SmoothPlastic,
         Reflectance = 0.14,
+    })
+
+    -- Theatrical overhead fill lights so silhouettes, armor, and greatsword read clearly
+    local keyLightNode = part({
+        Name = "StageKeyLight",
+        Size = Vector3.one * 0.2,
+        CFrame = CFrame.new(ORIGIN + Vector3.new(0, 14, 6)),
+        Transparency = 1,
+    })
+    make("PointLight", keyLightNode, {
+        Color = rgb(185, 160, 255),
+        Brightness = 1.9,
+        Range = 55,
+        Shadows = false,
+    })
+    local rimLightNode = part({
+        Name = "StageRimLight",
+        Size = Vector3.one * 0.2,
+        CFrame = CFrame.new(ORIGIN + Vector3.new(0, 16, -12)),
+        Transparency = 1,
+    })
+    make("PointLight", rimLightNode, {
+        Color = rgb(115, 130, 255),
+        Brightness = 1.5,
+        Range = 60,
+        Shadows = false,
     })
 
     -- Ambient arena floor mist & rising mana embers (real 3D depth parallax)
@@ -7970,7 +8038,7 @@ function X.bootBuildArise(o, tierName)
         Name = "ArmyShadowRim",
         Adornee = a.armyModel,
         FillColor = rgb(10, 6, 22),
-        FillTransparency = 0.2,
+        FillTransparency = 0.75,
         OutlineColor = shadowBlue,
         OutlineTransparency = 1,
         DepthMode = Enum.HighlightDepthMode.Occluded,
@@ -8734,7 +8802,9 @@ function X.bootDrawArise(c)
                 cam.CameraType = Enum.CameraType.Scriptable
             end
             pcall(function()
-                RunService:BindToRenderStep("TDXAriseCamera", Enum.RenderPriority.Camera.Value + 1, function()
+                -- Priority Last + 1000 runs strictly after Roblox's CameraController and
+                -- TDX's lobby/match RenderStepped camera scripts so our CFrame holds.
+                RunService:BindToRenderStep("TDXAriseCamera", Enum.RenderPriority.Last.Value + 1000, function()
                     local liveCam = workspace.CurrentCamera
                     if liveCam and a.worldActive and world.camCF then
                         if liveCam.CameraType ~= Enum.CameraType.Scriptable then
@@ -8744,6 +8814,21 @@ function X.bootDrawArise(c)
                         liveCam.FieldOfView = world.camFOV or 48
                     end
                 end)
+            end)
+        end
+        if not world.uiHidden then
+            world.uiHidden = true
+            world.hiddenGuis = {}
+            pcall(function()
+                for _, child in ipairs(playerGui:GetChildren()) do
+                    if child:IsA("ScreenGui") and child.Enabled then
+                        local n = child.Name
+                        if n ~= "TDXCinematicBoot" and n ~= "TDXMidnightIvoryTransform" and n ~= "TDXIntroPrompt" then
+                            child.Enabled = false
+                            world.hiddenGuis[#world.hiddenGuis + 1] = child
+                        end
+                    end
+                end
             end)
         end
         if not world.lightingApplied then
@@ -8756,12 +8841,30 @@ function X.bootDrawArise(c)
                     Brightness = Lighting.Brightness,
                     ClockTime = Lighting.ClockTime,
                     ExposureCompensation = Lighting.ExposureCompensation,
+                    FogStart = Lighting.FogStart,
+                    FogEnd = Lighting.FogEnd,
                 }
+                world.atmoSaved = {}
+                for _, child in ipairs(Lighting:GetChildren()) do
+                    if child:IsA("Atmosphere") then
+                        world.atmoSaved[#world.atmoSaved + 1] = {
+                            inst = child,
+                            Density = child.Density,
+                            Haze = child.Haze,
+                        }
+                        pcall(function()
+                            child.Density = 0
+                            child.Haze = 0
+                        end)
+                    end
+                end
                 Lighting.ClockTime = 0
-                Lighting.Brightness = 0.35
-                Lighting.Ambient = Color3.fromRGB(22, 14, 44)
-                Lighting.OutdoorAmbient = Color3.fromRGB(14, 9, 30)
-                Lighting.ExposureCompensation = 0.15
+                Lighting.Brightness = 0.45
+                Lighting.Ambient = Color3.fromRGB(44, 30, 82)
+                Lighting.OutdoorAmbient = Color3.fromRGB(26, 18, 56)
+                Lighting.ExposureCompensation = 0.2
+                Lighting.FogStart = 100000
+                Lighting.FogEnd = 100000
 
                 if a.usePostFx then
                     world.bloom = Instance.new("BloomEffect")
@@ -9357,6 +9460,16 @@ function X.bootDrawArise(c)
             * CFrame.new(math.sin(beat * 51) * kick, -math.cos(beat * 43) * kick, 0)
             * CFrame.Angles(0, 0, math.sin(beat * 36) * kick * 0.09)
         world.camFOV = fov
+        if a.worldActive then
+            local liveCam = workspace.CurrentCamera
+            if liveCam then
+                if liveCam.CameraType ~= Enum.CameraType.Scriptable then
+                    liveCam.CameraType = Enum.CameraType.Scriptable
+                end
+                liveCam.CFrame = world.camCF
+                liveCam.FieldOfView = world.camFOV
+            end
+        end
     end
 
     -- Dynamic Lighting Post-Processing
@@ -9415,7 +9528,7 @@ function X.bootDrawArise(c)
 
     a.vig.Size = UDim2.fromOffset(maxd * 1.25, maxd * 1.0)
     a.vigStroke.Thickness = maxd * 0.55
-    a.vigStroke.Transparency = 1 - 0.68 * sceneK
+    a.vigStroke.Transparency = 1 - 0.36 * sceneK
 
     -- Shockwaves
     for i, sh in ipairs(a.shocks) do
@@ -10777,8 +10890,11 @@ function X.bootDrawScreen(c)
     o.sweepGradient.Offset = Vector2.new(sweepX, 0)
     o.sweep.BackgroundTransparency = 1 - 0.45 * sweepGain * live
 
-    -- Vignette
+    -- Vignette (keep light while the 3D Arise stage is live so it doesn't double-darken)
     local vig = math.clamp((0.7 + 0.3 * c.warp + 0.2 * c.collapse) * (1 - 0.65 * c.open), 0, 1)
+    if o.arise and o.arise.worldActive then
+        vig = vig * 0.35
+    end
     for _, v in ipairs(o.vigs) do
         v.BackgroundTransparency = 1 - vig
     end
