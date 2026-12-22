@@ -158,6 +158,16 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.2  — Rebuild and conversion
+--   • Rebuild now offers Auto-sell converted. Off by default. Tap twice to enable for this match. Applies to all confirmed conversions, including temporary ones. Sales are permanent and are excluded from replacement.
+--   • Checks ownership, live identity and conversion twice. One sale request per conversion. Pause suspends sales and Stop disarms them.
+--   • Rebuild holds purchases outside active play, clears queued jobs and disarms sales on a match change or observed wave rollback, checks for manual replacements and retries temporary data errors before any purchase.
+--   • Tested with simulated towers and a mock sale handler. Server acceptance and live client behavior remain unverified.
+-- 
+-- v12.1  — Recorder controls
+--   • Moved Save beside Stop at the top of Recorder. Save shows the selected slot and explains when recording is active, no actions were captured or storage is unavailable.
+--   • Kept manual saves and overwrite confirmation. Stop now reports the recorded action count.
+-- 
 -- v12.0  (2026-12-22)  — Codex
 --   • Moved Death Replacement and Match Recorder into the main panel. Towers, Tools, Rebuild and Recorder share the existing theme selector, collapse control and close button.
 --   • Condensed the tower card and presets. Moved placement, targeting, simulation, activity and recovery into Tools. Midnight, Ivory and Automatic retain the active tab.
@@ -510,6 +520,7 @@ local BOSS_ENTRANCE = {
 local DEATH_REPLACEMENT = {
     Enabled = true,          -- master switch for Rebuild
     ShowPanel = true,        -- show Rebuild tab
+    -- Auto-sell is opt-in from Rebuild each match. Confirm even for temporary conversions.
     PollInterval = 0.25,
     PlacementRetryDelay = 3,
     PlacementAckTimeout = 12,
@@ -722,6 +733,7 @@ loaded, loadError = pcall(function()
         Target = bindables.GetEvent("HotkeyChangeQueryModeLeft"),
     }
 
+    pcall(function() API.SellTower=networking.GetEvent("SellTower") end)
     assert(
         type(API.UI.GetCurrentTower) == "function"
         and type(API.Input.GetState) == "function"
@@ -2765,7 +2777,7 @@ do
     end
     local function summary(v,parent,title,labels)
         local c=v.C
-        local box=tile(v,parent,3,166)
+        local box=tile(v,parent,title=="Match recorder" and 56 or 3,166)
         local ui={stats={},buttons={}}
         local dark=v.name=="MIDNIGHT"
         local h=line(box,title,14,10,28,26,dark and 16 or 21,c.text,dark and bold or Enum.Font.Bodoni)
@@ -2879,27 +2891,33 @@ do
             local small=width<350
             v.narrow=small
             v.title.TextSize=small and (dark and 16 or 19) or (dark and 19 or 23)
+            if v.rec then
+                for _,id in ipairs({"record","pause","stop","save"}) do
+                    v.rec.buttons[id].TextSize=small and 10 or 12
+                end
+            end
             v.target.TextSize=small and 10 or 12
             v.action.TextSize=small and 11 or 13
             v.cash.TextSize=small and 12 or 13
             for _,t in pairs(v.tabs) do t.obj.TextSize=small and 10 or 12 end
         end
         if DEATH_REPLACEMENT.ShowPanel then
-            p=page(v,"rebuild",660)
+            p=page(v,"rebuild",713)
             local d=summary(v,p,"Death replacement",{"WATCHED","WAITING","RESTORED"})
             v.rebuild=d
             d.pause=action(v,p,181,1,2,"Pause","death","pause")
             primary(v,d.pause)
             d.stop=action(v,p,181,2,2,"Stop","death","stop")
             d.reserve=action(v,p,234,1,1,"","death","reserve")
-            heading(v,p,286,"Replacement queue")
-            d.rows=rows(v,p,310,3)
-            d.skip=action(v,p,439,1,2,"Skip next","death","skip")
-            d.clear=action(v,p,439,2,2,"Clear waiting","death","clear")
-            heading(v,p,494,"Recent results")
-            d.log=rows(v,p,518,2)
+            d.sell=action(v,p,287,1,1,"Auto-sell converted · Off","death","sell")
+            heading(v,p,339,"Replacement queue")
+            d.rows=rows(v,p,363,3)
+            d.skip=action(v,p,492,1,2,"Skip next","death","skip")
+            d.clear=action(v,p,492,2,2,"Clear waiting","death","clear")
+            heading(v,p,547,"Recent results")
+            d.log=rows(v,p,571,2)
             d.hint=label(p,"Pause keeps the queue. Stop clears it. Pending requests can still finish.",
-                px(18,610),dim(1,-36,0,36),10,c.muted)
+                px(18,663),dim(1,-36,0,36),10,c.muted)
 
         end
         if RECORDER.ShowPanel then
@@ -2911,16 +2929,16 @@ do
                 r.buttons[id]=obj
                 return obj
             end
-            r.highlight=primary(v,key(181,1,3,"Record","record"))
-            key(181,2,3,"Pause","pause")
-            key(181,3,3,"Stop","stop")
+            r.highlight=primary(v,key(3,1,4,"Record","record"))
+            key(3,2,4,"Pause","pause")
+            key(3,3,4,"Stop","stop")
             key(234,1,3,"Play","play")
             key(234,2,3,"Preview","preview")
             key(234,3,3,"Speed","speed")
             heading(v,p,285,"Recording library")
-            key(312,1,3,"Slot 1","slot")
-            key(312,2,3,"Save","save")
-            key(312,3,3,"Load","load")
+            key(312,1,2,"Slot 1","slot")
+            key(3,4,4,"Save","save")
+            key(312,2,2,"Load","load")
             r.file=line(p,"",18,359,36,21,11,c.muted,Enum.Font.Code)
             r.timeline=heading(v,p,380,"Action timeline")
             r.rows=rows(v,p,405,4)
@@ -5297,6 +5315,10 @@ function X.refreshWorkspace(v)
         text(ui.stop,d.confirm=="stop" and "Confirm stop" or d.started and "Stop" or "Start")
         text(ui.clear,d.confirm=="clear" and "Confirm clear" or "Clear waiting")
         text(ui.reserve,"Keep "..money(d.reserve).." in reserve  ›")
+        text(ui.sell,d.confirm=="sell" and "Confirm permanent sales" or
+            ("Auto-sell converted · "..(d.sell and (d.enabled and "On" or "Paused") or "Off")))
+        set(ui.sell,"TextColor3",(d.sell or d.confirm=="sell") and c.danger or c.text)
+        allow(ui.sell,d.started)
         allow(ui.pause,d.started)
         allow(ui.stop,DEATH_REPLACEMENT.Enabled and (d.started or not d.activeJob))
         allow(ui.skip,n>0)
@@ -5332,6 +5354,8 @@ function X.refreshWorkspace(v)
             paint(ui,title,r.status,count==0 and 0 or r.index/count,
                 {clock(r.time),count,string.format("%gx",r.speed)})
             text(ui.buttons.pause,r.paused and "Resume" or "Pause")
+            text(ui.buttons.save,confirm and r.confirm=="save" and "Replace" or "Save "..r.slot)
+            set(ui.buttons.save,"TextColor3",r.dirty and c.green or c.accent)
             text(ui.buttons.slot,"Slot "..r.slot)
             text(ui.buttons.play,confirm and r.confirm=="play" and "Confirm" or "Play")
             text(ui.file,(r.dirty and "Unsaved  ·  " or r.origin and r.origin~=r.slot and ("From "..r.origin.."  ·  ") or "")..r.path())
@@ -5352,7 +5376,8 @@ function X.refreshWorkspace(v)
                 elseif id=="prev" then ok=r.page>1
                 elseif id=="next" then ok=r.page<pages
                 elseif id=="speed" then ok=r.state~="recording"
-                elseif id=="preview" or id=="save" or id=="play" then ok=idle and count>0 end
+                elseif id=="save" then ok=not r.io
+                elseif id=="preview" or id=="play" then ok=idle and count>0 end
                 allow(obj,ok)
             end
         else
@@ -12093,6 +12118,7 @@ X.death = {
     queue = {},
     activeJob = nil,
     enabled = DEATH_REPLACEMENT.Enabled == true,
+    sell=false, sales=setmetatable({},{__mode="k"}), candidates={},
     started=false, watched=0, restored=0, skipped=0, reserve=0,
     log={}, generation=0, elapsed=0, status="Waiting for the match.",
 }
@@ -12184,15 +12210,70 @@ local function deathEnqueue(tower, record)
     X.event("Death", string.format("%s queued for replacement (%d-%d)", record.type, record.targets[1], record.targets[2]))
 end
 
+function X.rebuildMatch()
+    local g=API.Game.GetCurrentGame()
+    return g,g~=nil and API.Enums.GameStates.Running~=nil and g:GetState()==API.Enums.GameStates.Running
+end
+
+function X.saleEligible(t)
+    return t.OwnedByLocalPlayer==true and t.Hash~=nil and deathExists(t)
+        and not t:IsDestroyed() and t:Alive()==true and not t:IsRebuilding()
+        and not t:IsReviving() and t:IsConverted()==true
+end
+
+function X.checkSales()
+    local d=X.death
+    local r=X.recorder
+    if not d.sell or not d.enabled or d.confirm or d.activeJob or deathBusy()
+        or (r and r.state~="idle") or S.auto or S.targetAuto then
+        table.clear(d.candidates)
+        return false
+    end
+    local current,running=X.rebuildMatch()
+    if not running or current~=d.match or workspace:GetAttribute("IsTutorial") then return false end
+    local now=os.clock()
+    for t in pairs(d.tracked) do
+        local ok,converted=pcall(X.saleEligible,t)
+        if not ok or not converted or d.sales[t] then
+            d.candidates[t]=nil
+        elseif not d.candidates[t] then
+            d.candidates[t]=now
+        elseif now-d.candidates[t]>=0.2 and X.saleEligible(t) then
+            d.candidates[t]=nil
+            d.sales[t]=now
+            local sent=pcall(function() API.SellTower:FireServer(t.Hash) end)
+            local msg=tostring(t.Type)..(sent and " sale requested." or " sale uncertain. No retry.")
+            table.insert(d.log,1,msg)
+            d.log[3]=nil
+            deathMsg(msg)
+            X.event("Rebuild",msg)
+            return true
+        end
+    end
+    return false
+end
+
 function X.deathObserve()
     local d=X.death
     if not d.started or INTRO_ONLY then return end
     local count=0
     for _,tower in pairs(API.Towers.GetTowers()) do
-        if not tower.OwnedByLocalPlayer then continue end
+        if not tower.OwnedByLocalPlayer or tower.Hash==nil then continue end
         local ok,alive=pcall(function() return tower:Alive() end)
         if not ok then continue end
         local entry=d.tracked[tower]
+        if d.sales[tower] then
+            local read,converted=pcall(function() return tower:IsConverted() end)
+            if alive and read and converted==false then
+                d.sales[tower]=nil
+            else
+                if alive and os.clock()-d.sales[tower]>3 and d.sales[tower]~=math.huge then
+                    d.sales[tower]=math.huge
+                    deathMsg("Sale unconfirmed. Check "..tostring(tower.Type)..". No retry.")
+                end
+                continue
+            end
+        end
         if alive then
             count+=1
             if entry and entry.deathObserved then
@@ -12217,10 +12298,10 @@ function X.deathObserve()
     d.watched=count
     for tower,entry in pairs(d.tracked) do
         if not deathExists(tower) or not tower.OwnedByLocalPlayer then
-            if entry.wasAlive and tower.OwnedByLocalPlayer and tower.IsAlive==false then
+            if not d.sales[tower] and entry.wasAlive and tower.OwnedByLocalPlayer and tower.IsAlive==false then
                 deathEnqueue(tower,entry.data)
             end
-            d.tracked[tower]=nil
+            d.tracked[tower],d.sales[tower],d.candidates[tower]=nil,nil,nil
         end
     end
 end
@@ -12265,6 +12346,13 @@ local function deathPlacementReady(record)
         end
         if original.CanRebuild or original:IsRebuilding() or original:IsReviving() then
             return false, "Waiting for original tower rebuild/revival."
+        end
+    end
+    if original and not original.OwnedByLocalPlayer then return false,"Ownership changed.",true end
+    for _,other in pairs(API.Towers.GetTowers()) do
+        if other~=original and other.OwnedByLocalPlayer and other.Type==record.type and other:Alive()
+            and (other:GetPosition()-record.position).Magnitude<0.1 then
+            return false,"Already occupied by your "..record.type..".",true
         end
     end
     local config = API.Resource.GetTowerConfig(record.type)
@@ -12339,6 +12427,9 @@ local function deathRestore(record, tower)
         if not deathExists(tower) or not tower:Alive() then
             return "Replacement died/was removed; target remains saved."
         end
+        local match,running=X.rebuildMatch()
+        if not running or match~=X.death.match then return "Waiting for match.", "hold" end
+        if tower.IsConverted and tower:IsConverted() then return "Converted. Upgrades paused.", "hold" end
         local side, reason = deathNextUpgrade(tower, record.targets)
         if not side then
             if reason then return reason end
@@ -12388,13 +12479,18 @@ local function deathRestore(record, tower)
 end
 
 local function deathProcess(record)
-    if not S.alive or not X.death.enabled then
-        return "Stopped before placement."
+    if not S.alive or record.generation~=X.death.generation then return "Stopped." end
+    if not X.death.enabled then
+        return "Paused before placement.", "hold"
     end
     if deathBusy() then
         return "Waiting for another job.", "hold"
     end
     if record.bound then return deathRestore(record,record.bound) end
+    local match,running=X.rebuildMatch()
+    if not running or match~=X.death.match then return "Waiting for match.", "hold" end
+    local ready,why,discard=deathPlacementReady(record)
+    if not ready then return why,discard and "cancel" or "hold" end
     local before = {}
     for _, tower in pairs(API.Towers.GetTowers()) do
         before[tower] = true
@@ -12455,7 +12551,24 @@ function X.deathTick(dt)
     if d.elapsed<DEATH_REPLACEMENT.PollInterval then return end
     d.elapsed=0
     if X.sim.enabled then return end
+    local match,running=X.rebuildMatch()
+    local wave=match and match.WaveNumber
+    local rewind=running and type(wave)=="number" and type(d.wave)=="number" and wave<d.wave
+    if (d.match and d.match~=match) or rewind or (d.sell and d.confirmMatch~=match) then
+        d.generation+=1
+        table.clear(d.queue)
+        table.clear(d.tracked)
+        table.clear(d.sales)
+        table.clear(d.candidates)
+        d.sell,d.confirm,d.watched=false,nil,0
+        d.wave=nil
+        deathMsg(rewind and "Wave rolled back. Queue cleared and auto-sell off." or "Match changed. Queue cleared and auto-sell off.")
+    end
+    d.match=match
+    if not running then table.clear(d.candidates) return end
+    if type(wave)=="number" then d.wave=wave end
     X.deathObserve()
+    if X.checkSales() then return end
     if not d.enabled or d.activeJob or deathBusy() then return end
     for i,record in ipairs(d.queue) do
         if os.clock()<record.nextAttempt then continue end
@@ -12465,6 +12578,14 @@ function X.deathTick(dt)
             if record.bound then return true end
             return deathPlacementReady(record)
         end)
+        if not ok then
+            record.errors=(record.errors or 0)+1
+            if record.errors<=3 then
+                record.reason="Waiting for tower data ("..record.errors.."/3)."
+                record.nextAttempt=os.clock()+record.errors
+                continue
+            end
+        else record.errors=nil end
         if not ok or discard then
             table.remove(d.queue,i)
             X.deathResult(record,ok and reason or "Preflight failed. Check tower data.",false)
@@ -12503,6 +12624,8 @@ end
 
 function X.deathCleanup()
     local d=X.death
+    d.sell=false
+    table.clear(d.candidates)
     d.started,d.enabled=false,false
     d.generation+=1
     table.clear(d.queue)
@@ -12534,6 +12657,27 @@ function X.deathCommand(cmd)
     if not d.started then
         if d.activeJob then deathMsg("Waiting for the last request to settle.")
         elseif cmd=="stop" or cmd=="pause" then X.deathStart() end
+        return
+    end
+    if cmd=="sell" then
+        if d.sell then
+            d.sell,d.confirm=false,nil
+            table.clear(d.candidates)
+            deathMsg("Auto-sell off. Sent sales may still finish.")
+            return
+        end
+        local match,running=X.rebuildMatch()
+        if not API.SellTower then deathMsg("Sale service unavailable.") return end
+        if not running or X.sim.enabled or workspace:GetAttribute("IsTutorial") then
+            deathMsg("Requires a running match outside tutorial.") return
+        end
+        if d.confirm~="sell" or os.clock()>d.untilTime or d.confirmMatch~=match then
+            d.confirm,d.untilTime,d.confirmMatch="sell",os.clock()+5,match
+            deathMsg("Permanently sells your converted towers, even temporary conversions. No rebuild. Tap again.")
+            return
+        end
+        d.sell,d.confirm=true,nil
+        deathMsg("Auto-sell on. Suspended during recording, playback and other jobs.")
         return
     end
     if cmd=="pause" then
@@ -14455,6 +14599,11 @@ if RECORDER.Enabled and not INTRO_ONLY then
         return RECORDER.File:gsub("%.[jJ][sS][oO][nN]$","").."_"..R.slot..".json"
     end
     function R.stop(note)
+        if not note and R.state=="recording" then
+            if #R.events==0 then note="No actions captured. Start recording before placing a new tower."
+            elseif type(writefile)~="function" then note=#R.events.." actions in memory. File storage unavailable."
+            else note=#R.events.." actions recorded. Tap Save "..R.slot.." to keep them." end
+        end
         R.epoch+=1
         R.state,R.paused,R.replaying="idle",false,false
         R.confirm=nil
@@ -14696,6 +14845,10 @@ if RECORDER.Enabled and not INTRO_ONLY then
             R.page=math.clamp(R.page+(id=="prev" and -1 or 1),1,math.max(1,math.ceil(#R.events/4)))
             return
         end
+        if id=="save" then
+            if R.state=="recording" then R.status="Tap Stop first, then Save "..R.slot.."." return end
+            if R.state=="idle" and #R.events==0 then R.status="No actions to save. Tap Record, place a new tower, then tap Stop." return end
+        end
         if R.inFlight or R.state~="idle" then R.status="Stop first and wait for pending actions." return end
         if id=="slot" then R.slot=R.slot%3+1 R.status="Selected "..R.path() return end
         if id=="record" or id=="play" then
@@ -14738,7 +14891,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             if type(writefile)~="function" then R.status="Storage unavailable." return end
             local path=R.path()
             local known,exists=pcall(function() return isfile(path) end)
-            if (not known or exists) and not confirm("save","Tap Save again to overwrite slot "..R.slot..".") then return end
+            if (not known or exists) and not confirm("save","Tap Replace to overwrite slot "..R.slot..".") then return end
             R.io=true
             local ok=pcall(function()
                 local raw=HttpService:JSONEncode({v=1,place=game.PlaceId,events=R.events})
@@ -14881,11 +15034,20 @@ connect(RunService.Heartbeat, function(dt)
 
     -- Death replacement shares the existing heartbeat.
     do
-        local deathOK, deathFailure = pcall(X.deathTick, dt)
-        if not deathOK then
-            DEATH_REPLACEMENT.Enabled = false
-            pcall(X.deathCleanup)
-            warn("[TDX] Death replacement turned off after an error: " .. tostring(deathFailure))
+        local d=X.death
+        if not d.retryAt or os.clock()>=d.retryAt then
+            local deathOK, deathFailure = pcall(X.deathTick, dt)
+            if not deathOK then
+                d.sell,d.confirm=false,nil
+                table.clear(d.candidates)
+                d.failures=(d.failures or 0)+1
+                d.retryAt=os.clock()+math.min(5,d.failures)
+                if d.failures>=3 then d.enabled=false end
+                deathMsg(d.enabled and "Read error. Auto-sell off. Retrying." or "Read error. Auto-sell off. Check match and resume.")
+                if d.failures<=3 then warn("[TDX] Rebuild: "..tostring(deathFailure)) end
+            elseif d.elapsed==0 and not X.sim.enabled then
+                d.failures,d.retryAt=0,nil
+            end
         end
     end
 
