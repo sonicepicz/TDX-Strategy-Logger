@@ -72,16 +72,19 @@
 --
 -- Death replacement — anchor "local DEATH_REPLACEMENT ="
 --   Enabled = true      Rebuild owned towers after observed deaths.
---   ShowPanel = true    Small status panel (Pause / Stop).
+--   ShowPanel = true    Show Rebuild in the main navigation.
 --   PathOverrides = {}  Optional forced path targets per tower type.
 --
 -- Match recorder — anchor "local RECORDER ="
 --   Enabled = true          Recorder on/off.
 --   File = "TDXRecording.json"   Save file name (executor workspace).
---   Speed = 1               Playback speed multiplier.
+--   Speed = 1               Initial playback speed. Use Speed for 0.5x, 1x, 1.5x or 2x.
+--   Slot 1 uses File. Slots 2 and 3 append _2 and _3 before the extension.
+--   Rebuild reserve starts at $0 each session. Tap to cycle through $500, $1,000,
+--   $2,500, $5,000 and $10,000. Preview never dispatches recorded actions.
 --   PlaceRetrySeconds = 60  How long a placement waits for cash.
 --   RecordTargeting = true  Also record targeting changes.
---   ShowPanel = true        Small REC/STOP/PLAY/PAUSE/SAVE/LOAD panel.
+--   ShowPanel = true        Show Recorder in the main navigation.
 --
 -- =============================================================================
 -- COMMENTARY — what this script is
@@ -127,10 +130,8 @@
 --     first use. A forward reference to a local declared later is nil at
 --     runtime (this broke v2.0's cash reader). Prefer X.&lt;name&gt; for anything
 --     shared across distant sections.
---   • Two themes (MIDNIGHT / IVORY) build SEPARATE views that share dispatch.
---     A new in-panel button must be added in BOTH view builders (search
---     "v.target, v.targetOutline = button" to see both). Buttons parented to
---     `shell` (like the side Clear marks button) appear in both themes once.
+--   • X.buildWorkspace creates the same navigation for Midnight and Ivory.
+--     Both views share X.page, X.death, X.recorder and one command dispatcher.
 --
 -- Safety contract (do not weaken)
 --   • A request whose outcome is unknown is never re-sent; the code moves to
@@ -157,42 +158,14 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
--- v12.0  (2026-12-20)  — Gemini
---   • Added shared smoothness math helpers in FX: quintic C2 smootherstep (FX.smoother,
---     FX.winSmooth) and an unconditionally stable 2nd-order damped spring solver
---     (FX.springStep) so camera moves, joint poses, and phase blends eliminate velocity
---     and acceleration pops.
---   • Arise cutscene animation & smoothness overhaul:
---     - Upgraded ariseSmooth to a 2nd-order spring-damper with real momentum and follow-through
---       (removed the hard single-frame pose reset on monarch strike).
---     - Enriched monarch and guard poses with layered breathing, anticipation counter-twist,
---       three distinct guard roar stances, torso crawl twist, and impact recoil.
---     - Animated Cathedral of the Eclipse architecture: cloth-wave billowing banners with
---       bay-staggered shockwave whip, traveling violet-to-gold nave light waves across column
---       flutes, lancet windows, and floor studs, pulsing eclipse jewels/spires, staggered
---       floating crown thorns/opals, levitating spinning floor seals, and multi-helix shard vortex.
---     - Upgraded split cloak cloth waves (walk-in trail, hush updraft float, slam flare),
---       greatsword plant resonance tremor, Shadow Sovereign Mantle multi-harmonic feather
---       undulation, and damped 2nd-order spring camera rig with smooth banking and recoil.
---     - Smoothed fallback Arise viewport with quintic camera arcs, guard breathing, and
---       rotating eclipse rays.
---   • Unlimited Void cutscene animation & smoothness overhaul:
---     - Expanded pre-allocated UI element pools so all added layers run with zero runtime
---       allocations; preserved adaptive slow-frame tiering, 24s timing, Reduced Motion, and Skip.
---     - Upgraded 3D caster with 2nd-order spring joint smoothing, damped ViewportFrame camera,
---       richer phase-specific gestures, and rippling phase-lagged afterimage echoes.
---     - Added heartbeat tremor/chromatic rings, micro-lightning crack branches, and drifting
---       shatter fragments in Fracture; living pupil micro-pulses, limbus caustics, and spinning
---       mini-singularity in Six Eyes; dual counter-rotating kanji rings, orbiting plasma sparks,
---       and pre-detonation implosion pinch in Casting.
---     - Added counter-rotating vortex ribbons and radial speed-lines in Star Tunnel; multi-wave
---       tidal shimmer, moon reflection columns, rising sea-mist motes, and twilight shooting stars
---       in Still Sea; Keplerian accretion dust, pulsing relativistic polar jets, harmonic foreground
---       ribbon waves, converging sacred-geometry hush arcs, multi-wave chromatic shockwaves, and
---       floating kanji settle in Cosmos.
---   • Untested in live Roblox Studio / TDX playback — verified statically offline (block,
---     bracket, and scope integrity). Check live frame pacing, spring responsiveness, and
---     visual framing in-game.
+-- v12.0  (2026-12-22)  — Codex
+--   • Moved Death Replacement and Match Recorder into the main panel. Towers, Tools, Rebuild and Recorder share the existing theme selector, collapse control and close button.
+--   • Condensed the tower card and presets. Moved placement, targeting, simulation, activity and recovery into Tools. Midnight, Ivory and Automatic retain the active tab.
+--   • Rebuild keeps the last live levels, removes revived towers from the queue and resumes interrupted upgrades without buying another tower. Added cash reserves, queue controls and recent results.
+--   • Recorder adds three save slots, timeline pages, local preview, adjustable playback speed and pause for recording and playback. Slot 1 retains TDXRecording.json.
+--   • If action capture is unavailable, local observation records newly seen owned towers, upgrade changes and targeting. It cannot capture every action or distinguish rapid changes between samples.
+--   • Added recording validation, overwrite protection, a live playback confirmation and checks for conflicting jobs. A failed or uncertain placement stops playback without a second request.
+--   • Tested in a local Luau simulation. Live match behavior, device layout, saved files and client-specific recording support still need verification.
 --
 -- v11.1  (2026-12-20)  — Codex
 --   • Fixed the Arise startup error path that launched Unlimited Void. Only choosing Unlimited Void can start Domain Expansion.
@@ -497,8 +470,7 @@
 --   • Selected-tower upgrades buy all remaining levels on a side in one request
 --     when affordable (TowerUpgradeRequest), else the largest affordable batch.
 --   • Bulk targeting: several towers per frame, no fixed gap.
---   • "Clear marks" side button on the panel's right edge (also sweeps stray
---     marks left by an older run).
+--   • Clear marks lives in the shared footer and Tools. It also removes stale marks.
 --
 -- Bulk targeting
 --   • Each mode has editable absolute count (#) and percentage (%).
@@ -536,8 +508,8 @@ local BOSS_ENTRANCE = {
 -- unknown network outcomes). Pause while placement/upgrade jobs are busy.
 -- -----------------------------------------------------------------------------
 local DEATH_REPLACEMENT = {
-    Enabled = true,          -- master switch; also Pause/Resume on the mini-panel
-    ShowPanel = true,        -- small floating status panel
+    Enabled = true,          -- master switch for Rebuild
+    ShowPanel = true,        -- show Rebuild tab
     PollInterval = 0.25,
     PlacementRetryDelay = 3,
     PlacementAckTimeout = 12,
@@ -552,6 +524,15 @@ local DEATH_REPLACEMENT = {
 }
 
 -- -----------------------------------------------------------------------------
+local RECORDER = {
+    Enabled = true,
+    File = "TDXRecording.json",   -- saved in the executor's workspace folder
+    Speed = 1,                     -- playback speed (2 = twice as fast)
+    PlaceRetrySeconds = 60,        -- how long a placement waits for cash
+    RecordTargeting = true,        -- also record targeting changes
+    ShowPanel = true,
+}
+
 -- Theme timing (seconds). Automatic alternates MIDNIGHT <-> IVORY.
 -- -----------------------------------------------------------------------------
 local THEME_SETTINGS = {
@@ -2497,122 +2478,6 @@ local function addStatus(v, y, height)
     v.statusText.TextYAlignment = Enum.TextYAlignment.Top
 end
 
-local function constructMidnight()
-    local v = newView("MIDNIGHT")
-    local C = v.C
-    addLighting(v)
-    addMidnightAurora(v)
-    X.addMidnightDepth(v)
-    addHeader(v, 80)
-
-    local glow = rule(v.root, UDim2.fromOffset(16, 0),
-        UDim2.new(1, -32, 0, 2), Color3.new(1, 1, 1))
-    gradient(glow, C.accent, C.secondary)
-
-    local emblem = card(v, v.header, UDim2.fromOffset(16, 18),
-        UDim2.fromOffset(36, 38))
-    label(emblem, "M", UDim2.fromScale(0, 0), UDim2.fromScale(1, 1),
-        22, C.accent, Enum.Font.GothamBold).TextXAlignment =
-        Enum.TextXAlignment.Center
-
-    v.title = label(v.header, "MIDNIGHT", UDim2.fromOffset(63, 13),
-        UDim2.new(1, -68, 0, 25), 18, C.text, Enum.Font.GothamBold)
-    v.title.TextWrapped = false
-    v.title.TextTruncate = Enum.TextTruncate.AtEnd
-    label(v.header, "COMMAND / TDX", UDim2.fromOffset(64, 41),
-        UDim2.new(1, -69, 0, 19), 10, C.accent, Enum.Font.Code)
-
-    local function section(y, number, title, caption)
-        label(v.body, number, UDim2.fromOffset(18, y),
-            UDim2.fromOffset(26, 20), 11, C.accent, Enum.Font.Code)
-        label(v.body, title, UDim2.fromOffset(49, y),
-            UDim2.new(1, -67, 0, 20), 11, C.text, Enum.Font.GothamBold)
-        if caption then
-            label(v.body, caption, UDim2.fromOffset(49, y + 23),
-                UDim2.new(1, -67, 0, 20), 10, C.muted)
-        end
-    end
-
-    section(0, "01", "SELECTED ASSET")
-    local selected = card(v, v.body, UDim2.fromOffset(16, 31),
-        UDim2.new(1, -32, 0, 194))
-    gradient(selected, Color3.fromRGB(24, 43, 69),
-        Color3.fromRGB(12, 22, 39), 35)
-
-    v.ownership = label(selected, "", UDim2.fromOffset(16, 12),
-        UDim2.new(1, -32, 0, 18), 10, C.accent, Enum.Font.Code)
-    v.selected = label(selected, "", UDim2.fromOffset(16, 36),
-        UDim2.new(1, -32, 0, 32), 24, C.text, Enum.Font.GothamBold)
-    v.selected.TextWrapped = false
-    v.selected.TextTruncate = Enum.TextTruncate.AtEnd
-    v.level = label(selected, "", UDim2.fromOffset(16, 74),
-        UDim2.new(1, -32, 0, 18), 11, C.muted, Enum.Font.Code)
-    rule(selected, UDim2.fromOffset(16, 104),
-        UDim2.new(1, -32, 0, 1), C.border, 0.35)
-    addPips(v, selected, 120, 31, 72, 16)
-
-    local resources = card(v, v.body, UDim2.fromOffset(16, 235),
-        UDim2.new(1, -32, 0, 57))
-    rule(resources, UDim2.fromOffset(0, 14),
-        UDim2.fromOffset(2, 29), C.accent)
-    label(resources, "RESOURCES", UDim2.fromOffset(16, 8),
-        UDim2.new(0.43, -16, 0, 18), 10, C.muted, Enum.Font.GothamBold)
-    label(resources, "AVAILABLE CASH", UDim2.fromOffset(16, 29),
-        UDim2.new(0.43, -16, 0, 16), 9, C.muted, Enum.Font.Code)
-    v.cash = label(resources, "$0", UDim2.new(0.43, 0, 0, 0),
-        UDim2.new(0.57, -16, 1, 0), 23, C.text, Enum.Font.Code)
-    v.cash.TextXAlignment = Enum.TextXAlignment.Right
-    v.cash.TextWrapped = false
-    v.cash.TextTruncate = Enum.TextTruncate.AtEnd
-
-    section(310, "02", "BUILD DIRECTIVE", "Secondary path upgrades first.")
-    for i, path in ipairs(PATHS) do
-        local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
-        local object, outline = button(v, v.body, "",
-            UDim2.new(col * 0.5, col == 0 and 16 or 5, 0, 362 + row * 108),
-            UDim2.new(0.5, -21, 0, 98), "path", i)
-        local title = label(object, path.name, UDim2.fromOffset(12, 10),
-            UDim2.new(1, -24, 0, 19), 10, C.muted, Enum.Font.GothamBold)
-        local value = label(object, path.a .. " / " .. path.b,
-            UDim2.fromOffset(12, 31), UDim2.new(1, -50, 0, 32),
-            27, C.text, Enum.Font.Code)
-        local mark = label(object, "", UDim2.new(1, -36, 0, 37),
-            UDim2.fromOffset(26, 18), 9, C.accent, Enum.Font.Code)
-        label(object, path.detail, UDim2.fromOffset(12, 72),
-            UDim2.new(1, -24, 0, 17), 10, C.muted)
-        local rail = rule(object, UDim2.fromOffset(12, 0),
-            UDim2.new(1, -24, 0, 2), C.accent, 1)
-        v.cards[i] = {
-            button = object, outline = outline, title = title,
-            value = value, mark = mark, rail = rail,
-        }
-    end
-
-    section(586, "03", "EXECUTION CONTROL")
-    v.action, v.actionOutline = button(v, v.body, "START UPGRADING",
-        UDim2.fromOffset(16, 617), UDim2.new(1, -32, 0, 56), "start")
-    v.action.BackgroundColor3 = Color3.new(1, 1, 1)
-    v.actionGradient = gradient(v.action, Color3.fromRGB(34, 83, 149),
-        Color3.fromRGB(46, 65, 115), 15)
-    v.cancel = button(v, v.body, "CANCEL", UDim2.fromOffset(16, 683),
-        UDim2.new(0.34, -19, 0, 48), "cancel")
-    v.auto, v.autoOutline = button(v, v.body, "AUTO / OFF",
-        UDim2.new(0.34, 5, 0, 683), UDim2.new(0.66, -21, 0, 48), "auto")
-    label(v.body, "AUTO / NEWLY OBSERVED ASSETS / 12s WINDOW",
-        UDim2.fromOffset(18, 738), UDim2.new(1, -36, 0, 23),
-        9, C.muted, Enum.Font.Code)
-    v.target, v.targetOutline = button(v, v.body, "TARGETING / OFF",
-        UDim2.fromOffset(16, 769), UDim2.new(1, -32, 0, 48), "target")
-    section(835, "04", "COMMAND LOG")
-    addStatus(v, 866, 106)
-    v.body.CanvasSize = UDim2.fromOffset(0, 990)
-
-    v.reflow = function(width)
-        v.title.TextSize = width < 350 and 14 or 18
-    end
-    return v
-end
-
 local function ivorySparkle(v, parent, name, position, duration, delayTime, weight)
     local holder = ivoryFrame(v, parent, {
         Name = name,
@@ -2751,25 +2616,6 @@ local function ivorySelectedFinish(v, selected)
         UDim2.new(1, -9, 0, 105), 2.6, 17, state.selection)
 end
 
-local function ivorySectionDetail(v, y)
-    local line = ivoryFrame(v, v.body, {
-        Name = "IvorySectionSeparator",
-        Position = UDim2.fromOffset(22, y),
-        Size = UDim2.new(1, -44, 0, 1),
-        BackgroundColor3 = Color3.fromRGB(214, 183, 124),
-        BackgroundTransparency = 0.59,
-        ZIndex = 1,
-    })
-    ivoryMake("UIGradient", line, {
-        Transparency = NumberSequence.new({
-            NumberSequenceKeypoint.new(0, 0.05),
-            NumberSequenceKeypoint.new(0.33, 0.45),
-            NumberSequenceKeypoint.new(1, 1),
-        }),
-    })
-end
-
-
 function X.addIvoryDepth(v)
     if v.name ~= "IVORY" then return end
     local air = v.root:FindFirstChild("IvoryAtmosphere")
@@ -2863,195 +2709,230 @@ function X.addIvoryDepth(v)
     end
 end
 
-local function constructIvory()
-    local v = newView("IVORY")
-    local C = v.C
-    v.root.BackgroundColor3 = Color3.fromRGB(245, 243, 238)
-    gradient(v.root, Color3.fromRGB(255, 253, 248),
-        Color3.fromRGB(246, 244, 240), 78)
-    addLighting(v)
-    addIvoryAtmosphere(v)
-    X.addIvoryDepth(v)
-    addHeader(v, 96)
-
-    rule(v.root, UDim2.fromOffset(22, 0),
-        UDim2.fromOffset(58, 2), C.secondary, 0.15)
-    v.kicker = label(v.header, "TDX / CONTROL ATELIER",
-        UDim2.fromOffset(22, 13), UDim2.new(1, -28, 0, 17),
-        9, C.muted, Enum.Font.GothamMedium)
-    v.kicker.TextWrapped = false
-    v.kicker.TextTruncate = Enum.TextTruncate.AtEnd
-    v.title = label(v.header, "Ivory Studio", UDim2.fromOffset(20, 32),
-        UDim2.new(1, -26, 0, 38), 32, C.text, Enum.Font.Bodoni)
-    v.title.TextWrapped = false
-    v.title.TextTruncate = Enum.TextTruncate.AtEnd
-    v.subtitle = label(v.header, "A considered upgrade workspace",
-        UDim2.fromOffset(22, 74), UDim2.new(1, -28, 0, 15),
-        10, C.muted)
-    v.subtitle.TextWrapped = false
-    v.subtitle.TextTruncate = Enum.TextTruncate.AtEnd
-
-    local selected = card(v, v.body, UDim2.fromOffset(18, 0),
-        UDim2.new(1, -36, 0, 218))
-    gradient(selected, Color3.fromRGB(255, 253, 248),
-        Color3.fromRGB(245, 243, 238), 70)
-    ivorySelectedFinish(v, selected)
-    v.ownership = label(selected, "", UDim2.fromOffset(18, 16),
-        UDim2.new(1, -36, 0, 17), 9, C.accent, Enum.Font.GothamBold)
-    v.ownership.TextWrapped = false
-    v.ownership.TextTruncate = Enum.TextTruncate.AtEnd
-    v.selected = label(selected, "", UDim2.fromOffset(17, 39),
-        UDim2.new(1, -34, 0, 39), 29, C.text, Enum.Font.Bodoni)
-    v.selected.TextWrapped = false
-    v.selected.TextTruncate = Enum.TextTruncate.AtEnd
-    v.level = label(selected, "", UDim2.fromOffset(18, 82),
-        UDim2.new(1, -36, 0, 20), 12, C.muted)
-    rule(selected, UDim2.fromOffset(18, 115),
-        UDim2.new(1, -36, 0, 1), C.border, 0.25)
-    addPips(v, selected, 132, 24, 90, 10)
-
-    label(selected, "AVAILABLE CASH", UDim2.fromOffset(18, 184),
-        UDim2.new(0.45, -18, 0, 18), 9, C.muted)
-    v.cash = label(selected, "$0", UDim2.new(0.45, 0, 0, 178),
-        UDim2.new(0.55, -18, 0, 28), 20, C.accent,
-        Enum.Font.GothamMedium)
-    v.cash.TextXAlignment = Enum.TextXAlignment.Right
-    v.cash.TextWrapped = false
-    v.cash.TextTruncate = Enum.TextTruncate.AtEnd
-
-    label(v.body, "01", UDim2.fromOffset(22, 237),
-        UDim2.fromOffset(27, 23), 11, C.secondary)
-    label(v.body, "Build library", UDim2.fromOffset(55, 232),
-        UDim2.new(1, -78, 0, 32), 25, C.text, Enum.Font.Bodoni)
-    label(v.body, "Choose a destination. Secondary path upgrades first.",
-        UDim2.fromOffset(22, 269), UDim2.new(1, -44, 0, 30), 11, C.muted)
-
-    for i, path in ipairs(PATHS) do
-        local object, outline = button(v, v.body, "",
-            UDim2.fromOffset(18, 310 + (i - 1) * 68),
-            UDim2.new(1, -36, 0, 60), "path", i)
-        local rail = rule(object, UDim2.fromOffset(0, 17),
-            UDim2.fromOffset(3, 26), C.secondary, 0.8)
-        corner(rail, 2)
-        local number = label(object, string.format("%02d", i),
-            UDim2.fromOffset(14, 18), UDim2.fromOffset(25, 22),
-            10, C.muted)
-        local title = label(object, path.detail,
-            UDim2.fromOffset(49, 9), UDim2.new(1, -173, 0, 23),
-            13, C.text, Enum.Font.GothamMedium)
-        title.TextWrapped = false
-        title.TextTruncate = Enum.TextTruncate.AtEnd
-        local subtitle = label(object,
-            path.a > path.b and "TOP-FOCUSED PRESET" or "BOTTOM-FOCUSED PRESET",
-            UDim2.fromOffset(49, 34), UDim2.new(1, -173, 0, 15),
-            8, C.muted)
-        subtitle.TextWrapped = false
-        subtitle.TextTruncate = Enum.TextTruncate.AtEnd
-        local value = label(object, path.a .. " / " .. path.b,
-            UDim2.new(1, -119, 0, 14), UDim2.fromOffset(65, 30),
-            25, C.text, Enum.Font.Bodoni)
-        value.TextXAlignment = Enum.TextXAlignment.Center
-        local mark = label(object, "", UDim2.new(1, -48, 0, 21),
-            UDim2.fromOffset(35, 18), 8, C.accent, Enum.Font.GothamBold)
-        mark.TextXAlignment = Enum.TextXAlignment.Center
-
-        v.cards[i] = {
-            button = object, outline = outline, rail = rail,
-            number = number, title = title, subtitle = subtitle,
-            value = value, mark = mark,
-        }
-
-        local selectionLight = ivoryValue(v, "PresetPearl" .. i, 0)
-        v.cards[i].ivorySelection = selectionLight
-        v.cards[i].ivoryWasSelected = false
-
-        ivoryShimmer(
-            v, object, "PresetGlassReflection",
-            12 + i * 1.7,
-            14 + i * 2.3,
-            0.68,
-            selectionLight
-        )
+-- One navigation state, two synchronized skins. Each page keeps its scroll position.
+X.page="towers"
+do
+    local px,dim=UDim2.fromOffset,UDim2.new
+    local bold,medium=Enum.Font.GothamBold,Enum.Font.GothamMedium
+    local function span(y,h,pad)
+        pad=pad or 16
+        return px(pad,y),dim(1,-2*pad,0,h)
+    end
+    local function cell(i,n,y,h,pad)
+        local p=pad or 16
+        local gap=8
+        local w=(2*p+gap*(n-1))/n
+        return dim((i-1)/n,p+(i-1)*(gap-w),0,y),dim(1/n,-w,0,h)
+    end
+    local function line(parent,text,x,y,offset,h,size,color,font)
+        local l=label(parent,text,px(x,y),dim(1,-offset,0,h),size,color,font or medium)
+        l.TextWrapped=false
+        l.TextTruncate=Enum.TextTruncate.AtEnd
+        return l
+    end
+    local function tile(v,parent,y,h)
+        local pos,size=span(y,h)
+        return card(v,parent,pos,size)
+    end
+    local function heading(v,parent,y,text)
+        return line(parent,string.upper(text),18,y,36,22,10,v.C.accent,bold)
+    end
+    local function action(v,parent,y,i,n,title,cmd,arg)
+        local pos,size=cell(i,n,y,44)
+        local b=button(v,parent,title,pos,size,cmd,arg)
+        b.TextSize=12
+        b.Name=cmd.."_"..tostring(arg or i)
+        return b
+    end
+    local function primary(v,b)
+        local dark=v.name=="MIDNIGHT"
+        b.BackgroundTransparency=0
+        b.BackgroundColor3=Color3.new(1,1,1)
+        b.TextColor3=Color3.new(1,1,1)
+        b.Font=bold
+        return gradient(b,dark and Color3.fromRGB(37,95,173) or Color3.fromRGB(44,82,67),
+            dark and Color3.fromRGB(72,74,167) or Color3.fromRGB(69,104,82),12)
+    end
+    local function page(v,key,height)
+        local p=make("ScrollingFrame",v.root,{
+            Name=key,Position=v.body.Position,Size=v.body.Size,CanvasSize=px(0,height),
+            ScrollBarThickness=4,ScrollBarImageColor3=v.C.accent,ScrollBarImageTransparency=.25,
+            ScrollingDirection=Enum.ScrollingDirection.Y,ElasticBehavior=Enum.ElasticBehavior.WhenScrollable,
+            BackgroundTransparency=1,BorderSizePixel=0,Visible=false,ZIndex=3,
+        })
+        v.pages[key]=p
+        return p
+    end
+    local function summary(v,parent,title,labels)
+        local c=v.C
+        local box=tile(v,parent,3,166)
+        local ui={stats={},buttons={}}
+        local dark=v.name=="MIDNIGHT"
+        local h=line(box,title,14,10,28,26,dark and 16 or 21,c.text,dark and bold or Enum.Font.Bodoni)
+        ui.state=line(box,"",14,39,28,16,10,c.accent,bold)
+        for i,name in ipairs(labels) do
+            local pos,size=cell(i,3,62,26,14)
+            ui.stats[i]=label(box,"",pos,size,18,c.text,Enum.Font.Code)
+            local xy,wh=cell(i,3,88,16,14)
+            label(box,name,xy,wh,9,c.muted,bold)
+        end
+        local track=rule(box,px(14,111),dim(1,-28,0,4),c.empty)
+        corner(track,3)
+        ui.fill=rule(track,px(0,0),UDim2.fromScale(0,1),c.green)
+        corner(ui.fill,3)
+        ui.msg=label(box,"",px(14,121),dim(1,-28,0,38),11,c.muted,medium)
+        ui.msg.TextTruncate=Enum.TextTruncate.AtEnd
+        return ui
+    end
+    local function rows(v,p,y,count)
+        local box=tile(v,p,y,count*36+12)
+        local list={}
+        for i=1,count do
+            local top=6+(i-1)*36
+            local row=line(box,"",14,top,28,36,12,v.C.text,medium)
+            list[i]=row
+            if i>1 then rule(box,px(14,top),dim(1,-28,0,1),v.C.border,.52) end
+        end
+        return list
     end
 
-    label(v.body, "02", UDim2.fromOffset(22, 591),
-        UDim2.fromOffset(27, 23), 11, C.secondary)
-    label(v.body, "Execution", UDim2.fromOffset(55, 586),
-        UDim2.new(1, -78, 0, 32), 25, C.text, Enum.Font.Bodoni)
-
-    v.action, v.actionOutline = button(v, v.body, "Begin upgrade",
-        UDim2.fromOffset(18, 630), UDim2.new(1, -36, 0, 58), "start")
-    v.action.BackgroundColor3 = Color3.new(1, 1, 1)
-    v.action.TextColor3 = Color3.fromRGB(255, 251, 240)
-    v.action.TextSize = 15
-    v.actionGradient = gradient(v.action, Color3.fromRGB(48, 76, 56),
-        Color3.fromRGB(81, 111, 80), 15)
-    v.auto, v.autoOutline = button(v, v.body, "Auto / Off",
-        UDim2.fromOffset(18, 700), UDim2.new(0.5, -24, 0, 54), "auto")
-    v.target, v.targetOutline = button(v, v.body, "Targeting / Off",
-        UDim2.new(0.5, 6, 0, 700), UDim2.new(0.5, -24, 0, 54), "target")
-    v.cancel = button(v, v.body, "Cancel",
-        UDim2.fromOffset(18, 766), UDim2.new(1, -36, 0, 48), "cancel")
-    addStatus(v, 830, 105)
-
-    -- Existing section numbers and headings remain unchanged.
-    ivorySectionDetail(v, 303)
-    ivorySectionDetail(v, 622)
-
-    -- Important-panel reflection, deliberately less frequent than selection.
-    ivoryShimmer(v, v.statusCard, "StatusGlassReflection",
-        13, 23, 0.74)
-
-    -- One background accent in the header's open right-side gutter.
-    ivorySparkle(v, v.root, "HeaderPearlSparkle",
-        UDim2.new(1, -12, 0, 84), 3.1, 29)
-
-    v.autoNote = label(v.body,
-        "AUTO / Select a newly observed owned tower within 12 seconds.",
-        UDim2.fromOffset(22, 950), UDim2.new(1, -44, 0, 32),
-        10, C.muted)
-
-    v.reflow = function(width)
-        local narrow = width < 370
-        v.title.TextSize = narrow and 27 or 32
-        v.kicker.TextSize = narrow and 8 or 9
-        v.subtitle.Visible = width >= 320
-        v.selected.TextSize = narrow and 26 or 29
-
-        for _, item in ipairs(v.cards) do
-            item.number.Visible = not narrow
-            local left = narrow and 15 or 49
-            item.title.Position = UDim2.fromOffset(left, 9)
-            item.title.Size = UDim2.new(1, -(left + 124), 0, 23)
-            item.subtitle.Position = UDim2.fromOffset(left, 34)
-            item.subtitle.Size = UDim2.new(1, -(left + 124), 0, 15)
-        end
-
-        if narrow then
-            v.auto.Position = UDim2.fromOffset(18, 700)
-            v.auto.Size = UDim2.new(1, -36, 0, 48)
-            v.target.Position = UDim2.fromOffset(18, 758)
-            v.target.Size = UDim2.new(1, -36, 0, 48)
-            v.cancel.Position = UDim2.fromOffset(18, 818)
-            v.statusCard.Position = UDim2.fromOffset(18, 882)
-            v.autoNote.Position = UDim2.fromOffset(22, 1002)
-            v.body.CanvasSize = UDim2.fromOffset(0, 1048)
+    function X.buildWorkspace(name)
+        local v=newView(name)
+        local dark=name=="MIDNIGHT"
+        local c=v.C
+        addLighting(v)
+        if dark then
+            addMidnightAurora(v)
+            X.addMidnightDepth(v)
         else
-            v.auto.Position = UDim2.fromOffset(18, 700)
-            v.auto.Size = UDim2.new(0.5, -24, 0, 54)
-            v.target.Position = UDim2.new(0.5, 6, 0, 700)
-            v.target.Size = UDim2.new(0.5, -24, 0, 54)
-            v.cancel.Position = UDim2.fromOffset(18, 766)
-            v.statusCard.Position = UDim2.fromOffset(18, 830)
-            v.autoNote.Position = UDim2.fromOffset(22, 950)
-            v.body.CanvasSize = UDim2.fromOffset(0, 996)
+            addIvoryAtmosphere(v)
+            X.addIvoryDepth(v)
         end
-    end
-    return v
-end
+        addHeader(v,64)
+        v.collapse.Position=dim(1,-106,0,10)
+        v.close.Position=dim(1,-56,0,10)
+        v.collapse.TextSize=18
+        v.close.TextSize=15
+        local mark=card(v,v.header,px(16,14),px(36,36),c.selected)
+        for i,h in ipairs({10,21,15}) do
+            corner(rule(mark,px(6*i+2,28-h),px(4,h),i==2 and c.accent or c.secondary),2)
+        end
+        v.title=line(v.header,dark and "Midnight" or "Ivory Studio",63,7,66,27,dark and 19 or 23,
+            c.text,dark and bold or Enum.Font.Bodoni)
+        v.cash=line(v.header,"",63,34,66,19,13,c.green,Enum.Font.Code)
+        v.body.Name="towers"
+        v.body.Position=px(0,125)
+        v.body.Size=dim(1,0,1,-175)
+        rule(v.root,dim(0,16,1,-49),dim(1,-32,0,1),c.border,.43)
+        v.clear=button(v,v.root,"Clear marks",dim(1,-106,1,-43),px(94,37),"targetClearMarks")
+        v.clear.TextSize=11
+        v.footer.Position=dim(0,16,1,-46)
+        v.footer.Size=dim(1,-130,0,42)
+        v.footer.TextWrapped=true
+        v.body.CanvasSize=px(0,620)
+        v.footer.TextSize=10
+        v.footer.TextXAlignment=Enum.TextXAlignment.Left
+        v.pages={towers=v.body}
+        v.tabs={}
+        local names={{"towers","Towers"},{"tools","Tools"}}
+        page(v,"tools",0)
+        if DEATH_REPLACEMENT.ShowPanel then table.insert(names,{"rebuild","Rebuild"}) end
+        if RECORDER.ShowPanel then table.insert(names,{"recorder","Recorder"}) end
+        for i,t in ipairs(names) do
+            local pos,size=cell(i,#names,71,43,12)
+            local obj,edge=button(v,v.root,t[2],pos,size,"page",t[1])
+            obj.Name=t[1].."Tab"
+            obj.TextWrapped=false
+            local bar=rule(obj,dim(.5,-12,1,-4),px(24,2),c.accent)
+            v.tabs[t[1]]={obj=obj,edge=edge,bar=bar}
+        end
 
-constructMidnight()
-constructIvory()
+        local p=v.body
+        local box=tile(v,p,3,139)
+        if not dark then ivorySelectedFinish(v,box) end
+        v.ownership=line(box,"",16,9,32,18,10,c.accent,bold)
+        v.selected=line(box,"",16,28,32,30,dark and 21 or 25,c.text,dark and bold or Enum.Font.Bodoni)
+        v.level=line(box,"",16,58,32,17,11,c.muted,medium)
+        addPips(v,box,87,23,72,10)
+        heading(v,p,155,"Upgrade preset")
+        for i,path in ipairs(PATHS) do
+            local pos,size=cell((i-1)%2+1,2,183+math.floor((i-1)/2)*72,64)
+            local b,outline=button(v,p,"",pos,size,"path",i)
+            local item={button=b,outline=outline}
+            item.title=line(b,path.detail,12,6,24,19,11,c.text,medium)
+            item.value=line(b,path.a.." / "..path.b,12,26,52,30,21,c.text,Enum.Font.Code)
+            item.mark=label(b,"",dim(1,-40,0,30),px(34,21),10,c.accent,bold)
+            item.mark.TextXAlignment=Enum.TextXAlignment.Center
+            item.rail=rule(b,px(0,14),px(3,36),c.accent)
+            corner(item.rail,2)
+            v.cards[i]=item
+        end
+        v.action,v.actionOutline=button(v,p,"Start",px(16,331),dim(.68,-20,0,48),"start")
+        v.actionGradient=primary(v,v.action)
+        v.cancel=button(v,p,"Cancel",dim(.68,4,0,331),dim(.32,-20,0,48),"cancel")
+        v.auto,v.autoOutline=button(v,p,"Auto",px(16,389),dim(.41,-20,0,44),"auto")
+        v.target,v.targetOutline=button(v,p,"Targeting",dim(.41,4,0,389),dim(.59,-20,0,44),"target")
+        addStatus(v,446,105)
+        v.autoNote=label(p,"Auto watches newly placed towers for 12 seconds. Find placement and bulk targeting in Tools.",
+            px(18,560),dim(1,-36,0,47),11,c.muted)
+        v.reflow=function(width)
+            local small=width<350
+            v.narrow=small
+            v.title.TextSize=small and (dark and 16 or 19) or (dark and 19 or 23)
+            v.target.TextSize=small and 10 or 12
+            v.action.TextSize=small and 11 or 13
+            v.cash.TextSize=small and 12 or 13
+            for _,t in pairs(v.tabs) do t.obj.TextSize=small and 10 or 12 end
+        end
+        if DEATH_REPLACEMENT.ShowPanel then
+            p=page(v,"rebuild",660)
+            local d=summary(v,p,"Death replacement",{"WATCHED","WAITING","RESTORED"})
+            v.rebuild=d
+            d.pause=action(v,p,181,1,2,"Pause","death","pause")
+            primary(v,d.pause)
+            d.stop=action(v,p,181,2,2,"Stop","death","stop")
+            d.reserve=action(v,p,234,1,1,"","death","reserve")
+            heading(v,p,286,"Replacement queue")
+            d.rows=rows(v,p,310,3)
+            d.skip=action(v,p,439,1,2,"Skip next","death","skip")
+            d.clear=action(v,p,439,2,2,"Clear waiting","death","clear")
+            heading(v,p,494,"Recent results")
+            d.log=rows(v,p,518,2)
+            d.hint=label(p,"Pause keeps the queue. Stop clears it. Pending requests can still finish.",
+                px(18,610),dim(1,-36,0,36),10,c.muted)
+
+        end
+        if RECORDER.ShowPanel then
+            p=page(v,"recorder",664)
+            local r=summary(v,p,"Match recorder",{"TIME","ACTIONS","SPEED"})
+            v.rec=r
+            local function key(y,i,n,title,id)
+                local obj=action(v,p,y,i,n,title,"rec",id)
+                r.buttons[id]=obj
+                return obj
+            end
+            r.highlight=primary(v,key(181,1,3,"Record","record"))
+            key(181,2,3,"Pause","pause")
+            key(181,3,3,"Stop","stop")
+            key(234,1,3,"Play","play")
+            key(234,2,3,"Preview","preview")
+            key(234,3,3,"Speed","speed")
+            heading(v,p,285,"Recording library")
+            key(312,1,3,"Slot 1","slot")
+            key(312,2,3,"Save","save")
+            key(312,3,3,"Load","load")
+            r.file=line(p,"",18,359,36,21,11,c.muted,Enum.Font.Code)
+            r.timeline=heading(v,p,380,"Action timeline")
+            r.rows=rows(v,p,405,4)
+            key(568,1,2,"Previous","prev")
+            key(568,2,2,"Next","next")
+            label(p,"Preview runs the timeline locally. Play sends live actions.",px(18,620),dim(1,-36,0,32),10,c.muted)
+        end
+        return v
+    end
+end
+X.buildWorkspace("MIDNIGHT")
+X.buildWorkspace("IVORY")
 
 local EXTHEADER = 54
 local EXTINNER = 12
@@ -3080,9 +2961,8 @@ function X.layoutExtension(v, animate)
         end
     end
     local total = math.max(0, y - 10)
-    local base = v.extensionBase or v.body.CanvasSize.Y.Offset
-    set(v.extension, "Size", UDim2.new(1, -36, 0, total))
-    set(v.body, "CanvasSize", UDim2.fromOffset(0, base + 8 + total + 24))
+    set(v.extension,"Size",UDim2.new(1,-36,0,total))
+    set(v.pages.tools,"CanvasSize",UDim2.fromOffset(0,total+28))
 end
 
 function X.refreshExtensionBadges(v)
@@ -3104,7 +2984,7 @@ function X.buildExtensionUI(v)
     local INNER = EXTINNER
     local mono = mid and Enum.Font.Code or Enum.Font.GothamMedium
 
-    local panel = make("Frame", v.body, {
+    local panel = make("Frame", v.pages.tools, {
         Name = "Extension",
         Position = UDim2.fromOffset(18, 0),
         Size = UDim2.new(1, -36, 0, 0),
@@ -3277,7 +3157,7 @@ function X.buildExtensionUI(v)
     v.targetSplitHeader = label(c, "TARGETING MIX  /  100% TOTAL",
         fullPos(y), fullSize(18), 10, C.accent, Enum.Font.GothamBold)
     y = take(tgt, 14, 10)
-    caption(c, "Type a tower count (#) or a share (%). Either one updates the mix.",
+    caption(c, "Enter a count on the left or a share (%) on the right.",
         fullPos(y), fullSize(14))
 
     local modeColors = {
@@ -3304,16 +3184,12 @@ function X.buildExtensionUI(v)
 
     v.targetSplitBoxes = {}
     v.targetSplitCountBoxes = {}
-    local gridTop = y
+    local gridTop = tgt.y
     local order = {"Strongest", "Random", "First", "Last", "Weakest"}
     for index, mode in ipairs(order) do
-        local row = math.floor((index - 1) / 2)
-        local column = (index - 1) % 2
-        local solo = index == #order
-        local cellY = gridTop + row * 48
+        local cellY = gridTop + (index - 1) * 52
         local cell = make("Frame", c, {
-            Position = solo and fullPos(cellY) or (column == 0 and leftPos(cellY) or rightPos(cellY)),
-            Size = solo and fullSize(40) or halfSize(40),
+            Position = fullPos(cellY), Size = fullSize(44),
             BackgroundColor3 = C.surface,
             BackgroundTransparency = mid and 0.24 or 0.30,
             BorderSizePixel = 0, ZIndex = 3,
@@ -3325,14 +3201,14 @@ function X.buildExtensionUI(v)
             modeColors[mode] or C.accent)
         corner(dot, 3)
         local nameLbl = label(cell, string.upper(mode), UDim2.fromOffset(20, 0),
-            UDim2.new(0.40, -20, 1, 0), 8, C.text, Enum.Font.GothamBold)
+            UDim2.new(0.40, -20, 1, 0), 10, C.text, Enum.Font.GothamBold)
         nameLbl.TextWrapped = false
         nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
         local countBox = field(cell, UDim2.new(0.40, 0, 0, 6),
-            UDim2.new(0.28, -4, 0, 28), "0", "#", 12, C.green)
+            UDim2.new(0.28, -4, 0, 32), "0", "#", 12, C.green)
         local pctBox = field(cell, UDim2.new(0.68, 0, 0, 6),
-            UDim2.new(0.24, -2, 0, 28),
+            UDim2.new(0.24, -2, 0, 32),
             tostring(X.targeting.allocations[mode] or 0), "0", 11)
         label(cell, "%", UDim2.new(0.92, 0, 0, 0), UDim2.new(0.08, -2, 1, 0),
             8, C.muted, Enum.Font.Code).TextXAlignment = Enum.TextXAlignment.Center
@@ -3388,7 +3264,7 @@ function X.buildExtensionUI(v)
             X.scanTargetingInventory(true)
         end)
     end
-    tgt.y = gridTop + 3 * 48 + 4
+    tgt.y = gridTop + #order * 52 + 4
 
     y = take(tgt, 8, 6)
     v.targetMixBar = make("Frame", c, {
@@ -3537,19 +3413,8 @@ function X.buildExtensionUI(v)
         scrim.Visible = v.recoveryPanel.Visible
     end)
 
-    -- REFLOW
-    local originalReflow = v.reflow
-    local fixedBase = v.body.CanvasSize.Y.Offset
-    v.reflow = function(width)
-        v.body.CanvasSize = UDim2.fromOffset(0, fixedBase)
-        originalReflow(width)
-        v.extensionBase = v.body.CanvasSize.Y.Offset
-        set(panel, "Position", UDim2.fromOffset(18, v.extensionBase + 8))
-        X.layoutExtension(v, false)
-    end
-    v.extensionBase = fixedBase
-    set(panel, "Position", UDim2.fromOffset(18, fixedBase + 8))
-    X.layoutExtension(v, false)
+    panel.Position=UDim2.fromOffset(18,3)
+    X.layoutExtension(v,false)
 end
 
 X.buildExtensionUI(views.MIDNIGHT)
@@ -5383,6 +5248,125 @@ function X.renderExtension(v)
     end
 end
 
+function X.refreshWorkspace(v)
+    local c,d,r=v.C,X.death,X.recorder
+    local key=X.page
+    for name,p in pairs(v.pages) do
+        local active=name==key
+        set(p,"Visible",active)
+        local tab=v.tabs[name]
+        set(tab.obj,"TextColor3",active and c.accent or c.muted)
+        set(tab.obj,"BackgroundColor3",active and c.selected or c.surface)
+        set(tab.obj,"BackgroundTransparency",active and .04 or .56)
+        set(tab.edge,"Color",active and c.accent or c.border)
+        set(tab.bar,"Visible",active)
+    end
+    local function text(obj,val) set(obj,"Text",tostring(val)) end
+    local function paint(ui,mode,info,progress,values)
+        text(ui.state,mode)
+        text(ui.msg,info)
+        set(ui.fill,"Size",UDim2.fromScale(math.clamp(progress,0,1),1))
+        for i,x in ipairs(values) do text(ui.stats[i],x) end
+    end
+    local function clock(t)
+        return string.format("%02d:%02d",math.floor(t/60),math.floor(t%60))
+    end
+    local function allow(obj,ok)
+        set(obj,"Active",ok)
+        set(obj,"Selectable",ok)
+        set(obj,"TextTransparency",ok and 0 or .48)
+        set(obj,"Interactable",ok)
+    end
+    if d and v.rebuild then
+        local ui=v.rebuild
+        local n=#d.queue
+        local held=r and (r.state=="playing" or r.inFlight)
+        local status=not DEATH_REPLACEMENT.Enabled and "DISABLED" or not d.started and "STOPPED"
+            or not d.enabled and "PAUSED" or X.sim.enabled and "SIMULATION" or held and "PLAYBACK HOLD"
+            or d.activeJob and "RESTORING" or n>0 and "QUEUED" or "WATCHING"
+        local pending=n+(d.activeJob and 1 or 0)
+        local all=pending+d.restored+d.skipped
+        if d.confirm and os.clock()>d.untilTime then d.confirm=nil d.status="Confirmation expired. No changes made." end
+        local info=d.status
+        if d.confirm then info=d.status
+        elseif held and d.started then info="Playback has priority. Rebuild purchases will resume afterwards."
+        elseif d.activeJob and d.enabled then info=tostring(d.activeJob.type).."  ·  "..d.status
+        elseif d.started and n>0 and d.enabled and d.queue[1].reason then info=d.queue[1].reason end
+        paint(ui,status,info,all>0 and d.restored/all or 0,{d.watched,n,d.restored})
+        text(ui.pause,d.enabled and "Pause" or "Resume")
+        text(ui.stop,d.confirm=="stop" and "Confirm stop" or d.started and "Stop" or "Start")
+        text(ui.clear,d.confirm=="clear" and "Confirm clear" or "Clear waiting")
+        text(ui.reserve,"Keep "..money(d.reserve).." in reserve  ›")
+        allow(ui.pause,d.started)
+        allow(ui.stop,DEATH_REPLACEMENT.Enabled and (d.started or not d.activeJob))
+        allow(ui.skip,n>0)
+        allow(ui.clear,n>0)
+        for i,row in ipairs(ui.rows) do
+            local item=d.queue[i]
+            local str=item and string.format("%02d   %s   %d–%d   ·   %s",i,tostring(item.type),item.targets[1],item.targets[2],
+                item.bound and "Upgrades" or "Rebuild") or (i==1 and "No towers waiting" or "")
+            if i==3 and n>3 then str="+"..(n-2).." more waiting" end
+            text(row,str)
+        end
+        for i,row in ipairs(ui.log) do text(row,d.log[i] or (i==1 and "No restorations yet" or "")) end
+    end
+    if v.rec then
+        local ui=v.rec
+        if r then
+            local count=#r.events
+            local total=count>0 and r.events[count].t or 0
+            local idle=r.state=="idle" and not r.inFlight and not r.io
+            local mode=r.paused and "PAUSED" or string.upper(r.state)
+            local title=mode.."   /   "..r.source
+            set(ui.highlight,"Enabled",idle)
+            set(ui.buttons.record,"BackgroundColor3",idle and Color3.new(1,1,1) or c.surface2)
+            set(ui.buttons.record,"TextColor3",idle and Color3.new(1,1,1) or c.text)
+            set(ui.buttons.stop,"TextColor3",idle and c.muted or c.danger)
+            set(ui.buttons.pause,"TextColor3",idle and c.muted or c.accent)
+            set(ui.state,"TextColor3",r.state=="recording" and c.danger or c.accent)
+            local confirm=r.confirm and os.clock()<=r.untilTime
+            if r.confirm and not confirm then
+                r.confirm=nil
+                r.status="Confirmation expired. No changes made."
+            end
+            paint(ui,title,r.status,count==0 and 0 or r.index/count,
+                {clock(r.time),count,string.format("%gx",r.speed)})
+            text(ui.buttons.pause,r.paused and "Resume" or "Pause")
+            text(ui.buttons.slot,"Slot "..r.slot)
+            text(ui.buttons.play,confirm and r.confirm=="play" and "Confirm" or "Play")
+            text(ui.file,(r.dirty and "Unsaved  ·  " or r.origin and r.origin~=r.slot and ("From "..r.origin.."  ·  ") or "")..r.path())
+            local pages=math.max(1,math.ceil(count/4))
+            text(ui.timeline,string.format("TIMELINE    %s    ·    %d / %d",clock(total),r.page,pages))
+            for i,row in ipairs(ui.rows) do
+                local j=(r.page-1)*4+i
+                local e=r.events[j]
+                local desc=e and (clock(e.t).."    "..r.names[e.k]..(e.s and "  #"..e.s or "")
+                    ..(e.failed and "  ·  skipped" or e.k=="place" and "  ·  "..tostring(e.a[2]) or "")) or
+                    (i==1 and "Record or load your first take" or "")
+                text(row,desc)
+                set(row,"TextColor3",j==r.index and c.accent or c.text)
+            end
+            for id,obj in pairs(ui.buttons) do
+                local ok=idle
+                if id=="pause" or id=="stop" then ok=r.state~="idle"
+                elseif id=="prev" then ok=r.page>1
+                elseif id=="next" then ok=r.page<pages
+                elseif id=="speed" then ok=r.state~="recording"
+                elseif id=="preview" or id=="save" or id=="play" then ok=idle and count>0 end
+                allow(obj,ok)
+            end
+        else
+            paint(ui,"DISABLED","Recorder disabled in settings.",0,{0,0,"–"})
+            for _,obj in pairs(ui.buttons) do allow(obj,false) end
+        end
+    end
+    if not S.faulted and not S.closing and not X.sim.enabled and not S.uncertain then
+        local left=d and d.started and (d.enabled and ("Rebuild  ·  "..#d.queue.." waiting") or "Rebuild paused") or "Rebuild off"
+        local right=r and ((r.paused and "PAUSED" or string.upper(r.state)).."  "..clock(r.time)) or "Recorder off"
+        text(v.footer,left.."\n"..right)
+    end
+end
+
 local function renderView(v)
     local C, D = v.C, S.display
     local dark = v.name == "MIDNIGHT"
@@ -5398,13 +5382,13 @@ local function renderView(v)
         or (dark and "Select a tower" or "Choose a tower"))
     set(v.ownership, "Text", D.selected
         and (D.owned
-            and (dark and "SELECTION / YOUR TOWER" or "YOUR WORKSPACE / OWNED TOWER")
+            and ("YOUR TOWER")
             or (dark and "SELECTION / NOT OWNED" or "VIEW ONLY / NOT YOUR TOWER"))
-        or (dark and "SELECTION / IDLE" or "YOUR WORKSPACE / NO SELECTION"))
+        or "TOWER SELECTION")
     set(v.ownership, "TextColor3", D.selected and not D.owned and C.danger or C.accent)
     set(v.level, "Text", string.format(
         dark and "TOP %d  /  BOTTOM %d" or "Top %d  /  Bottom %d", D.a, D.b))
-    set(v.cash, "Text", money(D.cash))
+    set(v.cash, "Text", money(D.cash)..(v.narrow and "" or "  available"))
 
     if not dark and v.ivory and v.ivory.selection then
         local present = D.selected == true
@@ -5515,6 +5499,7 @@ local function renderView(v)
     set(v.footer, "TextColor3", (S.bad or S.faulted) and C.danger or C.muted)
 
     X.renderExtension(v)
+    X.refreshWorkspace(v)
 
     -- Keep simulation unmistakable even when diagnostics are off-screen.
     if X.sim.enabled then
@@ -5639,7 +5624,7 @@ local function destroyTransition()
     if tr and tr.layer then tr.layer:Destroy() end
     for name, v in pairs(views) do
         v.root.Visible = name == T.current
-        v.body.ScrollingEnabled = true
+        for _,p in pairs(v.pages) do p.ScrollingEnabled=true end
     end
 end
 
@@ -5941,11 +5926,19 @@ local function beginTransition(destination)
     local incoming = views[destination]
     local outgoing = views[T.current]
     incoming.root.Visible = true
+    local oldPage,newPage=outgoing.pages[X.page],incoming.pages[X.page]
+    if oldPage and newPage then
+        if X.page=="tools" then
+            for i,section in ipairs(outgoing.sections) do incoming.sections[i].open=section.open end
+            X.layoutExtension(incoming,false)
+        end
+        newPage.CanvasPosition=oldPage.CanvasPosition
+    end
     incoming.root.ZIndex = 1
     outgoing.root.Visible = true
     outgoing.root.ZIndex = 2
 
-    for _, v in pairs(views) do v.body.ScrollingEnabled = false end
+    for _,v in pairs(views) do for _,p in pairs(v.pages) do p.ScrollingEnabled=false end end
 
     local originY = incoming.root.AbsolutePosition.Y
 
@@ -6236,33 +6229,6 @@ connect(X.restoreButton.InputBegan, function(input)
     end
 end)
 
--- Side button: clears targeting / cycle highlights from anywhere.
-X.sideClearMarks = make("TextButton", shell, {
-    Name = "SideClearMarks",
-    AnchorPoint = Vector2.new(0, 0),
-    Position = UDim2.new(1, 8, 0, 64),
-    Size = UDim2.fromOffset(46, 108),
-    BackgroundColor3 = palettes[T.current].surface,
-    BackgroundTransparency = 0.12,
-    BorderSizePixel = 0,
-    Text = "Clear\nmarks",
-    TextColor3 = palettes[T.current].text,
-    TextSize = 11,
-    TextWrapped = true,
-    Font = Enum.Font.GothamBold,
-    AutoButtonColor = true,
-    Active = true,
-    ZIndex = 40,
-})
-corner(X.sideClearMarks, 10)
-X.sideClearOutline = stroke(X.sideClearMarks, palettes[T.current].border, 0.2)
-
-connect(X.sideClearMarks.Activated, function()
-    if not S.alive then return end
-    pcall(X.handleCommand, "targetClearMarks")
-    pcall(render)
-end)
-
 connect(X.restoreButton.Activated, function()
     if S.alive and S.collapsed and not X.compactMoved then
         dispatch("collapse")
@@ -6306,11 +6272,6 @@ fit = function()
     end
 
     X.restoreButton.Visible = false
-    if X.sideClearMarks then
-        X.sideClearMarks.BackgroundColor3 = palettes[T.current].surface
-        X.sideClearMarks.TextColor3 = palettes[T.current].text
-        X.sideClearOutline.Color = palettes[T.current].border
-    end
     if X.compactVisibility then
         for object, visible in pairs(X.compactVisibility) do
             if object.Parent then object.Visible = visible end
@@ -6320,7 +6281,7 @@ fit = function()
 
     local availableWidth = math.max(1, size.X - 20)
     local availableHeight = math.max(1, size.Y - 20)
-    local scale = math.min(1, availableWidth / 280, availableHeight / 205)
+    local scale = math.min(1, availableWidth / 280, availableHeight / 360)
     scale = math.max(0.01, scale)
 
     local width = math.min(460, availableWidth / scale)
@@ -6337,7 +6298,7 @@ fit = function()
     shellScale.Scale = scale
     shell.Size = UDim2.fromOffset(width, totalHeight)
     shell.Position = UDim2.fromOffset(
-        math.clamp(shell.Position.X.Offset, 0, math.max(0, size.X - (width + 56) * scale)),
+        math.clamp(shell.Position.X.Offset, 0, math.max(0, size.X - width * scale)),
         math.clamp(shell.Position.Y.Offset, 0,
             math.max(0, size.Y - totalHeight * scale - 7))
     )
@@ -6346,7 +6307,7 @@ fit = function()
         if not T.transition then
             v.root.Visible = name == T.current
         end
-        v.body.Visible = true
+        for key,page in pairs(v.pages) do page.Visible=key==X.page end
         v.divider.Visible = true
         v.footer.Visible = true
         v.collapse.Text = "-"
@@ -6389,33 +6350,6 @@ function FX.outBack(t)
     local c1 = 1.70158
     local c3 = c1 + 1
     return 1 + c3 * (t - 1) ^ 3 + c1 * (t - 1) ^ 2
-end
-
--- Quintic C2 smootherstep (zero velocity and acceleration at both endpoints).
-function FX.smoother(t)
-    t = math.clamp(t, 0, 1)
-    return t * t * t * (t * (t * 6 - 15) + 10)
-end
-
-function FX.winSmooth(e, start, dur)
-    if dur <= 0 then return e >= start and 1 or 0 end
-    return FX.smoother((e - start) / dur)
-end
-
--- Implicit Euler 2nd-order damped spring: unconditionally stable at any frame rate,
--- giving joints and cameras natural physical inertia without overshoot explosions.
-function FX.springStep(pos, vel, target, dt, omega, zeta)
-    dt = math.clamp(dt or 0, 0, 0.05)
-    if dt <= 0 then return pos, vel end
-    zeta = zeta or 0.92
-    local f = 1 + 2 * dt * zeta * omega
-    local oo = omega * omega
-    local hoo = dt * oo
-    local hhoo = dt * hoo
-    local detInv = 1 / (f + hhoo)
-    local detX = f * pos + dt * vel + hhoo * target
-    local detV = vel + hoo * (target - pos)
-    return detX * detInv, detV * detInv
 end
 
 function FX.pulse01(t)
@@ -7645,25 +7579,20 @@ end
 
 local ARISE_KEYS = {"waist", "waistY", "neck", "neckY", "lShX", "lShZ", "rShX", "rShZ", "lEl", "rEl",
     "lWr", "rWr", "lHip", "rHip", "lHipZ", "rHipZ", "lKn", "rKn", "lAn", "rAn", "drop"}
--- 2nd-order damped spring follow on every joint: poses are targets, and every
--- limb moves with organic weight, momentum, and soft follow-through.
-local function ariseSmooth(s, target, dt, k, zeta)
+-- Critically-damped follow on every joint: poses are targets, the body
+-- arrives at them with weight instead of popping between keyframes.
+local function ariseSmooth(s, target, dt, k)
     local cur = s.cur
-    local vel = s.vel
-    if not cur or not vel then
-        cur, vel = {}, {}
-        for _, key in ipairs(ARISE_KEYS) do
-            cur[key] = target[key] or 0
-            vel[key] = 0
-        end
-        s.cur, s.vel = cur, vel
+    if not cur then
+        cur = {}
+        for _, key in ipairs(ARISE_KEYS) do cur[key] = target[key] or 0 end
+        s.cur = cur
         return cur
     end
-    local step = X.bootFx.springStep
-    local omega = math.max(1, k)
-    local z = zeta or 0.90
+    local a = 1 - math.exp(-math.max(0, dt) * k)
     for _, key in ipairs(ARISE_KEYS) do
-        cur[key], vel[key] = step(cur[key], vel[key], target[key] or 0, dt, omega, z)
+        local x = cur[key]
+        cur[key] = x + ((target[key] or 0) - x) * a
     end
     return cur
 end
@@ -7681,85 +7610,59 @@ end
 
 -- Poses (radians). X on shoulders/hips = swing forward, Z = out to the side.
 function X.bootArisePoses(t, ph, variant)
-    local sin, cos = math.sin, math.cos
-    local br = sin(t * 2.4 + ph)
-    local brLag = sin(t * 2.4 + ph - 0.55)
+    local sin = math.sin
     local P = {}
-    -- First beat of the emergence: both hands burst up out of the ground, clawing skyward
+    -- First beat of the emergence: both hands burst up out of the ground
     P.reach = {
-        waist = -0.26 + 0.05 * sin(t * 5.2 + ph), waistY = 0.14 * sin(t * 4.1 + ph),
-        neck = 0.62 + 0.06 * sin(t * 5.2 + ph - 0.4), neckY = 0.22 * sin(t * 2.5 + ph),
-        rShX = 2.98 + 0.16 * sin(t * 6.2 + ph), lShX = 2.76 + 0.16 * sin(t * 6.2 + ph + 2.1),
-        rShZ = 0.26 + 0.08 * cos(t * 5.4 + ph), lShZ = -0.26 - 0.08 * cos(t * 5.4 + ph + 1.3),
-        rEl = 0.36 + 0.38 * sin(t * 7.2 + ph), lEl = 0.36 + 0.38 * sin(t * 7.2 + ph + 1.8),
-        rWr = -0.42 + 0.22 * sin(t * 8.4 + ph), lWr = -0.42 + 0.22 * sin(t * 8.4 + ph + 1.5),
-        rHip = 0.52, lHip = 0.48, rKn = -0.92, lKn = -0.88,
+        waist = -0.25, neck = 0.6, neckY = 0.2 * sin(ph),
+        rShX = 2.95 + 0.12 * sin(t * 6 + ph), lShX = 2.75 + 0.12 * sin(t * 6 + ph + 2),
+        rShZ = 0.25, lShZ = -0.25,
+        rEl = 0.35 + 0.35 * sin(t * 7 + ph), lEl = 0.35 + 0.35 * sin(t * 7 + ph + 1.7),
+        rWr = -0.4, lWr = -0.4,
+        rHip = 0.5, lHip = 0.5, rKn = -0.9, lKn = -0.9,
     }
     P.crawl = {
-        waist = -0.72 + 0.07 * sin(t * 8.5 + ph), waistY = 0.22 * sin(t * 8.5 + ph),
-        neck = 0.28 + 0.06 * cos(t * 8.5 + ph), neckY = -0.14 * sin(t * 8.5 + ph),
-        rShX = 2.62 + 0.54 * sin(t * 9.0 + ph), lShX = 2.62 + 0.54 * sin(t * 9.0 + ph + math.pi),
-        rShZ = 0.32 + 0.08 * cos(t * 9.0 + ph), lShZ = -0.32 - 0.08 * cos(t * 9.0 + ph + math.pi),
-        rEl = 0.62 + 0.42 * sin(t * 9.0 + ph + 0.8), lEl = 0.62 + 0.42 * sin(t * 9.0 + ph + math.pi + 0.8),
-        rWr = 0.52 + 0.18 * sin(t * 9.0 + ph + 1.4), lWr = 0.52 + 0.18 * sin(t * 9.0 + ph + math.pi + 1.4),
-        rHip = 0.96 + 0.14 * sin(t * 9.0 + ph), lHip = 0.36 - 0.14 * sin(t * 9.0 + ph),
-        rKn = -1.42, lKn = -0.72,
+        waist = -0.7, neck = 0.25,
+        rShX = 2.6 + 0.5 * sin(t * 9 + ph), lShX = 2.6 + 0.5 * sin(t * 9 + ph + math.pi),
+        rShZ = 0.3, lShZ = -0.3,
+        rEl = 0.6 + 0.4 * sin(t * 9 + ph + 0.8), lEl = 0.6 + 0.4 * sin(t * 9 + ph + math.pi + 0.8),
+        rWr = 0.5, lWr = 0.5,
+        rHip = 0.95, lHip = 0.35, rKn = -1.4, lKn = -0.7,
     }
     P.hunch = {
-        waist = -0.35 + 0.09 * br, neck = -0.48 + 0.06 * brLag, neckY = 0.36 * sin(t * 1.15 + ph),
-        waistY = 0.22 * sin(t * 1.15 + ph),
-        rShX = 0.32 + 0.12 * br, lShX = 0.26 + 0.08 * brLag,
-        rShZ = 0.36 + 0.16 * br, lShZ = -0.36 - 0.16 * sin(t * 2.4 + ph + 1.1),
-        rEl = 0.46 + 0.08 * brLag, lEl = 0.42 + 0.08 * br, rWr = 0.3 + 0.07 * brLag, lWr = 0.3 + 0.07 * br,
-        rHip = 0.26 + 0.03 * br, lHip = 0.16 - 0.03 * br, rKn = -0.42, lKn = -0.32, rAn = 0.15, lAn = 0.15,
-        drop = 0.04 + 0.008 * br,
+        waist = -0.35 + 0.08 * sin(t * 2.2 + ph), neck = -0.5, neckY = 0.35 * sin(t * 1.1 + ph),
+        waistY = 0.2 * sin(t * 1.1 + ph),
+        rShX = 0.3 + 0.1 * sin(t * 2.2 + ph), lShX = 0.25, rShZ = 0.35 + 0.15 * sin(t * 2.2 + ph),
+        lShZ = -0.35 - 0.15 * sin(t * 2.2 + ph + 1),
+        rEl = 0.45, lEl = 0.4, rWr = 0.3, lWr = 0.3,
+        rHip = 0.25, lHip = 0.15, rKn = -0.4, lKn = -0.3, rAn = 0.15, lAn = 0.15, drop = 0.04,
     }
     P.alert = {
-        waist = -0.12 + 0.035 * br, waistY = 0.06 * sin(t * 1.6 + ph),
-        neck = 0.12 + 0.04 * brLag, neckY = 0.18 * sin(t * 0.9 + ph),
-        rShX = 0.32 + 0.05 * br, lShX = 0.30 + 0.05 * brLag,
-        rShZ = 0.62 + 0.06 * br, lShZ = -0.62 - 0.06 * brLag,
-        rEl = 1.12 + 0.07 * brLag, lEl = 1.10 + 0.07 * br, rWr = 0.42, lWr = 0.42,
-        rHip = 0.12, lHip = 0.05, rKn = -0.22, lKn = -0.14, drop = 0.015 + 0.005 * br,
+        waist = -0.12 + 0.025 * sin(t * 2.2 + ph), neck = 0.1, neckY = 0.15 * sin(ph),
+        rShX = 0.3, lShX = 0.3, rShZ = 0.6, lShZ = -0.6, rEl = 1.1, lEl = 1.1, rWr = 0.4, lWr = 0.4,
+        rHip = 0.12, lHip = 0.05, rKn = -0.2, lKn = -0.12, drop = 0.015,
     }
-    local style = (variant == 1 and 1) or (math.floor(ph * 10) % 2 == 0 and 2 or 3)
-    if style == 1 then
-        -- Spear-raise salute
+    if variant == 1 then
         P.roar = {
-            waist = 0.16 + 0.05 * br, waistY = -0.12, neck = 0.42 + 0.05 * brLag,
-            rShX = 2.98 + 0.08 * br, rShZ = 0.16 + 0.05 * brLag, rEl = 0.16, rWr = -0.32,
-            lShX = 0.38, lShZ = -0.74 - 0.06 * br, lEl = 1.24, lWr = 0.25,
-            rHip = 0.26, lHip = -0.08, rHipZ = 0.16, lHipZ = -0.16, rKn = -0.36, lKn = -0.22, drop = 0.032,
-        }
-    elseif style == 2 then
-        -- Twin-arm warcry
-        P.roar = {
-            waist = 0.26 + 0.06 * br, neck = 0.48 + 0.05 * brLag,
-            rShX = 0.62 + 0.08 * br, lShX = 0.62 + 0.08 * br,
-            rShZ = 1.64 + 0.10 * brLag, lShZ = -1.64 - 0.10 * brLag,
-            rEl = 0.92 + 0.08 * br, lEl = 0.92 + 0.08 * br, rWr = -0.42, lWr = -0.42,
-            rHip = 0.22, lHip = -0.06, rHipZ = 0.19, lHipZ = -0.19, rKn = -0.42, lKn = -0.26, drop = 0.042,
+            waist = 0.15, neck = 0.4, rShX = 2.95, rShZ = 0.15, rEl = 0.15, rWr = -0.3,
+            lShX = 0.35, lShZ = -0.7, lEl = 1.2,
+            rHip = 0.25, lHip = -0.08, rHipZ = 0.15, lHipZ = -0.15, rKn = -0.35, lKn = -0.2, drop = 0.03,
         }
     else
-        -- Oath-guard crossed salute
         P.roar = {
-            waist = 0.12 + 0.04 * br, waistY = 0.16, neck = 0.34 + 0.04 * brLag,
-            rShX = 1.48 + 0.06 * br, rShZ = -0.38, rEl = 1.55, rWr = 0.2,
-            lShX = 0.55, lShZ = -1.18 - 0.08 * brLag, lEl = 0.72, lWr = -0.28,
-            rHip = 0.28, lHip = -0.1, rHipZ = 0.15, lHipZ = -0.15, rKn = -0.38, lKn = -0.24, drop = 0.036,
+            waist = 0.25, neck = 0.45, rShX = 0.6, lShX = 0.6, rShZ = 1.6, lShZ = -1.6,
+            rEl = 0.9, lEl = 0.9, rWr = -0.4, lWr = -0.4,
+            rHip = 0.2, lHip = -0.05, rHipZ = 0.18, lHipZ = -0.18, rKn = -0.4, lKn = -0.25, drop = 0.04,
         }
     end
     P.kneel = {
-        waist = -0.30 + 0.025 * br, neck = -0.50 + 0.02 * brLag,
-        rHip = 1.45, rKn = -1.5, rAn = 0.1,
+        waist = -0.3, neck = -0.5, rHip = 1.45, rKn = -1.5, rAn = 0.1,
         lHip = -0.15, lKn = -1.55, lAn = 0.6,
-        rShX = 0.62 + 0.03 * br, rShZ = 0.1, rEl = 1.06 + 0.03 * brLag,
-        lShX = 0.22, lShZ = -0.12, lEl = 0.26, drop = 0.24 + 0.005 * br,
+        rShX = 0.6, rShZ = 0.1, rEl = 1.05, lShX = 0.2, lShZ = -0.12, lEl = 0.25, drop = 0.24,
     }
     P.sink = {
-        waist = -0.16 + 0.05 * sin(t * 5 + ph), waistY = 0.12 * sin(t * 4.5 + ph),
-        neck = 0.46, rShX = 2.72 + 0.22 * sin(t * 6.2 + ph), lShX = 2.52 + 0.22 * sin(t * 6.2 + ph + 2),
-        rShZ = 0.36, lShZ = -0.36, rEl = 0.32 + 0.14 * sin(t * 7 + ph), lEl = 0.32 + 0.14 * sin(t * 7 + ph + 1.5),
+        waist = -0.15, neck = 0.45, rShX = 2.7 + 0.2 * sin(t * 6 + ph), lShX = 2.5 + 0.2 * sin(t * 6 + ph + 2),
+        rShZ = 0.35, lShZ = -0.35, rEl = 0.3, lEl = 0.3,
         rHip = 0.6, lHip = 0.3, rKn = -0.9, lKn = -0.7, drop = 0.1,
     }
     return P
@@ -7771,63 +7674,48 @@ end
 -- the floor on the ARISE slam, then rested on while the army bows.
 function X.bootAriseMonarchPoses(t)
     local sin = math.sin
-    local breathe = sin(t * 2.1)
-    local breatheLag = sin(t * 2.1 - 0.65)
-    local pulse = sin(t * 4.2)
+    local breathe = sin(t * 2)
     return {
         stand = {
-            waist = 0.03 + 0.028 * breathe, waistY = 0.02 * sin(t * 1.05),
-            neck = -0.25 + 0.022 * breatheLag, neckY = -0.02 * sin(t * 1.05),
-            rShX = 0.05 + 0.025 * breathe, lShX = 0.18 + 0.02 * breatheLag,
-            rShZ = 0.10 + 0.03 * breathe, lShZ = -0.16 - 0.03 * breathe,
-            rEl = 0.15 + 0.03 * breatheLag, lEl = 0.30 + 0.02 * breatheLag,
-            lWr = 0.10, drop = 0.004 * breathe,
+            waist = 0.03 + 0.02 * breathe, neck = -0.25, rShX = 0.05, lShX = 0.18,
+            rShZ = 0.1 + 0.02 * breathe, lShZ = -0.16 - 0.02 * breathe, rEl = 0.15, lEl = 0.3,
+            lWr = 0.1,
         },
         awake = {
-            waist = 0.06 + 0.028 * breathe, neck = 0.06 + 0.025 * breatheLag,
-            rShX = 0.06 + 0.03 * breathe, lShX = 0.26 + 0.02 * breatheLag,
-            rShZ = 0.15 + 0.025 * breathe, lShZ = -0.18 - 0.02 * breathe,
-            rEl = 0.22 + 0.03 * breatheLag, lEl = 0.35, rHip = 0.05, lHip = -0.05,
+            waist = 0.06 + 0.02 * breathe, neck = 0.05, rShX = 0.05, lShX = 0.25,
+            rShZ = 0.14, lShZ = -0.18, rEl = 0.2, lEl = 0.35, rHip = 0.05, lHip = -0.05,
         },
         charge = {
-            waist = -0.12 + 0.02 * pulse, neck = -0.10 + 0.02 * breatheLag,
-            waistY = 0.42 + 0.035 * sin(t * 26),
-            rShX = 1.26 + 0.04 * pulse, rShZ = 0.52 + 0.04 * breathe, rEl = 2.12 + 0.05 * pulse, rWr = 0.52,
-            lShX = 0.96 + 0.03 * breathe, lShZ = -0.10, lEl = 1.26, lWr = 0.26,
-            rHip = 0.18, lHip = -0.12, rKn = -0.30, lKn = -0.10, drop = 0.025 + 0.006 * pulse,
+            waist = -0.12, neck = -0.1, waistY = 0.4 + 0.03 * sin(t * 30), rShX = 1.25, rShZ = 0.5, rEl = 2.1, rWr = 0.5,
+            lShX = 0.95, lShZ = -0.1, lEl = 1.25, lWr = 0.25,
+            rHip = 0.18, lHip = -0.12, rKn = -0.3, lKn = -0.1, drop = 0.025,
         },
         summon = {
-            waist = -0.04 + 0.025 * breathe, waistY = 0.28 + 0.03 * breatheLag,
-            neck = -0.17 + 0.02 * breatheLag, neckY = -0.32,
-            rShX = 1.15 + 0.04 * breathe, rShZ = 0.86 + 0.05 * breatheLag, rEl = 0.69 + 0.04 * breathe, rWr = -0.42,
-            lShX = 0.26 + 0.02 * breathe, lShZ = -0.20, lEl = 0.34,
-            rHip = 0.16, rKn = -0.25, rAn = 0.09, drop = 0.018 + 0.005 * breathe,
+            waist = -0.04, waistY = 0.28, neck = -0.17, neckY = -0.32,
+            rShX = 1.14, rShZ = 0.85, rEl = 0.69, rWr = -0.4,
+            lShX = 0.26, lShZ = -0.2, lEl = 0.34,
+            rHip = 0.16, rKn = -0.25, rAn = 0.09, drop = 0.018,
         },
         windup = {
-            waist = 0.15 + 0.02 * pulse, waistY = 0.52 + 0.03 * sin(t * 18),
-            neck = -0.28, neckY = -0.38,
-            lShX = 2.46 + 0.03 * pulse, lShZ = -0.54, lEl = 0.54, lWr = -0.28,
-            rShX = 0.98 + 0.04 * pulse, rShZ = 0.72, rEl = 1.88,
-            rHip = 0.36, rKn = -0.56, rAn = 0.20, lHip = -0.12, drop = 0.042,
+            waist = 0.14, waistY = 0.48, neck = -0.28, neckY = -0.35,
+            lShX = 2.42, lShZ = -0.52, lEl = 0.54, lWr = -0.25,
+            rShX = 0.96, rShZ = 0.7, rEl = 1.85,
+            rHip = 0.35, rKn = -0.55, rAn = 0.2, lHip = -0.1, drop = 0.04,
         },
         strike = {
-            waist = -0.44, waistY = -0.18, neck = -0.22,
-            lShX = 1.12, lShZ = -0.30, lEl = 0.10, rShX = 1.58, rShZ = 1.20, rEl = 0.22,
-            rHip = 0.86, rKn = -1.10, rAn = 0.24, lHip = 0.16, lKn = -0.68, drop = 0.095,
+            waist = -0.42, waistY = -0.15, neck = -0.22,
+            lShX = 1.12, lShZ = -0.3, lEl = 0.1, rShX = 1.55, rShZ = 1.16, rEl = 0.24,
+            rHip = 0.85, rKn = -1.08, rAn = 0.23, lHip = 0.15, lKn = -0.66, drop = 0.09,
         },
         command = {
-            waist = 0.23 + 0.03 * breathe, neck = 0.33 + 0.025 * breatheLag,
-            waistY = -0.18 + 0.02 * breathe,
-            rShX = 2.76 + 0.04 * breathe, rShZ = 0.32 + 0.04 * breatheLag, rEl = 0.06, rWr = -0.32,
+            waist = 0.22, neck = 0.32, waistY = -0.18, rShX = 2.75, rShZ = 0.3, rEl = 0.05, rWr = -0.3,
             lShX = 0.72, lShZ = -0.28, lEl = 0.12, lWr = 0,
-            rHip = 0.42, lHip = -0.20, rKn = -0.45, lKn = -0.12, drop = 0.04 + 0.005 * breathe,
+            rHip = 0.42, lHip = -0.2, rKn = -0.45, lKn = -0.12, drop = 0.04,
         },
         rest = {
-            waist = 0.10 + 0.028 * breathe, neck = 0.0 + 0.02 * breatheLag,
-            waistY = -0.05 + 0.02 * sin(t * 1.1),
-            rShX = 0.15 + 0.03 * breathe, rShZ = 0.18 + 0.025 * breatheLag, rEl = 0.30 + 0.03 * breatheLag,
+            waist = 0.1 + 0.02 * breathe, neck = 0.0, waistY = -0.05, rShX = 0.15, rShZ = 0.18, rEl = 0.3,
             lShX = 0.72, lShZ = -0.28, lEl = 0.12,
-            rHip = 0.20, lHip = -0.10, rKn = -0.20, lKn = -0.05, drop = 0.02 + 0.004 * breathe,
+            rHip = 0.2, lHip = -0.1, rKn = -0.2, lKn = -0.05, drop = 0.02,
         },
     }
 end
@@ -7902,8 +7790,7 @@ do
     function X.ariseHall(a,part,cfg)
         local origin, gate = F(a.origin), F(a.gatePos)
         local rich, lean = cfg.soldiers > 12, cfg.soldiers <= 6
-        local h = {fires={}, rays={}, crown={}, shards={}, seals={},
-            banners={}, flutes={}, lancets={}, jewels={}, spires={}, studs={}}
+        local h = {fires={}, rays={}, crown={}, shards={}, seals={}}
         a.hall = h
         local function block(name,cf,size,col,glow,fade)
             return part({Name=name,CFrame=cf,Size=size,Color=col,Transparency=fade or 0,
@@ -7917,7 +7804,7 @@ do
             p.Shape=Enum.PartType.Cylinder
             return p
         end
-        -- An eclipsed sun framed by pointed petals. Rays, jewels, spires and pupil animate live.
+        -- An eclipsed sun framed by pointed petals. Only the rays and pupil need updates.
         disk(-2.4,12.65,dusk,true)
         disk(-2.15,12.52,stone)
         disk(-1.9,10.35,gilt,true)
@@ -7934,15 +7821,12 @@ do
                 bar("Tracery",elbow,tip,0.095,sun,true)
                 bar("Tracery",elbow,(cf*F(0,9.25,-0.65)).Position,0.12,gilt,true)
             end
-            local jw=block("Jewel",cf*F(0,10.95,-0.4)*roll(pi/4),V(0.46,0.46,0.24),arc,true)
-            table.insert(h.jewels,{p=jw,th=th,i=i})
+            block("Jewel",cf*F(0,10.95,-0.4)*roll(pi/4),V(0.46,0.46,0.24),arc,true)
             local len=i%2==0 and 2.8 or 5.2
-            local sp=block("Spire",cf*F(0,12.5+len/2,-2),V(0.19,len,0.35),gilt,true)
-            local fin=nil
+            block("Spire",cf*F(0,12.5+len/2,-2),V(0.19,len,0.35),gilt,true)
             if not lean then
-                fin=block("Finial",cf*F(0,12.5+len,-2)*roll(pi/4),V(0.54,0.54,0.38),sun,true)
+                block("Finial",cf*F(0,12.5+len,-2)*roll(pi/4),V(0.54,0.54,0.38),sun,true)
             end
-            table.insert(h.spires,{p=sp,fin=fin,cf=cf,len=len,th=th,i=i})
         end
         for i=1,n*2 do
             local th=i*pi/n
@@ -7963,8 +7847,7 @@ do
             end
             for j=-4,4 do
                 block("Joint",origin*F(10.9*s,0.008,j*4),V(16.5,0.01,0.046),iron,true)
-                local st=block("Stud",origin*F(s*2.52,0.017,j*4)*A(0,pi/4,0),V(0.4,0.012,0.4),sun,true)
-                table.insert(h.studs,{p=st,j=j,s=s})
+                block("Stud",origin*F(s*2.52,0.017,j*4)*A(0,pi/4,0),V(0.4,0.012,0.4),sun,true)
             end
             for j=1,4 do
                 block("Joint",origin*F(s*(2.7+4*j),0.008,-1),V(0.046,0.01,38),iron,true)
@@ -7979,10 +7862,8 @@ do
                     block("Fillet",foot*F(0,y+0.36,0),V(3.76,0.08,3.76),gilt,true)
                 end
                 for _,d in ipairs({-1,1}) do
-                    local f1=block("Flute",foot*F(0.84*d,8.7,1.43),V(0.12,12.65,0.12),dusk,true)
-                    local f2=block("Flute",foot*F(-1.43*s,8.7,0.84*d),V(0.12,12.65,0.12),dusk,true)
-                    table.insert(h.flutes,{p=f1,bay=bay,s=s})
-                    table.insert(h.flutes,{p=f2,bay=bay,s=s})
+                    block("Flute",foot*F(0.84*d,8.7,1.43),V(0.12,12.65,0.12),dusk,true)
+                    block("Flute",foot*F(-1.43*s,8.7,0.84*d),V(0.12,12.65,0.12),dusk,true)
                 end
                 local last=(foot*F(0,16,0)).Position
                 for k=1,(lean and 3 or 6) do
@@ -7995,27 +7876,19 @@ do
                 local w=foot*F(4*s,0,5.25)*A(0,pi/2,0)
                 for k=-2,2 do
                     local ht=19-2.6*math.abs(k)
-                    local lc=block("Lancet",w*F(k*1.34,ht/2+2,0),V(0.95,ht,0.24),k==0 and arc or dusk,true,0.24)
-                    table.insert(h.lancets,{p=lc,bay=bay,k=k,baseCol=k==0 and arc or dusk})
+                    block("Lancet",w*F(k*1.34,ht/2+2,0),V(0.95,ht,0.24),k==0 and arc or dusk,true,0.24)
                 end
                 local banner=foot*F(-s*3.2,12.5,1.6)
-                local rod=banner*F(0,4.12,0)
                 block("Crossbar",banner*F(s,4.12,0),V(5.6,0.16,0.16),gilt,true)
-                local bParts={}
-                local function bPiece(name,off,sz,col,glow)
-                    local p=block(name,rod*off,sz,col,glow)
-                    table.insert(bParts,{p=p,off=off})
-                end
-                bPiece("Banner",F(0,-4.12,0),V(2.85,8.2,0.1),cloth,false)
-                bPiece("Pendant",F(0,-8.12,0)*roll(pi/4),V(2,2,0.095),cloth,false)
+                block("Banner",banner,V(2.85,8.2,0.1),cloth)
+                block("Pendant",banner*F(0,-4,0)*roll(pi/4),V(2,2,0.095),cloth)
                 for _,d in ipairs({-1,1}) do
-                    bPiece("Braid",F(d*1.27,-4.12,0.08),V(0.064,8,0.05),gilt,true)
-                    bPiece("Chevron",F(d*0.57,-6.12,0.1)*roll(-d*0.73),V(0.1,1.73,0.07),sun,true)
+                    block("Braid",banner*F(d*1.27,0,0.08),V(0.064,8,0.05),gilt,true)
+                    block("Chevron",banner*F(d*0.57,-2,0.1)*roll(-d*0.73),V(0.1,1.73,0.07),sun,true)
                 end
-                bPiece("Crest",F(0,-4.12,0)*roll(pi/4),V(1.26,1.26,0.22),sun,true)
-                bPiece("Crest",F(0,-4.12,0.13)*roll(pi/4),V(0.9,0.9,0.1),cloth,false)
-                bPiece("Crest",F(0,-3.76,0.24),V(0.13,3.5,0.1),sun,true)
-                table.insert(h.banners,{rod=rod,parts=bParts,bay=bay,s=s})
+                block("Crest",banner*roll(pi/4),V(1.26,1.26,0.22),sun,true)
+                block("Crest",banner*F(0,0,0.13)*roll(pi/4),V(0.9,0.9,0.1),cloth)
+                block("Crest",banner*F(0,0.36,0.24),V(0.13,3.5,0.1),sun,true)
                 local base=origin*F(s*(bay==1 and 8 or 14.25),0,z+3.4)
                 block("Brazier",base*F(0,1.8,0),V(1.1,3.6,1.1),iron)
                 block("Bowl",base*F(0,3.67,0),V(2.2,0.36,2.2),gilt)
@@ -8029,10 +7902,10 @@ do
         for i=1,10 do
             local cf=A(0,2*pi*i/10,0)*F(0,0,-0.94)
             local len=i%2==0 and 0.63 or 0.32
-            table.insert(h.crown,{cf=cf,i=i,p=block("Diadem",origin,V(0.618,0.068,0.088),sun,true,1)})
-            table.insert(h.crown,{cf=cf*F(0,len/2,0)*A(-0.32,0,0),i=i,p=block("Thorn",origin,V(0.085,len,0.085),sun,true,1)})
+            table.insert(h.crown,{cf=cf,p=block("Diadem",origin,V(0.618,0.068,0.088),sun,true,1)})
+            table.insert(h.crown,{cf=cf*F(0,len/2,0)*A(-0.32,0,0),p=block("Thorn",origin,V(0.085,len,0.085),sun,true,1)})
             if i%2==0 then
-                table.insert(h.crown,{cf=cf*F(0,len,-0.1)*roll(pi/4),i=i,p=block("Opal",origin,V(0.2,0.2,0.15),pearl,true,1)})
+                table.insert(h.crown,{cf=cf*F(0,len,-0.1)*roll(pi/4),p=block("Opal",origin,V(0.2,0.2,0.15),pearl,true,1)})
             end
         end
         local rng=Random.new(8831)
@@ -8041,12 +7914,11 @@ do
             local d=rng:NextNumber(4.5,16)
             local k=rng:NextNumber(0.11,0.4)
             h.shards[i]={dir=V(math.sin(th),0,math.cos(th)),d=d,ph=th,rise=rng:NextNumber(1.6,9),
-                spin=rng:NextNumber(0.7,1.6),
                 p=block("Splinter",origin,V(k,k*2.7,k*0.8),i%3==0 and sun or i%3==1 and iron or arc,i%3~=1,1)}
         end
         for i=1,n do
             local cf=F(a.sigilC)*A(0,2*pi*i/n,0)*F(0,0.036,-9.15)
-            h.seals[i]={cf=cf,i=i,p=block("Rune",cf,V(0.55,0.045,0.55),sun,true,1)}
+            h.seals[i]={cf=cf,p=block("Rune",cf,V(0.55,0.045,0.55),sun,true,1)}
         end
     end
 
@@ -8092,21 +7964,17 @@ do
         end
     end
 
-    function X.ariseRobe(a,t,rm,hit,moving,freeze)
+    function X.ariseRobe(a,t,rm,hit)
         local robe=a.robe
         if not robe then return end
         local k=robe.scale
         local p=robe.torso.CFrame
-        local mv,fz=moving or 0,freeze or 0
         local joints={}
         for _,v in ipairs(robe.folds) do
             local d,i=v.d,v.i
             local pivot=joints[d] or p*F(d*0.44*k,robe.torso.Size.Y*0.43,robe.torso.Size.Z*0.5+0.15)
-            local wave=(math.sin(3.6*t-0.85*i+d*0.35)*0.11+math.sin(6.4*t-1.45*i)*0.048)*rm
-            local trail=0.22*mv*(0.45+0.18*i)*rm
-            local updraft=(0.18*fz*(0.5+0.15*i)+0.52*hit*(0.65+0.14*i))*rm
-            local flareZ=d*(0.08+i*0.064+(0.05*fz+0.16*hit+0.03*math.sin(2.9*t-0.7*i))*rm)
-            local cf=pivot*A(-0.32-i*0.072-wave-trail-updraft,0,flareZ)
+            local flutter=math.sin(3.3*t-0.55*i)*0.11*rm
+            local cf=pivot*A(-0.35-i*0.074-flutter-0.43*hit*rm,0,d*(0.08+i*0.064))
             v.cloth.CFrame=cf*F(0,-0.47*k,0)
             v.trim.CFrame=v.cloth.CFrame*F(d*0.397*k,0,0)
             joints[d]=cf*F(0,-0.92*k,0)
@@ -8152,7 +8020,7 @@ do
 
     function X.ariseRitual(a,r,t,rm,gateScale,keep,freeze,hit,beat)
         local FX,h=X.bootFx,a.hall
-        local win,B=FX.winSmooth,FX.ARISE
+        local win,B=FX.win,FX.ARISE
         local open=win(r,0,0.32)
         local wake=win(r,B.EYES-0.25,0.51)
         local impact=win(beat,0,0.78)
@@ -8162,67 +8030,19 @@ do
             local k=win(r,0.05+(v.bay-1)*0.12,0.16)*keep
             v.fire.Enabled=a.useParticles and k>0.05
             v.fire.TimeScale=1-0.95*freeze
-            v.fire.Size=4+2.8*hit*rm+0.6*math.sin(t*7+v.bay)*rm
             v.coal.Transparency=1-k
-            v.lamp.Brightness=(2+0.28*math.sin(13*t+v.bay)*rm+hit*4.8)*k*(1-0.45*freeze)
+            v.lamp.Brightness=(2+0.23*math.sin(13*t+v.bay)*rm+hit*4)*k
         end
         for _,v in ipairs(h.rays) do
-            local th=v.theta+rm*(t*0.14+impact*0.62+fold*1.35)
-            local len=(v.long and 2.65 or 1.2)*(0.82+0.18*math.cos(t*3.2+th*5)+1.15*hit)
-            v.p.Size=V(v.long and 0.115 or 0.064,len*gateScale,0.07)
+            local th=v.theta+rm*(t*0.12+impact*0.55+fold*1.2)
+            local len=(v.long and 2.5 or 1.1)*(0.84+0.16*math.cos(t*3+th*5)+hit)
+            v.p.Size=V(v.long and 0.11 or 0.062,len*gateScale,0.07)
             v.p.CFrame=gate*roll(th)*F(0,(4.95-len/2)*gateScale,0.39)
-            v.p.Transparency=1-open*keep*(0.35+0.46*wake+0.19*hit)
-        end
-        -- Harmonic breathing on eclipse jewels & outer spires
-        for _,v in ipairs(h.jewels) do
-            local pulse=0.5+0.5*math.sin(t*2.6+v.th*2)
-            v.p.Color=arc:Lerp(sun,math.clamp(0.25*pulse+0.75*hit,0,1))
-            v.p.Transparency=1-open*keep*(0.55+0.35*pulse+0.25*hit)*(1-0.4*freeze)
-        end
-        for _,v in ipairs(h.spires) do
-            local stretch=1+(0.06*math.sin(t*2.2+v.i)+0.16*hit)*rm
-            local len=v.len*stretch
-            v.p.Size=V(0.19,len,0.35)
-            v.p.CFrame=v.cf*F(0,12.5+len/2,-2)
-            if v.fin then
-                v.fin.CFrame=v.cf*F(0,12.5+len,-2)*roll(pi/4+t*0.8*rm+hit*1.2)
-            end
-        end
-        -- Traveling violet-to-gold energy wave racing down cathedral columns, windows & floor studs
-        for _,v in ipairs(h.flutes) do
-            local bayWave=win(r,0.04+(v.bay-1)*0.11,0.22)*keep
-            local shock=FX.decay(beat-(5-v.bay)*0.07,5.5)
-            local glow=math.clamp(bayWave*(0.6+0.22*math.sin(t*2.8-v.bay*0.9)*rm)+shock,0,1)*(1-0.6*freeze)
-            v.p.Color=dusk:Lerp(sun,math.clamp(shock*0.85+0.25*wake,0,1))
-            v.p.Transparency=1-glow
-        end
-        for _,v in ipairs(h.lancets) do
-            local bayWave=win(r,0.08+(v.bay-1)*0.12,0.28)*keep
-            local shock=FX.decay(beat-(5-v.bay)*0.08,4.8)
-            local shimmer=0.82+0.18*math.sin(t*2.1+v.bay*1.1+v.k*0.6)*rm
-            local alpha=math.clamp((0.55*bayWave*shimmer+0.45*shock)*(1-0.55*freeze),0,0.92)
-            v.p.Color=v.baseCol:Lerp(sun,math.clamp(shock*0.75,0,1))
-            v.p.Transparency=1-alpha
-        end
-        for _,v in ipairs(h.studs) do
-            local stepWave=win(r,0.06+(4-v.j)*0.045,0.14)*keep
-            local shock=FX.decay(beat-(4-v.j)*0.035,6.5)
-            v.p.Color=sun:Lerp(pearl,math.clamp(shock,0,1))
-            v.p.Transparency=1-math.clamp((0.45+0.35*stepWave+0.5*shock)*(1-0.5*freeze),0,1)
-        end
-        -- Cathedral banners sway in dark wind and whip outward in a bay-staggered shockwave on ARISE
-        for _,b in ipairs(h.banners) do
-            local shock=FX.decay(beat-(5-b.bay)*0.075,3.6)
-            local sway=(math.sin(t*1.9+b.bay*0.85+b.s*0.5)*0.085+math.sin(t*3.7+b.bay*1.4)*0.035)*rm*(1-0.85*freeze)
-            local whip=shock*0.42*rm
-            local swing=b.rod*A(sway+whip,0,b.s*(0.03*math.sin(t*1.5+b.bay)+0.12*shock)*rm)
-            for _,pc in ipairs(b.parts) do
-                pc.p.CFrame=swing*pc.off
-            end
+            v.p.Transparency=1-open*keep*(0.33+0.46*wake+0.17*hit)
         end
         -- The pupil opens from a line. During the hush it contracts, then flares on the downbeat.
         local iris=win(r,B.RISE,0.87)*keep
-        local width=(0.09+1.6*wake+2.5*hit+0.88*impact+0.06*math.sin(t*3.5)*rm)*(1-0.84*freeze)
+        local width=(0.09+1.6*wake+2.4*hit+0.88*impact)*(1-0.84*freeze)
         local k=math.max(0.05,iris)
         h.iris.Size=V(0.14,6.1*k,width*k+0.09)
         h.pupil.Size=V(0.14,5.33*k,width*k)
@@ -8230,22 +8050,17 @@ do
         h.iris.Transparency,h.pupil.Transparency,h.slit.Transparency=1-iris,1-iris,1-iris
         local crown=win(r,B.EYES-0.12,0.36)*(1-win(r,B.COLLAPSE-0.05,0.21))
         local head=a.headPos or a.origin+V(0,4.65,3.2)
-        local base=F(head+V(0,a.crownY+0.08*math.sin(2.1*t)*rm+0.62*(1-crown)+0.28*hit,0))*A(0,t*0.36*rm,0)
+        local base=F(head+V(0,a.crownY+0.075*math.sin(2*t)*rm+0.62*(1-crown)+0.26*hit,0))*A(0,t*0.33*rm,0)
         for _,v in ipairs(h.crown) do
             v.p.Transparency=1-crown
-            if crown>0 then
-                local bob=0.045*math.sin(t*3.1+(v.i or 1)*0.65)*rm
-                local flare=hit*0.16*rm
-                v.p.CFrame=base*v.cf*F(0,bob,-flare)
-            end
+            if crown>0 then v.p.CFrame=base*v.cf end
         end
         for i,v in ipairs(h.seals) do
             local u=win(r,B.SIGIL+i/#h.seals*0.56,0.08)
-            local lift=(0.14*math.sin(t*2.4+i*0.55)*u+0.65*impact)*rm
             v.p.Transparency=1-u*keep
-            v.p.CFrame=v.cf*F(0,lift,-impact*1.15)*A(0,pi/4+impact*pi*0.75+t*0.4*rm*impact,0)
+            v.p.CFrame=v.cf*F(0,0,-impact*1.05)*A(0,pi/4+impact*pi/2,0)
         end
-        -- Suspended stones launch in a traveling wave, orbit softly, then spiral back through the iris.
+        -- Suspended stones launch in a traveling wave, then spiral back through the iris.
         for _,v in ipairs(h.shards) do
             local up=win(r,B.EYES+v.d*0.016,0.36)
             local launch=win(beat,v.d*0.028,1.1)
@@ -8253,14 +8068,11 @@ do
             local alpha=up*(1-suck)*rm
             v.p.Transparency=1-alpha
             if alpha>0 then
-                local orbitAng=v.ph+t*0.16*rm+launch*0.42
-                local dir=V(math.sin(orbitAng),0,math.cos(orbitAng))
-                local rad=v.d+launch*3.4+0.35*math.sin(t*1.8+v.ph)*rm
-                local p=a.origin+V(0,up*v.rise*(0.40+launch*0.66)+math.sin(t*1.6+v.ph)*0.32,-6)+dir*rad
-                local angle=v.ph+suck*pi*2.6
-                local swirl=V(math.cos(angle)*4.6,math.sin(angle)*4.6,0)*math.sin(suck*pi)
-                local sp=v.spin or 1
-                v.p.CFrame=F(p:Lerp(a.gatePos,suck)+swirl)*A(v.ph+t*sp+launch*4.2,t*0.72*sp,v.ph+t*0.92*sp)
+                local rad=v.d+launch*3
+                local p=a.origin+V(0,up*v.rise*(0.39+launch*0.64)+math.sin(t+v.ph)*0.25,-6)+v.dir*rad
+                local angle=v.ph+suck*pi*2
+                local swirl=V(math.cos(angle)*4,math.sin(angle)*4,0)*math.sin(suck*pi)
+                v.p.CFrame=F(p:Lerp(a.gatePos,suck)+swirl)*A(v.ph+t+launch*4,t*0.61,v.ph+t*0.82)
             end
         end
     end
@@ -8288,10 +8100,8 @@ function X.bootAriseViewport(o)
     for i,d in ipairs({25,24.6,20,19,15,14.6}) do
         block(scene,V(.15,d,d),F(0,10,-24+i*.2)*A(0,math.pi/2,0),i%2==0 and ink or i==3 and iris or gold,Enum.PartType.Cylinder)
     end
-    a.rays={}
     for j=1,24 do
-        local ray=block(scene,V(.28,2.8,.3),F(0,10,-22)*A(0,0,j*math.pi/12)*F(0,11,0),j%2==0 and gold or iris)
-        table.insert(a.rays,{p=ray,ang=j*math.pi/12})
+        block(scene,V(.28,2.8,.3),F(0,10,-22)*A(0,0,j*math.pi/12)*F(0,11,0),j%2==0 and gold or iris)
     end
     for _,side in ipairs({-1,1}) do
         for j=1,3 do
@@ -8328,7 +8138,7 @@ end
 function X.bootDrawAriseViewport(c)
     local a,fx=c.o.arise,X.bootFx
     local r=c.raw/fx.ariseStretch()
-    local win,B=fx.winSmooth,fx.ARISE
+    local win,B=fx.win,fx.ARISE
     if r<0 then return end
     if r>=fx.VOID.IMPACT then
         if not a.worldReleased then
@@ -8343,25 +8153,17 @@ function X.bootDrawAriseViewport(c)
     local strike=win(r,B.NAME-.04,.12)
     local close=win(r,1.18,.75)*(1-win(r,B.NAME,.22))*c.rm
     local z=24-15*close+10*math.max(0,1.6-c.w/c.h)
-    local bob=0.18*math.sin(c.raw*1.6)*c.rm
-    a.cam.CFrame=CFrame.lookAt(Vector3.new(4.2*math.sin(r*1.85)*c.rm*(1-close),4.7+bob,z),Vector3.new(0,4.1+0.12*close,0))
-    if a.rays then
-        for _,ray in ipairs(a.rays) do
-            ray.p.CFrame=CFrame.new(0,10,-22)*CFrame.Angles(0,0,ray.ang+c.raw*0.22*c.rm)*CFrame.new(0,11,0)
-        end
-    end
+    a.cam.CFrame=CFrame.lookAt(Vector3.new(4*math.sin(r*2)*c.rm*(1-close),4.7,z),Vector3.new(0,4.1,0))
     local pivot=CFrame.new(0,3-7*endK,2)*CFrame.Angles(0,math.pi,0)
     if a.rig then
         local p=X.bootAriseMonarchPoses(c.raw)
         local pose=ariseMix(p.stand,p.windup,win(r,1.1,.7))
-        pose=ariseSmooth(a,ariseMix(pose,p.command,strike),c.dt,14,0.88)
-        X.bootArisePose(a.rig,pivot,pose)
+        X.bootArisePose(a.rig,pivot,ariseMix(pose,p.command,strike))
     else a.hero:PivotTo(pivot) end
     for _,g in ipairs(a.guards) do
         local rise=win(r,B.RISE+g.j*.19,.67)
         local bow=win(r,B.NAME+.23+g.j*.07,.28)
-        local sway=0.04*math.sin(c.raw*2.1+g.j+g.x)*c.rm
-        g.m:PivotTo(CFrame.new(g.x,3-7*(1-rise+endK)-.67*bow,-g.j*4)*CFrame.Angles(bow*.48+sway,0,0))
+        g.m:PivotTo(CFrame.new(g.x,3-7*(1-rise+endK)-.67*bow,-g.j*4)*CFrame.Angles(bow*.48,0,0))
     end
     a.layer.ImageTransparency=1-win(r,0,.13)*(1-endK)
     a.title.Visible=r>=B.NAME and r<B.COLLAPSE
@@ -9807,11 +9609,12 @@ function X.bootDrawArise(c)
                 pose.waistY = (pose.waistY or 0) + 0.12 * math.sin(t * 9 + s.ph) * claw
             end
             local since = r - A.NAME
-            local inStrike = s.isMonarch and beat >= -swing and beat < 0.16
-            local rate = inStrike and 30 or ((since >= -0.05 and since < 0.32) and 22 or (s.isMonarch and 11 or 12))
-            local zeta = inStrike and 0.86 or (s.isMonarch and 0.90 or 0.88)
-            if reduced then rate, zeta = rate * 1.6, 1.0 end
-            pose = ariseSmooth(s, pose, c.dt, rate, zeta)
+            local rate = (since >= -0.05 and since < 0.3) and 22 or (s.isMonarch and 8 or 9)
+            if reduced then rate = rate * 1.5 end
+            if s.isMonarch and beat >= -swing and beat < 0.12 then
+                s.cur = nil
+            end
+            pose = ariseSmooth(s, pose, c.dt, rate)
             local drop = (pose.drop or 0) * (s.height or 5)
             X.bootArisePose(s.rig, s.base * CFrame.new(0, y - drop, walkZ) * CFrame.Angles(lean + sway, 0, 0), pose)
             if s.isMonarch then
@@ -10010,8 +9813,7 @@ function X.bootDrawArise(c)
                 plant = CFrame.fromMatrix(Vector3.zero, right, up.Unit)
             end
         end
-        local plantTremor = (hitT >= 0 and not reduced) and (math.sin(hitT * 52) * FX.decay(hitT, 7.5) * 0.045) or 0
-        local base = CFrame.new(gripPos) * ready:Lerp(plant, FX.smoother(plantK)) * CFrame.Angles(plantTremor, 0, plantTremor * 0.7)
+        local base = CFrame.new(gripPos) * ready:Lerp(plant, plantK)
         for _, gp in ipairs(gs.parts) do gp.part.CFrame = base * gp.off end
         gs.trailHost.CFrame = base
         local tipPos = (base * CFrame.new(0, gs.tipY, 0)).Position
@@ -10092,20 +9894,18 @@ function X.bootDrawArise(c)
         local fan = win(age, 0, 0.58)
         local alpha = fan * (1 - fold) * sceneK
         if alpha > 0.001 then
-            local recoil = FX.decay(age - 0.58, 3.8) * math.sin((age - 0.58) * 10.5)
-            local span = reduced and 1 or FX.smoother(fan) + 0.13 * recoil
+            local recoil = FX.decay(age - 0.58, 4) * math.sin((age - 0.58) * 10)
+            local span = reduced and 1 or fan + 0.12 * recoil
             local sweep = (1 - fold) * span
-            local breathe = (0.18 * math.sin(t * 3.1 - u * 4.6) + 0.075 * math.sin(t * 6.0 - u * 8.2)) * rm
-            local zWave = 0.32 * math.sin(t * 2.4 - u * 3.8) * rm * sweep
+            local breathe = 0.16 * math.sin(t * 2.8 - u * 4) * rm
             local rootP = anchor + Vector3.new(side * (0.62 + u * 1.65), 0.4 - 1.68 * u, -0.55 * u)
-            local tipP = anchor + Vector3.new(side * (1 + sweep * (5.7 + 1.95 * math.sin(math.pi * u))),
-                (5.65 - 6.8 * u + breathe) * sweep + 1.4 * fold, -1.6 - u * 1.5 + zWave)
+            local tipP = anchor + Vector3.new(side * (1 + sweep * (5.6 + 1.9 * math.sin(math.pi * u))),
+                (5.6 - 6.8 * u + breathe) * sweep + 1.4 * fold, -1.6 - u * 1.5)
             local axis = CFrame.lookAt((rootP + tipP) * 0.5, tipP)
             local length = (tipP - rootP).Magnitude
             local width = (0.38 + 0.26 * (1 - u)) * (1 - 0.85 * fold)
-            local twist = side * (0.32 + 0.12 * math.sin(t * 2.8 - u * 4.2) * rm + 0.28 * fold)
             feather.blade.Size = Vector3.new(0.12, width, length)
-            feather.blade.CFrame = axis * CFrame.Angles(0, 0, twist)
+            feather.blade.CFrame = axis * CFrame.Angles(0, 0, side * 0.32)
             feather.blade.Transparency = 1 - 0.94 * alpha
             feather.tip.Size=Vector3.new(0.11,width,length*0.23)
             feather.tip.CFrame=feather.blade.CFrame*CFrame.new(0,0,-length*0.613)
@@ -10129,24 +9929,23 @@ function X.bootDrawArise(c)
     -- =========================================================================
     -- Follow the procession, pass a front guard, then keep the face on the
     -- centerline while the blade rises. All camera distances are in studs.
-    X.ariseRobe(a,t,rm,hit,moving,freeze)
+    X.ariseRobe(a,t,rm,hit)
     if a.hall then X.ariseRitual(a,r,t,rm,gateScale,keep,freeze,hit,beat) end
-    local winS = FX.winSmooth
-    local closeK = winS(r,A.EYES-0.10,0.60)
-    local revealK = winS(beat,-0.09,0.78)
+    local closeK = win(r,A.EYES-0.10,0.60)
+    local revealK = win(beat,-0.09,0.78)
     do
         local V3 = Vector3.new
         local extra = math.clamp(1.55/math.max(0.4,w/h)-1,0,2.5)
         local eye = a.headPos or ORIGIN+V3(0,4.65,3.2)
-        a.focus = a.focus and a.focus:Lerp(eye,1-math.exp(-c.dt*12)) or eye
-        local first = winS(r,0,0.58)
-        local pass = winS(r,0.32,0.57)
-        local ascend = winS(r,0.77,0.59)
-        local drift = winS(r,0.24,1.55)
-        local leanIn = winS(r,1.48,0.62)
-        local settle = winS(beat,0.5,2.8)
-        local bow = winS(r,A.NAME+0.39,0.59)
-        local returnGate = winS(r,A.COLLAPSE-0.015,0.34)
+        a.focus = a.focus and a.focus:Lerp(eye,1-math.exp(-c.dt*15)) or eye
+        local first = win(r,0,0.58)
+        local pass = win(r,0.32,0.57)
+        local ascend = win(r,0.77,0.59)
+        local drift = win(r,0.24,1.55)
+        local leanIn = win(r,1.48,0.62)
+        local settle = win(beat,0.5,2.8)
+        local bow = win(r,A.NAME+0.39,0.59)
+        local returnGate = win(r,A.COLLAPSE-0.015,0.34)
         local pos = ORIGIN+V3(0,4.7,30+extra*13)
         local look = ORIGIN+V3(0,7,-5)
         local fov = 48
@@ -10161,50 +9960,24 @@ function X.bootDrawArise(c)
         move(a.focus-ORIGIN+V3(-3.7+4.35*leanIn,-0.62+0.67*leanIn,9.2-2.27*leanIn+extra*3.2+math.max(0,a.crownY-1)*2),
             a.focus-ORIGIN+V3(0,-0.22+0.54*leanIn,0),39-4*leanIn,closeK)
         -- Pull back on contact. Crown, mantle and eclipse line up vertically.
-        move(V3(0,1.52+2.12*settle,18.7+2.9*settle+extra*12),V3(0,3.18+0.97*settle,1),51+hit*4.5,revealK)
+        move(V3(0,1.52+2.12*settle,18.7+2.9*settle+extra*12),V3(0,3.18+0.97*settle,1),51+hit*4,revealK)
         move(V3(-6.8,13.2,22.4+extra*12),V3(0,2.6,-3),49,bow)
         move(V3(0,9,12+extra*10),V3(0,11.5,-24),37,returnGate)
-        -- Organic floating handheld breath layered softly onto the rig
-        local floatAmp = rm * (1 - 0.72 * freeze)
-        local floatOff = V3(math.sin(t*0.95)*0.16, math.sin(t*1.35+0.8)*0.11, math.cos(t*0.8)*0.10) * floatAmp
-        pos = pos + floatOff
-        local kick = 0.14 * FX.decay(beat, 6.2)
-        local targetRoll = 0.048*(pass-ascend) - 0.028*(ascend-closeK) + 0.022*(bow-returnGate)
-            + 0.008*math.sin(t*1.1)*floatAmp + 0.015*math.sin(beat*26)*hit
+        local kick=0.12*FX.decay(beat,7)
+        local roll=0.043*(pass-ascend)-0.026*(ascend-closeK)+0.012*math.sin(beat*36)*hit
         if reduced then
-            pos,look,fov,kick,targetRoll=ORIGIN+V3(0,4,23+extra*11),ORIGIN+V3(0,4,0),50,0,0
+            pos,look,fov,kick,roll=ORIGIN+V3(0,4,23+extra*11),ORIGIN+V3(0,4,0),50,0,0
         end
-        -- 2nd-order damped spring camera rig for silky inertia across every cut & sweep
-        if not a.camPos then
-            a.camPos, a.camPosVel = pos, V3(0,0,0)
-            a.camLook, a.camLookVel = look, V3(0,0,0)
-            a.camFov, a.camFovVel = fov, 0
-            a.camRoll, a.camRollVel = targetRoll, 0
-        else
-            local sp = FX.springStep
-            local camW = reduced and 18 or (10.5 + 8 * hit)
-            local px, vx = sp(a.camPos.X, a.camPosVel.X, pos.X, c.dt, camW, 0.94)
-            local py, vy = sp(a.camPos.Y, a.camPosVel.Y, pos.Y, c.dt, camW, 0.94)
-            local pz, vz = sp(a.camPos.Z, a.camPosVel.Z, pos.Z, c.dt, camW, 0.94)
-            a.camPos, a.camPosVel = V3(px,py,pz), V3(vx,vy,vz)
-            local lx, lvx = sp(a.camLook.X, a.camLookVel.X, look.X, c.dt, camW + 2, 0.95)
-            local ly, lvy = sp(a.camLook.Y, a.camLookVel.Y, look.Y, c.dt, camW + 2, 0.95)
-            local lz, lvz = sp(a.camLook.Z, a.camLookVel.Z, look.Z, c.dt, camW + 2, 0.95)
-            a.camLook, a.camLookVel = V3(lx,ly,lz), V3(lvx,lvy,lvz)
-            a.camFov, a.camFovVel = sp(a.camFov, a.camFovVel, fov, c.dt, camW, 0.92)
-            a.camRoll, a.camRollVel = sp(a.camRoll, a.camRollVel, targetRoll, c.dt, 9.5, 0.90)
-        end
-        local sPos, sLook, sFov, sRoll = a.camPos, a.camLook, a.camFov, a.camRoll
-        world.camCF=CFrame.lookAt(sPos,sLook)
-            * CFrame.new(math.sin(beat*34)*kick,-math.cos(beat*29)*kick,0)*CFrame.Angles(0,0,sRoll)
-        world.camFOV=sFov
-        world.distance=(sPos-sLook).Magnitude
-        world.camFocus=CFrame.new(sLook)
+        world.camCF=CFrame.lookAt(pos,look)
+            * CFrame.new(math.sin(beat*51)*kick,-math.cos(beat*43)*kick,0)*CFrame.Angles(0,0,roll)
+        world.camFOV=fov
+        world.distance=(pos-look).Magnitude
+        world.camFocus=CFrame.new(look)
         if a.worldActive then
             local cam=workspace.CurrentCamera
             if cam then
                 cam.CameraType=Enum.CameraType.Scriptable
-                cam.CFrame,cam.FieldOfView=world.camCF,sFov
+                cam.CFrame,cam.FieldOfView=world.camCF,fov
                 cam.Focus=world.camFocus
             end
         end
@@ -10297,10 +10070,9 @@ function X.bootDrawArise(c)
         a.whisper.MaxVisibleGraphemes=math.floor(math.clamp((r-A.FREEZE)*80,0,13))
         write(a.whisper,0,3,31,hush)
         for i,l in ipairs(a.letters) do
-            local land=FX.winSmooth(beat,0.042*math.abs(i-3),0.34)
-            local floatY=math.sin(t*2.4+i*0.75)*2.4*land*rm
-            local gap=76+8*spread+24*(1-land)*rm
-            write(l,(i-3)*gap,-14-18*(1-land)*rm+floatY,98+20*(1-land)*rm,shown*land)
+            local land=win(beat,0.042*math.abs(i-3),0.32)
+            local gap=76+7*spread+22*(1-land)*rm
+            write(l,(i-3)*gap,-14-17*(1-land)*rm,98+19*(1-land)*rm,shown*land)
         end
         local grow=win(beat,0.12,0.92)
         for side,d in pairs(a.rules) do
@@ -10551,8 +10323,6 @@ local function project(camera,point,x,y,side)
     return x+p.X*f,y-p.Y*f,f
 end
 
-local VOID_POSE_KEYS={"waist","waistY","neck","neckY","lShX","lShZ","rShX","rShZ","rEl","rWr","lEl","lWr","lHip","lHipZ","rHip","rHipZ","lKn","rKn"}
-
 local function caster(v,x,y,side,t,k,motion,front)
     local a=v.actor
     if not a then return x,y end
@@ -10566,58 +10336,24 @@ local function caster(v,x,y,side,t,k,motion,front)
     view.Position=UDim2.fromScale(x/v.w,y/v.h)
     view.Size=UDim2.fromScale(side/v.w,side/v.h)
     view.ImageTransparency=1-k
-    local winS=FX.winSmooth
-    local clk=front and v.clock or t
-    local dt=a.lastClock and clamp(v.clock-a.lastClock,0,.05) or .016
-    local modeTag=(front and "F" or (v.sea and "S" or (v.t<2 and "R" or "O")))
-    local jumped=(a.lastMode~=modeTag) or (a.lastClock and math.abs(v.clock-a.lastClock)>.25)
-    a.lastClock,a.lastMode=v.clock,modeTag
-    local sway=sin(clk*1.72)*motion
-    local swayLag=sin(clk*1.72-.55)*motion
-    local drift2=cos(clk*1.12)*motion
-    local lift=winS(t,3.95,.96)
+    local sway=sin((front and v.clock or t)*1.69)*motion
+    local lift=win(t,3.95,.96)
     local sign=front and lift or 0
-    local close=winS(v.clock,4.02,1.57)
-    local turn=winS(t,8.8,2.65)
-    local reach=winS(t,9,1.95)
+    local close=win(v.clock,4.02,1.57)
+    local turn=win(t,8.8,2.65)
+    local reach=win(t,9,1.95)
+    local body=front and CFrame.Angles(0,.07*sway,0) or CFrame.Angles(.13,-.28,.12+.066*sway)
     local elbow=a.hand and a.hand.Name=="RightHand"
-    local seaDrift=v.sea and 1 or 0
-    local body=front and CFrame.Angles(.02*drift2,.085*sway,.025*swayLag)
-        or CFrame.Angles(.13+.05*sway*seaDrift,-.28+.08*drift2*seaDrift,.12+.078*sway)
-    local targetPose={
-        waist=front and (-.048*sign+.022*drift2) or (.08+.05*sway),
-        waistY=front and (-.14*sign+.035*sway) or (-.12+.06*drift2),
-        neck=front and (-.18+.26*lift+.04*swayLag) or (.28+.05*swayLag),
-        neckY=.085*sway+(front and .06*sign or 0),
-        lShX=front and (-.16-.08*sign+.05*swayLag) or (-.34+.12*sway*seaDrift),
-        lShZ=-.17-.15*motion-.10*sway-(front and .09*sign or 0),
-        rShX=front and (.17+(elbow and .75 or 1.60)*sign+.03*sway) or (.38+1.06*reach+.08*sway),
-        rShZ=front and (.15-(elbow and .68 or .46)*sign+.03*swayLag) or (.30+.07*drift2),
-        rEl=front and (.22+1.64*sign+.04*swayLag) or (.22+.12*swayLag*seaDrift),
-        rWr=.19*sign+.06*swayLag,
-        lEl=.12+.06*swayLag+(front and .14*sign or .10*seaDrift),
-        lWr=-.05+.05*sway,
-        lHip=front and (-.06+.03*sway) or (-.24+.09*sway*seaDrift),
-        lHipZ=-.12-.02*drift2,
-        rHip=front and (.08-.03*sway) or (.35-.09*sway*seaDrift),
-        rHipZ=.12+.02*drift2,
-        lKn=-.21+.05*swayLag*seaDrift,
-        rKn=front and (-.18-.03*swayLag) or (-.53+.08*sway*seaDrift),
-    }
-    if jumped or not a.poseCur then
-        a.poseCur,a.poseVel={},{}
-        for _,key in ipairs(VOID_POSE_KEYS) do
-            a.poseCur[key]=targetPose[key] or 0
-            a.poseVel[key]=0
-        end
-    else
-        local sp=FX.springStep
-        local wPose=motion>0 and 12.5 or 20
-        for _,key in ipairs(VOID_POSE_KEYS) do
-            a.poseCur[key],a.poseVel[key]=sp(a.poseCur[key],a.poseVel[key],targetPose[key] or 0,dt,wPose,.88)
-        end
-    end
-    X.bootArisePose(a.rig,body,a.poseCur)
+    X.bootArisePose(a.rig,body,{
+        waist=front and -.045*sign or .08,waistY=front and -.12*sign or -.12,
+        neck=front and (-.18+.25*lift+.035*sway) or .28,neckY=.07*sway,
+        lShX=front and -.16 or -.34,lShZ=-.17-.15*motion-.08*sway,
+        rShX=front and (.17+(elbow and .75 or 1.60)*sign) or .38+1.04*reach,
+        rShZ=front and (.15-(elbow and .68 or .46)*sign) or .30,
+        rEl=front and (.22+1.64*sign) or .22,rWr=.17*sign,lEl=.12,
+        lHip=front and -.06 or -.24,lHipZ=-.12,rHip=front and .08 or .35,rHipZ=.12,
+        lKn=-.21,rKn=front and -.18 or -.53,
+    })
     local neck=a.torso.CFrame*CFrame.new(0,a.torso.Size.Y*.5+.03*s,0)*CFrame.Angles(0,0,.095)
     a.collar.CFrame=neck
     a.seam.CFrame=neck*CFrame.new(0,.203*s,0)
@@ -10634,53 +10370,36 @@ local function caster(v,x,y,side,t,k,motion,front)
     local target,angle,distance,elevation
     if front then
         target=aim+Vector3.new(.12*s,-(.43-.17*close)*s,0)
-        local orbit=winS(v.clock,3.89,3.17)
-        angle=pi+motion*(.39-(elbow and .76 or .56)*orbit+.03*sin(v.clock*1.4))
-        distance=(9.1+motion*(-2.3*close+2.15*winS(v.clock,5.81,1.45)))*s
-        elevation=(-.46+.09*sin(v.clock*1.8)*motion)*s
+        local orbit=win(v.clock,3.89,3.17)
+        angle=pi+motion*(.39-(elbow and .76 or .56)*orbit)
+        distance=(9.1+motion*(-2.3*close+2.15*win(v.clock,5.81,1.45)))*s
+        elevation=-.46*s
     else
-        target=Vector3.new(0,.08*sway*s,0)
-        angle=motion*(-.87+1.17*turn+.04*sin(t*1.2))
+        target=Vector3.new(0,0,0)
+        angle=motion*(-.87+1.17*turn)
         distance=13.4*s
-        elevation=(-1.3+.14*drift2)*s
+        elevation=-1.3*s
     end
-    local wantPos=target+Vector3.new(sin(angle)*distance,elevation,cos(angle)*distance)
-    if jumped or not a.camPos then
-        a.camPos,a.camPosVel=wantPos,Vector3.new(0,0,0)
-        a.camTgt,a.camTgtVel=target,Vector3.new(0,0,0)
-    else
-        local sp=FX.springStep
-        local px,vx=sp(a.camPos.X,a.camPosVel.X,wantPos.X,dt,11,.92)
-        local py,vy=sp(a.camPos.Y,a.camPosVel.Y,wantPos.Y,dt,11,.92)
-        local pz,vz=sp(a.camPos.Z,a.camPosVel.Z,wantPos.Z,dt,11,.92)
-        a.camPos,a.camPosVel=Vector3.new(px,py,pz),Vector3.new(vx,vy,vz)
-        local tx,tvx=sp(a.camTgt.X,a.camTgtVel.X,target.X,dt,13,.94)
-        local ty,tvy=sp(a.camTgt.Y,a.camTgtVel.Y,target.Y,dt,13,.94)
-        local tz,tvz=sp(a.camTgt.Z,a.camTgtVel.Z,target.Z,dt,13,.94)
-        a.camTgt,a.camTgtVel=Vector3.new(tx,ty,tz),Vector3.new(tvx,tvy,tvz)
-    end
-    a.cam.CFrame=CFrame.lookAt(a.camPos,a.camTgt)
+    local pos=target+Vector3.new(sin(angle)*distance,elevation,cos(angle)*distance)
+    a.cam.CFrame=CFrame.lookAt(pos,target)
     view.Ambient=front and rgb(129,139,174) or rgb(12,22,49)
     if front then
         local eye=head.CFrame*CFrame.new(-.176*head.Size.X,.025*head.Size.Y,-.51*head.Size.Z)
         local ex,ey,f=project(a.cam,eye.Position,x,y,side)
-        local eyePulse=1+.12*sin(v.clock*7.5)*motion
-        spark(v,45,ex,ey,f*s*(.50+.31*sign)*eyePulse,-.06+.05*sway,k*(.58+.42*sign),ice)
+        spark(v,45,ex,ey,f*s*(.50+.29*sign),-.06,k*(.58+.42*sign),ice)
     end
-    local gain=(v.t<2 or v.sea) and 0 or front and winS(v.clock,4.1,.66)*(1-winS(v.clock,5.52,1.23)) or winS(t,9,.7)*(1-winS(t,10.5,1.13))
+    local gain=(v.t<2 or v.sea) and 0 or front and win(v.clock,4.1,.66)*(1-win(v.clock,5.52,1.23)) or win(t,9,.7)*(1-win(t,10.5,1.13))
     for i,e in ipairs(a.echoes) do
         local j=math.ceil(i*.5)
         local sideSign=i%2==1 and -1 or 1
-        local pulse=1+.045*sin(v.clock*4.8-j*.85)*motion
-        local ratio=((front and .67 or .77)^j)*pulse
+        local ratio=(front and .67 or .77)^j
         local delta=front and v.w*.20 or side*.65
         e.view.Visible=gain>.01 and i<=v.cfg.echoes
         if e.view.Visible then
-            local driftX=sideSign*delta*(1-ratio)/(front and .33 or .23)+sideSign*side*.016*sin(v.clock*3.4-j)*motion
-            local driftY=(front and 1 or -1)*side*.105*(1-ratio)+side*.012*cos(v.clock*2.9-i)*motion
-            e.view.Position=UDim2.fromScale((x+driftX)/v.w,(y+driftY)/v.h)
+            e.view.Position=UDim2.fromScale((x+sideSign*delta*(1-ratio)/(front and .33 or .23))/v.w,
+                (y+(front and 1 or -1)*side*.105*(1-ratio))/v.h)
             e.view.Size=UDim2.fromScale(side*ratio/v.w,side*ratio/v.h)
-            e.view.ImageTransparency=1-k*gain*.50*ratio*(.88+.12*sin(v.clock*6.2-i))
+            e.view.ImageTransparency=1-k*gain*.48*ratio
             for _,pair in ipairs(e.parts) do pair[1].CFrame=pair[2].CFrame end
         end
     end
@@ -10702,13 +10421,13 @@ function X.bootBuildVoid(o,tierName)
         v.words[i]=table.concat(word)
     end
     local rnd=Random.new(9941)
-    for i=1,math.max(240,cfg.stars) do
+    for i=1,math.max(220,cfg.stars) do
         v.seeds[i]={rnd:NextNumber(),rnd:NextNumber(),rnd:NextNumber(),rnd:NextNumber(),rnd:NextNumber()}
     end
     local counts={
-        orb=64+math.ceil(cfg.fibers/2), ring=76, arc=64,
-        ray=420+cfg.dust*13, wash=36,
-        box=math.max(200,cfg.stars+90), kanji=cfg.rows+56, caption=4,
+        orb=26+math.ceil(cfg.fibers/3), ring=42, arc=28,
+        ray=262+cfg.dust*9, wash=22,
+        box=math.max(125,cfg.stars+16), kanji=cfg.rows+24, caption=2,
     }
     for kind,n in pairs(counts) do
         v.pool[kind]={used=0}
@@ -10750,84 +10469,69 @@ local function lids(v,x,y,u,open)
 end
 
 local function eye(v,r,V,x,y,u,motion)
-    local winS=FX.winSmooth
     local open=FX.outExpo((r-V.SLIT)/.31)
-    local z=winS(r,.60,.15)
-    local zoom=1+motion*12.5*z^3
-    local radius=u*(.205+.021*winS(r,V.SLIT,.56))*zoom
+    local z=win(r,.60,.15)
+    local zoom=1+motion*12*z^3
+    local radius=u*(.205+.019*win(r,V.SLIT,.56))*zoom
+    local p=radius*(.45-.17*win(r,V.SLIT,.24)+.132*win(r,V.ZOOM-.17,.2)+.23*z)
     local t=r*motion
-    local microPulse=.024*sin(t*14)*motion*(1-z)
-    local p=radius*(.45-.17*winS(r,V.SLIT,.24)+.132*winS(r,V.ZOOM-.17,.2)+.23*z+microPulse)
-    local s=x+u*(.036*(1-winS(r,V.SLIT,.3))-.011*sin(5.6*t))*(1-z)
-    local a=y-u*(.012+.004*cos(4.2*t)*motion)*(1-z)
-    local k=1-winS(z,.60,.28)
+    local s=x+u*(.036*(1-win(r,V.SLIT,.3))-.009*sin(6*t))*(1-z)
+    local a=y-u*.012*(1-z)
+    local k=1-win(z,.60,.28)
     paint(v,"wash",2,x,y,v.w,u*1.2,0,shadow,1)
-    glow(v,3,x,y,u*1.56,u*.69,-.06+.02*sin(t*3),teal,.84)
-    glow(v,4,x,y,u*1.02,u*.62,-.06-.02*sin(t*3),azure,.88)
+    glow(v,3,x,y,u*1.52,u*.67,-.06,teal,.82)
+    glow(v,4,x,y,u*.99,u*.6,-.06,azure,.85)
     orb(v,5,s,a,radius*2.05,black,1)
     orb(v,6,s,a,radius*1.98,indigo,1)
-    orb(v,6,s,a,radius*1.86,blue,.76)
+    orb(v,6,s,a,radius*1.86,blue,.74)
     for i=1,9 do
-        local d=radius*(1.87-.129*i)*(1+.008*sin(t*7+i)*motion)
+        local d=radius*(1.87-.129*i)
         orb(v,7,s,a,d,i>6 and ice or azure,.16+i*.016)
     end
     for i=1,6 do
-        paint(v,"arc",8,s,a,radius*(1.88-.16*i),radius*.13,1.5+.07*i+t*(i%2==0 and .45 or -.35),night,.79)
+        paint(v,"arc",8,s,a,radius*(1.88-.16*i),radius*.13,1.5+.07*i,night,.79)
     end
     -- Separate inner and outer bands turn against one another as the pupil focuses.
     for i=1,v.cfg.fibers do
         local q=v.seeds[i]
-        local b=2*pi*i/v.cfg.fibers+t*(i%2==0 and .42 or -.24)
-        local shimmer=.86+.14*sin(t*9+q[1]*18)*motion
-        local len=radius*(.14+.66*q[2])*shimmer
+        local b=2*pi*i/v.cfg.fibers+t*(i%2==0 and .34 or -.19)
+        local len=radius*(.14+.64*q[2])
         local dist=radius*(.43+q[1]*.39)
         local col=i%4==0 and night or spectrum[1+i%6]
         paint(v,"ray",9,s+dist*cos(b),a+dist*sin(b),len,radius*(.004+.023*q[3]),
-            b+.18*(q[4]-.5),col,(.28+.7*q[5])*shimmer)
+            b+.18*(q[4]-.5),col,.28+.7*q[5])
         if i%3==0 then
-            orb(v,10,s+dist*cos(b),a+dist*sin(b),radius*(.005+.018*q[4]),white,q[3]*shimmer)
+            orb(v,10,s+dist*cos(b),a+dist*sin(b),radius*(.005+.017*q[4]),white,q[3])
         end
     end
-    -- Crystalline filigree arcs counter-rotating along the iris limbus
-    for i=1,6 do
-        local ang=i*pi/3+t*(i%2==0 and 1.15 or -.85)
-        paint(v,"arc",10,s,a,radius*(1.62+.05*i),radius*.008,ang,i%2==0 and ice or lilac,.58*k)
-    end
     for i=1,4 do
-        paint(v,"ring",11,s,a,2*p+radius*i*.034,radius*.019,0,ice,(.85+.12*sin(t*11+i))/i)
+        paint(v,"ring",11,s,a,2*p+radius*i*.034,radius*.019,0,ice,.85/i)
     end
     -- Star clusters refract around the contracting pupil.
     for i=1,v.cfg.dust do
         local q=v.seeds[i]
-        local b=q[1]*2*pi+t*(1.15+q[3]*1.1)
+        local b=q[1]*2*pi+t*(1+q[3])
         local dist=p+(radius*.9-p)*q[2]
         local px,py=s+dist*cos(b),a+dist*sin(b)
-        paint(v,"ray",11,px,py,radius*(.10+.35*q[2]),radius*.02,b+1.39,ice,.66)
-        paint(v,"box",11,px,py,radius*.014,radius*.014,b,white,.89)
+        paint(v,"ray",11,px,py,radius*(.10+.33*q[2]),radius*.02,b+1.39,ice,.64)
+        paint(v,"box",11,px,py,radius*.013,radius*.013,b,white,.87)
     end
     orb(v,12,s,a,p*2,black,1)
-    -- Living mini-singularity spinning inside the pupil
-    local ghost=winS(r,.19,.24)*.78
-    paint(v,"arc",13,s,a,p*.74,p*.048,1.42+t*1.9,azure,ghost)
-    paint(v,"arc",13,s,a,p*.92,p*.024,-1.1-t*2.4,lilac,.68*ghost)
+    local ghost=win(r,.21,.24)*.73
+    paint(v,"arc",13,s,a,p*.72,p*.046,1.42,azure,ghost)
     paint(v,"ring",13,s,a,p*.7,p*.018,0,ice,ghost)
-    paint(v,"ray",13,s,a,p*2.02,p*.022,-.28+.08*sin(t*3.2),ice,ghost)
-    paint(v,"ray",13,s,a,p*1.86,p*.17,-.28+.08*sin(t*3.2),blue,.50*ghost)
-    for i=1,4 do
-        local mb=i*pi*.5+t*3.2
-        orb(v,13,s+p*.44*cos(mb),a+p*.44*sin(mb),p*.06,white,.72*ghost)
-    end
-    paint(v,"arc",13,s,a,p*2,radius*.018,1.2+t*1.4,white,.96)
-    paint(v,"arc",13,s,a,radius*1.85,radius*.013,-1.25-t*.65,ice,.92)
-    spark(v,14,s-radius*.33,a-radius*.26,radius*(.82+.08*sin(t*8)*motion),-.14+.04*sin(t*4),k,white)
+    paint(v,"ray",13,s,a,p*1.94,p*.021,-.28,ice,ghost)
+    paint(v,"ray",13,s,a,p*1.82,p*.17,-.28,blue,.48*ghost)
+    paint(v,"arc",13,s,a,p*2,radius*.017,1.2+t,white,.96)
+    paint(v,"arc",13,s,a,radius*1.85,radius*.012,-1.25,ice,.9)
+    spark(v,14,s-radius*.33,a-radius*.26,radius*.8,-.14,k,white)
     orb(v,16,s-radius*.45,a-radius*.32,radius*.13,white,.95*k)
     orb(v,16,s-radius*.54,a-radius*.18,radius*.05,white,.89*k)
     orb(v,16,s+radius*.39,a+radius*.23,radius*.07,ice,k)
-    local lidFlutter=1+.018*sin(t*13)*motion*(1-z)*winS(r,V.SLIT+.1,.2)
-    lids(v,x,y,u*(1+motion*2*z*z),clamp(open*lidFlutter,0,1.06))
-    local flash=decay(r-V.SLIT,11)*motion
-    glow(v,22,x,y,u*1.95,u*.22,-.067,azure,flash)
-    paint(v,"ray",23,x,y,u*1.98,u*.006,-.067,white,flash)
+    lids(v,x,y,u*(1+motion*2*z*z),open)
+    local flash=decay(r-V.SLIT,12)*motion
+    glow(v,22,x,y,u*1.9,u*.2,-.067,azure,flash)
+    paint(v,"ray",23,x,y,u*1.94,u*.005,-.067,white,flash)
 end
 
 -- Multi-plane starfield. A pinhole projection lengthens the nearer stars.
@@ -10911,58 +10615,46 @@ local function horizon(v,x,y,R,a,t,k,hit)
     for i=1,4 do
         paint(v,"arc",9,x,y,R*(2.22+i*.12),R*.009,a-1.2+.12*i,lilac,k*.65/i)
     end
-    -- Twin relativistic polar energy jets pulsing gently and flaring on impact
-    local jetGain=k*(.26+.10*sin(t*2.3)+.95*hit)
-    if jetGain>.02 then
-        local jetLen=R*(4.2+2.6*hit+.35*sin(t*1.9))
-        local jetAng=a+pi*.5
-        glow(v,8,x,y,jetLen,R*(.42+.28*hit),jetAng,lilac,jetGain*.55)
-        paint(v,"ray",9,x,y,jetLen*1.12,R*(.032+.04*hit),jetAng,ice,jetGain*.82)
-        paint(v,"ray",9,x,y,jetLen*.88,R*(.012+.018*hit),jetAng,white,jetGain*.92)
-    end
-    -- Keplerian differential rotation: inner accretion dust whips faster than outer dust
     for i=1,v.cfg.dust do
         local q=v.seeds[i]
+        local b=(q[1]*2*pi+t*(.14+q[3]*.48))
         local rr=1.05+q[2]^2*.68
-        local kepler=.62/(rr^1.45)
-        local b=(q[1]*2*pi+t*(kepler+q[3]*.32))
-        paint(v,"ray",10,x+R*rr*cos(b),y+R*rr*sin(b),R*(.052+.26*q[3]),R*.009,
-            b+pi*.5,spectrum[1+i%6],k*(.20+q[4]*.72))
+        paint(v,"ray",10,x+R*rr*cos(b),y+R*rr*sin(b),R*(.048+.24*q[3]),R*.009,
+            b+pi*.5,spectrum[1+i%6],k*(.18+q[4]*.7))
     end
     -- Layered gas streams above and below the disk's midplane.
     for i=1,v.cfg.dust do
         local q=v.seeds[i]
         local dx=(i%2==0 and -1 or 1)*(.85+q[1]*3.6)
         local dy=(q[2]-.48)*(.18+math.abs(dx)*.094)
-        local offset=sin(t*.85+6*q[3])*.22
-        strip(11,dx+offset,dy,.78+q[3]*3.1,.007+q[4]^3*.047,-.035*dx*dy,
-            spectrum[1+i%6],(.20+q[5]*.54)*(1.16-math.abs(dx)*.15))
+        local offset=sin(t*.7+6*q[3])*.18
+        strip(11,dx+offset,dy,.75+q[3]*3,.007+q[4]^3*.047,-.035*dx*dy,
+            spectrum[1+i%6],(.19+q[5]*.52)*(1.16-math.abs(dx)*.15))
     end
     strip(12,0,.018,12,.079,0,azure,.93)
     strip(12,0,0,14,.014,0,white,1)
     orb(v,13,x,y,R*2,black,k)
-    paint(v,"ring",14,x,y,2*R,R*(.048+.012*hit),0,azure,k)
+    paint(v,"ring",14,x,y,2*R,R*.048,0,azure,k)
     paint(v,"ring",15,x,y,2*R,R*.016,0,white,k)
-    paint(v,"arc",16,x,y,R*2.02,R*.043,a+.72+.18*sin(t*1.1),pearl,k)
-    paint(v,"arc",16,x,y,R*1.957,R*.019,a-1.37-.24*t,blue,k*.95)
-    paint(v,"ring",16,x,y,R*1.84,R*.006,0,azure,k*.28)
-    -- A narrow foreground ribbon with multi-harmonic flowing plasma waves.
+    paint(v,"arc",16,x,y,R*2.02,R*.043,a+.72,pearl,k)
+    paint(v,"arc",16,x,y,R*1.957,R*.019,a-1.37,blue,k*.95)
+    paint(v,"ring",16,x,y,R*1.84,R*.006,0,azure,k*.26)
+    -- A narrow foreground ribbon with a shallow, moving bow.
     for i=-10,10 do
         local q=i/10
-        local wave=.016*sin(q*6.5-t*2.4)+.008*sin(q*11+t*3.8)
-        local dy=.165*(1-q*q)+wave
+        local dy=.165*(1-q*q)
         local dx=q*2.55
-        local slope=-.129*q+.03*cos(q*6.5-t*2.4)
-        strip(17,dx,dy,.96,.152,slope,blue,.39)
-        strip(18,dx,dy,.89,.064,slope,azure,.75)
-        strip(19,dx,dy,.82,.019,slope,ice,.98)
-        strip(20,dx,dy-.015,.68,.009,slope,white,.95)
-        strip(20,dx,dy+.04+.020*sin(q*5.5+t*1.8),.74,.009,slope,lilac,.58)
+        local slope=-.129*q
+        strip(17,dx,dy,.96,.152,slope,blue,.38)
+        strip(18,dx,dy,.89,.064,slope,azure,.73)
+        strip(19,dx,dy,.82,.019,slope,ice,.97)
+        strip(20,dx,dy-.015,.68,.009,slope,white,.94)
+        strip(20,dx,dy+.04+.017*sin(q*5+t),.73,.009,slope,lilac,.55)
     end
-    strip(21,0,.145,9.6,.008,0,white,.49)
-    local hot=1+.20*sin(t*1.65)
-    spark(v,22,x-R*(ca*hot+sa*.115),y+R*(ca*.115-sa*hot),R*(1.06+hit*2.4),a+.06*sin(t*2),k,pearl)
-    glow(v,22,x+R*ca,y+R*sa,R*(2.5+hit),R*(.62+.2*sin(t*1.8)),a,white,k*.68*fx)
+    strip(21,0,.145,9.6,.008,0,white,.47)
+    local hot=1+.18*sin(t*1.4)
+    spark(v,22,x-R*(ca*hot+sa*.115),y+R*(ca*.115-sa*hot),R*(1.02+hit*2.2),a,k,pearl)
+    glow(v,22,x+R*ca,y+R*sa,R*2.5,R*.6,a,white,k*.65*fx)
     strip(23,1,.1,4,.015,.02,white,.97)
     strip(23,-1,.107,5,.027,-.015,pearl,.82)
 end
@@ -10972,28 +10664,23 @@ local function lettering(v,chars,sub,x,y,size,k,subGain,gap,attack,r)
     local spacing=size*gap
     for i,ch in ipairs(chars) do
         local since=title and r-FX.VOID.NAME or r-(.04+(i-1)*.14)
-        local light=k*(since>=0 and FX.winSmooth(since,0,title and .08 or .05) or 0)
-        local kick=attack*decay(since,title and 14 or 22)
-        local floatY=(since>0 and attack>0) and (sin(v.clock*2.5+i*.85)*size*.026*(1-kick)) or 0
+        local light=k*(since>=0 and 1 or 0)
+        local kick=attack*decay(since,title and 16 or 25)
         local xx=x+(i-2.5)*spacing
-        local yy=y+size*kick*(title and -.20 or .15)+floatY
-        local h=size*(1+.30*kick)
+        local yy=y+size*kick*(title and -.18 or .14)
+        local h=size*(1+.28*kick)
         paint(v,"kanji",53,xx,yy+size*.045,h*2,h*2,0,black,light*.94,ch)
-        if kick>.02 then
-            paint(v,"kanji",54,xx+size*.046*kick,yy,h*2,h*2,0,lilac,light*.72,ch)
-        end
-        paint(v,"kanji",54,xx-size*.046*kick,yy,h*2,h*2,0,ice,light,ch)
+        paint(v,"kanji",54,xx-size*.042*kick,yy,h*2,h*2,0,ice,light,ch)
         paint(v,"kanji",55,xx,yy,h*2,h*2,0,white,light,ch)
     end
     local baseline=y+size*.97
     local labelSize=math.min(v.w*.053,math.max(11,size*(title and .277 or .37)))
     local len=labelSize*(title and 12.5 or 15.5)
-    local subS=FX.smoother(subGain)
-    paint(v,"caption",56,x,baseline,len*1.6,labelSize*2,0,ice,k*subS,sub)
+    paint(v,"caption",56,x,baseline,len*1.6,labelSize*2,0,ice,k*subGain,sub)
     for side=-1,1,2 do
         local xx=x+side*(len*.56+size*.39)
-        paint(v,"ray",56,xx,baseline,size*1.9*subS,1.2,0,azure,k*subS)
-        paint(v,"box",57,xx,baseline,size*.06,size*.06,pi/4+v.clock*.8*attack,white,k*subS)
+        paint(v,"ray",56,xx,baseline,size*1.85,1,0,azure,k*subGain)
+        paint(v,"box",57,xx,baseline,size*.056,size*.056,pi/4,white,k*subGain)
     end
 end
 
@@ -11057,21 +10744,17 @@ local function fracture(v,t,u,motion)
         end)
         v.focus={px,py}
     end
-    local winS=FX.winSmooth
-    local hb=decay(t-.22,12)+.65*decay(t-.47,14)+decay(t-1.01,12)+.65*decay(t-1.26,14)
-    local tremor=u*.0045*hb*motion
-    local x=w*v.focus[1]+tremor*sin(t*58)
-    local y=h*v.focus[2]+tremor*cos(t*49)
-    local dark=winS(t,1.50,.48)
-    -- Hold a softly breathing silhouette on the fracture point while the live map drains of colour.
-    local stand=winS(t,.15,.51)*(1-winS(t,1.46,.39))
+    local x,y=w*v.focus[1],h*v.focus[2]
+    local dark=win(t,1.50,.48)
+    -- Hold a still silhouette on the fracture point while the live map drains of colour.
+    local stand=win(t,.15,.51)*(1-win(t,1.46,.39))
     if stand>.005 then
-        caster(v,x,y,u*.51,9,.92*stand,motion*.22,false)
+        caster(v,x,y,u*.51,9,.92*stand,0,false)
     elseif v.actor then v.actor.view.Visible=false end
-    paint(v,"box",1,w*.5,h*.5,w,h,0,night,.12+.52*winS(t,0,1.5))
-    paint(v,"wash",3,x,y,math.max(w,h)*3,u*(.66+.14*hb),-.05,blue,.35*stand*(1+.35*hb))
-    paint(v,"ray",3,x,y,u*1.65,u*(.004+.004*hb),-.05,ice,.64*stand)
-    spark(v,4,x,y,u*(.63+.18*hb),.32+.06*sin(t*4),.78*stand,ice)
+    paint(v,"box",1,w*.5,h*.5,w,h,0,night,.12+.52*win(t,0,1.5))
+    paint(v,"wash",3,x,y,math.max(w,h)*3,u*.66,-.05,blue,.35*stand)
+    paint(v,"ray",3,x,y,u*1.6,u*.004,-.05,ice,.62*stand)
+    spark(v,4,x,y,u*.63,.32,.78*stand,ice)
     for i=1,13 do
         local q=v.seeds[i]
         local a=(i+q[1]*.72)*2*pi/13
@@ -11079,190 +10762,142 @@ local function fracture(v,t,u,motion)
         for j=1,9 do
             local b=a+sin(i*24+j*17)*.47
             local len=(.026+.136*v.seeds[9*i+j][3])*u
-            local k=winS(t,.22+j*.072+q[2]*.4,.112)
+            local k=win(t,.22+j*.072+q[2]*.4,.112)
             local dx,dy=cos(b)*len,sin(b)*len
-            local crackPulse=.82+.18*sin(t*16+i*2+j)*motion+.35*hb
-            paint(v,"box",5,xx+dx*k*.5,yy+dy*k*.5,len*k+1,u*.0019,b,ice,k*(1-j*.066)*crackPulse)
+            paint(v,"box",5,xx+dx*k*.5,yy+dy*k*.5,len*k+1,u*.0018,b,ice,k*(1-j*.066))
             if j%3==1 then
-                paint(v,"ray",6,xx,yy,len*2.15,u*.011,b,azure,.74*k*crackPulse)
-                local brAng=b+.81+.12*sin(t*24+i+j)*motion
-                paint(v,"ray",6,xx+len*.38*cos(brAng),yy+len*.38*sin(brAng),len,u*.0022,brAng,ice,k*crackPulse)
+                paint(v,"ray",6,xx,yy,len*2.1,u*.011,b,azure,.72*k)
+                paint(v,"ray",6,xx+len*.38*cos(b+.81),yy+len*.38*sin(b+.81),len,u*.002,b+.81,ice,k)
             end
             xx,yy=xx+dx,yy+dy
         end
     end
-    -- Drifting reality shatter fragments floating outward from the fracture point
-    if FX.VOID.PARTICLES and motion>0 then
-        for i=1,22 do
-            local q=v.seeds[40+i]
-            local age=winS(t,.32+q[1]*.55,1.15)
-            if age>.01 then
-                local ang=q[2]*2*pi+age*.35
-                local dist=u*(.08+.48*age*(.6+q[3]))
-                local fx,fy=x+dist*cos(ang),y+dist*sin(ang)
-                local sz=u*(.007+.016*q[4])*(1-.4*age)
-                paint(v,"box",7,fx,fy,sz,sz*.52,ang+age*3.2*q[5],i%3==0 and lilac or ice,sin(age*pi)*.68*(1-dark))
-            end
-        end
-    end
-    -- Heartbeat-synced chromatic pressure rings
-    for i,bt in ipairs({.22,.47,1.01,1.26}) do
-        local k=winS(t,bt,.72)
-        if k>0 and k<1 then
-            local col=i%2==1 and ice or lilac
-            paint(v,"ring",7,x,y,(.11+.98*k)*u,u*(.0025+.002*(1-k)),0,col,(1-k)*k*2.9*motion)
-        end
+    for i=1,2 do
+        local k=win(t,.23+(i-1)*.79,.83)
+        paint(v,"ring",7,x,y,(.13+.94*k)*u,u*.003,0,ice,(1-k)*k*2.8*motion)
     end
     paint(v,"box",59,w*.5,h*.5,w,h,0,black,dark)
 end
 
 local function casting(v,t,u,motion)
-    local winS=FX.winSmooth
     local w,h=v.w,v.h
     local x,y=w*.5,h*.46
-    local enter=winS(t,3.83,.26)
-    local snap=decay(v.clock-7.08,5.5)
-    local burst=winS(t,5.27,.79)
-    local k=enter*(1-winS(t,5.52,.48))
-    local focus=winS(v.clock,4,1.35)
-    local lean=motion*(.065*(1-focus)+.007*snap*sin(24*(t-5.28)))
+    local enter=win(t,3.83,.26)
+    local snap=decay(v.clock-7.08,6)
+    local burst=win(t,5.27,.79)
+    local k=enter*(1-win(t,5.52,.48))
+    local focus=win(v.clock,4,1.35)
+    local lean=motion*(.065*(1-focus)+.007*snap*sin(29*(t-5.28)))
     x+=lean*u
-    sky(v,x,y,u,t*.45*motion,.09,-.17+.03*sin(v.clock*.8)*motion,0,.88)
-    glow(v,9,x,y,u*2.25,u*1.25,-.2,blue,.88)
-    for i=1,9 do
-        local dir=i%2==0 and 1 or -1
-        paint(v,"arc",12,x,y,u*(.45+i*.068),u*(i==2 and .006 or .0019),
-            i*1.8+dir*v.clock*(.75+.12*i)*motion,i%3==0 and lilac or ice,.74)
+    sky(v,x,y,u,t*.45*motion,.08,-.17,0,.87)
+    glow(v,9,x,y,u*2.2,u*1.2,-.2,blue,.87)
+    for i=1,7 do
+        paint(v,"arc",12,x,y,u*(.47+i*.074),u*(i==2 and .006 or .0018),i*2+v.clock*motion,ice,.72)
     end
-    -- Dual counter-rotating kanji rings (inner fast ring + outer slow halo)
     for i=1,16 do
-        local a=pi*i/8+.34*v.clock*motion
-        local d=(.415+.019*sin(t*3.2+i))*u
+        local a=pi*i/8+.31*v.clock*motion
+        local d=(.418+.018*sin(t*3+i))*u
         local s=.041*u
-        paint(v,"kanji",13,x+d*cos(a),y+d*sin(a),2*s,2*s,0,ice,.64,glyphs[1+i%#glyphs])
-    end
-    for i=1,12 do
-        local a=pi*i/6-.19*v.clock*motion
-        local d=(.565+.015*cos(t*2.4+i))*u
-        local s=.029*u
-        paint(v,"kanji",11,x+d*cos(a),y+d*sin(a),2*s,2*s,0,lilac,.40*k,glyphs[1+(i+4)%#glyphs])
+        paint(v,"kanji",13,x+d*cos(a),y+d*sin(a),2*s,2*s,0,ice,.62,glyphs[1+i%#glyphs])
     end
     local px,py=caster(v,x,y,u*1.08,t,k,motion,true)
-    -- The charge sits in space above the hand. Light spirals into the core with pre-detonation pinch.
+    -- The charge sits in space above the hand. Light spirals into the core.
     local time=v.clock
-    local charge=winS(time,4.5,1.99)
-    local pinch=FX.pulse01(clamp((time-6.72)/.36,0,1))
+    local charge=win(time,4.5,1.99)
     local a=(time-4.5)*motion
-    local intensity=k*winS(time,4.42,.55)*(1-winS(time,7.08,.36))
-    local radius=u*(.009+.048*charge+.0024*sin(a*5.5))*(1-.32*pinch*motion)
+    local intensity=k*win(time,4.42,.55)*(1-win(time,7.08,.36))
+    local radius=u*(.009+.047*charge+.002*sin(a*5))
     if intensity>.002 then
-        glow(v,45,px,py,radius*12.5,radius*9.5,-.04+.1*sin(a),blue,intensity*.95)
+        glow(v,45,px,py,radius*12,radius*9,-.04,blue,intensity*.94)
         for i=1,9 do
             local b=i/9
             paint(v,"ring",46,px,py,radius*(2+1.55*b*b),radius*.142,0,azure,(1-b)*intensity*.48)
         end
-        for i=1,4 do
-            local dir=i%2==0 and 1 or -1
-            local b=1.57*i+dir*1.45*a
-            paint(v,"arc",47,px,py,radius*(2.15+i*.56),.0024*u,b,
-                i==1 and pearl or i==4 and lilac or ice,intensity*.94)
+        for i=1,3 do
+            local b=2.094*i+1.22*a
+            paint(v,"arc",47,px,py,radius*(2.2+i*.61),.0024*u,b,
+                i==1 and pearl or ice,intensity*.94)
         end
         if FX.VOID.PARTICLES then
             for i=1,v.cfg.dust*2 do
                 local q=v.seeds[i]
-                local p=(q[2]+a*(.44+.58*q[3]))%1
-                local d=radius*(1.1+4.8*(1-p)^2)*(1-.25*pinch)
-                local b=q[1]*2*pi+p*3.8+1.05*a
+                local p=(q[2]+a*(.39+.52*q[3]))%1
+                local d=radius*(1.1+4.6*(1-p)^2)
+                local b=q[1]*2*pi+p*3.4+.94*a
                 local alpha=sin(p*pi)*intensity
-                paint(v,"ray",48,px+d*cos(b),py+d*sin(b),radius*(.28+.84*q[4]),.003*u,b+1.03,
+                paint(v,"ray",48,px+d*cos(b),py+d*sin(b),radius*(.26+.79*q[4]),.003*u,b+1.03,
                     spectrum[1+i%6],alpha)
             end
         end
         orb(v,49,px,py,2*radius,night,intensity)
-        paint(v,"ring",50,px,py,2*radius,.0032*u,0,ice,intensity)
-        paint(v,"ray",51,px,py,radius*(7.9+2.2*pinch),.005*u,-.16+.05*sin(a*2),white,intensity)
-        -- Twin orbiting plasma satellites around the miniature singularity
-        for j=1,2 do
-            local theta=-.16+a*(j==1 and 1.15 or -1.45)+j*pi
-            local sr=radius*(j==1 and 1.05 or 1.48)
-            orb(v,51,px+sr*cos(theta),py+sr*sin(theta),radius*(j==1 and .23 or .16),j==1 and white or ice,intensity)
-        end
+        paint(v,"ring",50,px,py,2*radius,.003*u,0,ice,intensity)
+        paint(v,"ray",51,px,py,radius*7.7,.005*u,-.16,white,intensity)
+        local theta=-.16+a*.82
+        orb(v,51,px+radius*cos(theta),py+radius*sin(theta),radius*.22,white,intensity)
     end
     local diameter=math.sqrt(w*w+h*h)*1.8*burst^2+2*radius*charge
     if motion==1 then
-        orb(v,52,px,py,diameter,black,winS(t,5.24,.06))
-        paint(v,"ring",53,px,py,diameter,u*.0085,0,ice,.94*winS(t,5.24,.06))
-        paint(v,"ring",54,px,py,diameter+u*.025,u*.0035,0,azure,burst*2)
-        paint(v,"ring",54,px,py,diameter+u*.052,u*.002,0,lilac,burst*1.4)
+        orb(v,52,px,py,diameter,black,win(t,5.24,.06))
+        paint(v,"ring",53,px,py,diameter,u*.008,0,ice,.92*win(t,5.24,.06))
+        paint(v,"ring",54,px,py,diameter+u*.023,u*.003,0,azure,burst*2)
     end
-    paint(v,"wash",55,x,y,w*2,u*.75,0,white,snap*.70*motion)
-    paint(v,"box",56,w*.5,h*.5,w,h,0,black,1-enter+winS(t,5.83,.17))
+    paint(v,"wash",55,x,y,w*2,u*.72,0,white,snap*.68*motion)
+    paint(v,"box",56,w*.5,h*.5,w,h,0,black,1-enter+win(t,5.83,.17))
 end
 
--- Curved flight path with projected depth, banking rings, vortex ribbons and speed-lines.
+-- Curved flight path with projected depth, banking rings and drifting clouds.
 local function tunnel(v,t,u,motion)
-    local winS=FX.winSmooth
     local w,h=v.w,v.h
     local z=clamp((t-6)/3,0,1)
-    local fade=winS(t,6,.18)*(1-winS(t,8.52,.60))
-    local speed=motion*(z*2.55+z*z*1.9)
+    local fade=win(t,6,.18)*(1-win(t,8.52,.60))
+    local speed=motion*(z*2.5+z*z*1.8)
     local r=pi*z*2
-    local x=w*.5+u*.19*sin(r)*motion*(1-winS(t,8.25,.48))
-    local y=h*.5+u*.089*sin(1.5*r)*motion*(1-winS(t,8.25,.48))
-    local bankRoll=-.22*speed+.14*cos(r)*motion
-    sky(v,x,y,u,speed,1.72*motion,bankRoll,0,fade)
-    for i=1,16 do
-        local depth=(i/16+.36*speed)%1
+    local x=w*.5+u*.19*sin(r)*motion*(1-win(t,8.25,.48))
+    local y=h*.5+u*.089*sin(1.5*r)*motion*(1-win(t,8.25,.48))
+    sky(v,x,y,u,speed,1.65*motion,-.22*speed,0,fade)
+    for i=1,13 do
+        local depth=(i/13+.35*speed)%1
         local d=u*.055/(1.038-depth)
-        local a=i*2.2+speed*.82
-        local k=fade*winS(depth,0,.24)*(1-winS(depth,.89,.11))
+        local a=i*2.4+speed*.72
+        local k=fade*win(depth,0,.25)*(1-win(depth,.89,.11))
         local px=x+motion*d*.23*sin(a)
         local py=y+motion*d*.21*cos(a)
-        paint(v,"arc",9,px,py,d,.011*d,a,i%3==0 and azure or ice,k*.88)
-        paint(v,"arc",10,px,py,d*1.08,.038*d,-a+pi,violet,k*.54)
+        paint(v,"arc",9,px,py,d,.011*d,a,ice,k*.88)
+        paint(v,"arc",10,px,py,d*1.08,.04*d,a+pi,violet,k*.52)
     end
     if FX.VOID.PARTICLES then
         for i=1,v.cfg.dust*3 do
             local q=v.seeds[i]
-            local depth=(q[1]+speed*(.52+.33*q[4]))%1
+            local depth=(q[1]+speed*(.5+.31*q[4]))%1
             local d=(.042+.101*q[3])*u/(1.046-depth)
-            local a=q[2]*pi*2+speed*.28+.68*depth
-            local k=fade*winS(depth,0,.17)*(1-winS(depth,.94,.06))
-            paint(v,"ray",14,x+d*cos(a),y+d*sin(a),d*(.14+.92*q[4]*motion),
+            local a=q[2]*pi*2+speed*.26+.61*depth
+            local k=fade*win(depth,0,.17)*(1-win(depth,.94,.06))
+            paint(v,"ray",14,x+d*cos(a),y+d*sin(a),d*(.12+.88*q[4]*motion),
                 u*(.002+.006*q[5]^4),a+.17*motion,spectrum[1+i%6],k)
         end
-        -- Crisp radial speed-lines streaming past the lens
-        for i=1,24 do
-            local q=v.seeds[90+i]
-            local phase=(q[1]+speed*(.85+.45*q[2]))%1
-            local ang=q[3]*2*pi+bankRoll*.35
-            local dist=u*(.12+.85*phase^2)
-            local k=fade*sin(phase*pi)*.62*motion
-            paint(v,"ray",15,x+dist*cos(ang),y+dist*sin(ang),u*(.08+.26*phase),u*.0016,ang,i%2==0 and white or ice,k)
-        end
     end
-    glow(v,16,x,y,u*.88,u*.98,bankRoll*.2,azure,fade)
-    local dissolve=winS(t,8.43,.31)
-    spark(v,17,x,y,u*(.33+.39*z),-.22+.1*sin(speed*2),fade,white)
+    glow(v,16,x,y,u*.86,u*.96,0,azure,fade)
+    local dissolve=win(t,8.43,.31)
+    spark(v,17,x,y,u*(.32+.37*z),-.22,fade,white)
     paint(v,"wash",54,w*.5,h*.5,w,h,0,ice,.43*dissolve)
     paint(v,"box",55,w*.5,h*.5,w,h,0,ice,.59*dissolve*motion)
+
 end
 
 -- Each string is a bank of glyphs moved together. Recycle banks in depth.
 local function overload(v,t,x,y,u,motion)
     if t<11.73 or t>=13.83 then return end
-    local winS=FX.winSmooth
-    local progress=winS(t,11.73,1.94)
-    local k=winS(t,11.73,.36)*(1-winS(t,13.56,.26))
-    local travel=motion*(progress*1.18+progress^3*2.90)
+    local progress=win(t,11.73,1.94)
+    local k=win(t,11.73,.36)*(1-win(t,13.56,.26))
+    local travel=motion*(progress*1.15+progress^3*2.84)
     for i=1,v.cfg.rows do
         local q=v.seeds[i]
-        local phase=(q[1]+travel*(.84+q[5]*.42))%1
-        local dist=u*(.107+1.12*(1-phase)^2)
-        local a=pi*2*q[2]+travel*.31+phase*.48
+        local phase=(q[1]+travel*(.82+q[5]*.4))%1
+        local dist=u*(.107+1.10*(1-phase)^2)
+        local a=pi*2*q[2]+travel*.29+phase*.44
         local sz=math.max(8,u*(.011+.019*q[3])*(1-.55*phase))
-        local fade=winS(phase,.02,.17)*(1-winS(phase,.61,.39))
-        local alpha=k*fade*(.28+.67*q[4])
+        local fade=win(phase,.02,.17)*(1-win(phase,.61,.39))
+        local alpha=k*fade*(.27+.66*q[4])
         local px,py=x+dist*cos(a),y+dist*sin(a)
         paint(v,"kanji",39,px,py,sz*14,sz*2,a+pi*.5,
             spectrum[1+i%6],alpha,v.words[i])
@@ -11272,12 +10907,11 @@ end
 -- A low, wide view across the water between the flight and the orbital shot.
 -- Ripples spread in world space and flatten toward the vanishing line.
 local function stillSea(v,time,u,motion)
-    local winS=FX.winSmooth
     local w,h=v.w,v.h
     local age=time-10.54
-    local arrive=winS(age,0,.59)
-    local push=winS(age,2.23,1.32)
-    local pull=winS(age,0,2.32)
+    local arrive=win(age,0,.59)
+    local push=win(age,2.23,1.32)
+    local pull=win(age,0,2.32)
     local clock=age*motion
     local x=w*.5+u*.071*motion*(1-pull)
     local water=h*(.649-.056*pull+.04*push)
@@ -11289,86 +10923,55 @@ local function stillSea(v,time,u,motion)
     local mist=rgb(128,100,245)
     v.lens=radius
     sky(v,x,y,u,clock*.6,.021+.23*push*motion,tilt,0,.84)
-    -- Occasional twilight shooting stars across the upper sky
-    if FX.VOID.PARTICLES and motion>0 then
-        for i=1,3 do
-            local sf=(clock*.42+i*.33)%1
-            if sf<.35 then
-                local sp=sf/.35
-                local sx=w*(.15+.28*i)+u*.24*sp
-                local sy=h*(.09+.06*i)+u*.09*sp
-                paint(v,"ray",6,sx,sy,u*.11*sin(sp*pi),u*.0022,.36,white,gain*sin(sp*pi)*.82)
-            end
-        end
-    end
     -- Light along the horizon and reflected twilight.
     paint(v,"wash",5,w*.5,water,w*1.2,h*.78,0,mist,.42*gain)
     paint(v,"wash",5,w*.5,water,w*1.2,h*.35,0,peach,.48*gain)
-    paint(v,"wash",6,w*.5,water,w*1.2,h*.112,0,pearl,.72*gain)
-    paint(v,"ray",7,x,water,w*1.35,h*.012,0,white,.88*gain)
+    paint(v,"wash",6,w*.5,water,w*1.2,h*.112,0,pearl,.71*gain)
+    paint(v,"ray",7,x,water,w*1.35,h*.012,0,white,.87*gain)
     for i=1,v.cfg.dust do
         local q=v.seeds[i]
         local xx=(q[2]-.5)*w
-        local alt=.055+.12*q[3]+.048*sin(xx/u*5+clock*.52)
+        local alt=.055+.12*q[3]+.048*sin(xx/u*5+clock*.46)
         local l=u*(.064+.29*q[1])
         paint(v,"ray",7,x+xx,water-alt*u,l,u*(.002+.039*q[5]^3),-.03,
             i%3==0 and peach or lilac,gain*(.06+.13*q[4]))
     end
-    horizon(v,x,y,radius,tilt,clock*.45,.93,0)
-    local moonX={}
+    horizon(v,x,y,radius,tilt,clock*.43,.93,0)
     for i=1,3 do
         local d=radius*(2.83+i*.85)
-        local b=i*2.03+clock*.32
-        paint(v,"arc",24,x,y,d,u*.0015,b,pearl,gain*.62)
+        local b=i*2.03+clock*.28
+        paint(v,"arc",24,x,y,d,u*.0014,b,pearl,gain*.6)
         local mx,my=x+d*.5*cos(b+pi),y+d*.5*sin(b+pi)
-        moonX[i]=mx
         local size=u*(.013+.008*i)
         orb(v,25,mx,my,size,night,gain)
-        paint(v,"arc",26,mx,my,size,.0024*u,b+pi,ice,gain)
+        paint(v,"arc",26,mx,my,size,.0023*u,b+pi,ice,gain)
     end
     -- The water masks the lower sky. Broken horizontal speculars converge toward the sun.
     local height=h-water
     paint(v,"box",27,w*.5,water+height*.5,w,height,0,night,1-push)
-    paint(v,"wash",28,w*.5,water+height*.5,w,height,0,indigo,gain*.38)
+    paint(v,"wash",28,w*.5,water+height*.5,w,height,0,indigo,gain*.37)
     paint(v,"ray",29,x,water,u*2.1,u*.012,0,white,gain)
-    -- Shimmering vertical reflection columns under the orbiting moons
-    for i=1,3 do
-        if moonX[i] then
-            local mw=u*(.024+.006*sin(clock*3.4+i))
-            paint(v,"ray",29,moonX[i],water+height*.32,mw,height*.64,0,i==2 and pearl or ice,gain*.22)
-        end
-    end
     local rows=v.cfg.dust*2+16
     for i=1,rows do
         local q=v.seeds[i]
         local r=(i-.5)/rows
         local z=r*r
         local yy=water+z*height
-        local shimmer=sin(q[1]*23+clock*(1.6+q[5]*2.1))+.45*sin(q[2]*17-clock*2.7)
+        local shimmer=sin(q[1]*23+clock*(1.5+q[5]*2))
         local span=u*(.032+.19*z+.052*q[4])
-        local xx=x+span*(q[2]-.5+.15*shimmer)
+        local xx=x+span*(q[2]-.5+.14*shimmer)
         local thick=math.max(.9,u*(.001+.004*z))
-        local light=gain*(1-.64*z)*clamp(.76+.22*shimmer,0,1)
+        local light=gain*(1-.64*z)*(.76+.23*shimmer)
         paint(v,"ray",30,xx,yy,span*(1.3+q[3]),thick,0,
             i%3==1 and peach or ice,light)
         paint(v,"ray",30,q[4]*w,yy,span*(.5+q[2]),thick,0,
-            i%2==1 and mist or azure,light*.52)
-    end
-    -- Rising bioluminescent sea-mist motes lifting gently off the water surface
-    if FX.VOID.PARTICLES and motion>0 then
-        for i=1,18 do
-            local q=v.seeds[120+i]
-            local mf=(q[1]+clock*(.22+.18*q[2]))%1
-            local mx=w*q[3]+u*.025*sin(clock*2.1+q[4]*12)
-            local my=water+height*.18*(1-mf)-u*.24*mf
-            orb(v,32,mx,my,u*(.004+.006*q[5]),i%3==0 and peach or ice,gain*sin(mf*pi)*.68)
-        end
+            i%2==1 and mist or azure,light*.51)
     end
     -- Elliptic ripple fronts, with the near lip drawn last.
-    for j=1,4 do
-        local f=(clock*.41+j/4)%1
-        local d=u*(.037+.41*f)
-        local alpha=.80*gain*sin(f*pi)
+    for j=1,3 do
+        local f=(clock*.39+j/3)%1
+        local d=u*(.037+.39*f)
+        local alpha=.79*gain*sin(f*pi)
         local count=v.cfg.dust>=36 and 28 or 18
         for i=1,count do
             local b=i*2*pi/count
@@ -11379,7 +10982,7 @@ local function stillSea(v,time,u,motion)
         end
     end
     local side=u*(.56-.31*pull+.078*push)
-    local cy=water-.052*u+.014*u*sin(clock*2.5)
+    local cy=water-.052*u+.012*u*sin(clock*2.7)
     caster(v,x,cy,side,8.1+.59*clock,gain,motion,false)
     local flare=1-arrive
     paint(v,"wash",54,w*.5,h*.5,w,h,0,ice,.36*flare)
@@ -11390,60 +10993,53 @@ end
 
 -- After the overload the halo contracts to a spark. The title is its release.
 local function hushFrame(v,t,u,motion)
-    local winS=FX.winSmooth
-    local f=winS(t,18.69,.92)
-    local alpha=winS(t,18.63,.33)*(1-winS(t,19.86,.14))
+    local f=win(t,18.69,.92)
+    local alpha=win(t,18.63,.33)*(1-win(t,19.86,.14))
     local x,y=v.w*.5,v.h*.426
-    local d=u*(.014+.39*(1-f))
-    for i=1,6 do
-        local dir=i%2==0 and 1 or -1
-        paint(v,"arc",46,x,y,d*(1+.14*i*(1-f)),u*.0019,
-            i*1.05+dir*motion*f*2.2,i%3==0 and lilac or ice,alpha*.80)
+    local d=u*(.014+.37*(1-f))
+    for i=1,4 do
+        paint(v,"arc",46,x,y,d*(1+.16*i*(1-f)),u*.0018,
+            i*1.57+motion*f*1.5,ice,alpha*.78)
     end
-    -- Converging sacred-geometry crosshairs snapping into the pinpoint before release
-    local crossLen=u*(.04+.32*(1-f))
-    paint(v,"ray",47,x,y,crossLen,u*.0016,motion*f*.8,ice,alpha*.65)
-    paint(v,"ray",47,x,y,crossLen,u*.0016,pi*.5+motion*f*.8,ice,alpha*.65)
-    spark(v,48,x,y,u*(.25-.20*f),motion*f*.6,alpha,white)
+    spark(v,48,x,y,u*(.23-.19*f),0,alpha,white)
 end
 
 local function cosmos(v,r,V,u,motion)
-    local winS=FX.winSmooth
     local w,h=v.w,v.h
-    local birth=winS(r,V.ZOOM+.09,math.max(.05,V.OPEN-V.ZOOM+.018))
-    local drift=winS(r,V.OPEN,V.FREEZE-V.OPEN)
-    local orbit=winS(r,V.OPEN,V.EYE-V.OPEN)
-    local lock=winS(r,V.FREEZE-.04,.09)
-    local build=winS(r,V.FREEZE,V.NAME-V.FREEZE)
+    local birth=win(r,V.ZOOM+.09,math.max(.05,V.OPEN-V.ZOOM+.018))
+    local drift=win(r,V.OPEN,V.FREEZE-V.OPEN)
+    local orbit=win(r,V.OPEN,V.EYE-V.OPEN)
+    local lock=win(r,V.FREEZE-.04,.09)
+    local build=win(r,V.FREEZE,V.NAME-V.FREEZE)
     local since=r-V.NAME
-    local hit=decay(since,12.5)
+    local hit=decay(since,13)
     local release=FX.outExpo(since/.55)
-    local rest=winS(r,V.NAME,V.COLLAPSE-V.NAME)
-    local collapse=winS(r,V.COLLAPSE,V.IMPACT-V.COLLAPSE)
+    local rest=win(r,V.NAME,V.COLLAPSE-V.NAME)
+    local collapse=win(r,V.COLLAPSE,V.IMPACT-V.COLLAPSE)
     local keep=1-collapse
-    local endFade=1-winS(collapse,.9,.1)
+    local endFade=1-win(collapse,.9,.1)
     local k=birth*endFade
     local t=motion*(math.min(r-V.OPEN,V.FREEZE-V.OPEN)+math.max(0,since))*3.7
-    local acc=motion*(.43*(1-orbit)+1.08*(1-birth)+.88*hit+.72*collapse)
-    local a=rad(-12+motion*(-13*(1-orbit)+19*drift-20*release+18*rest+46*collapse))
+    local acc=motion*(.43*(1-orbit)+1.08*(1-birth)+.84*hit+.65*collapse)
+    local a=rad(-12+motion*(-13*(1-orbit)+19*drift-20*release+18*rest+42*collapse))
     local cx=w*.5
-    local x=cx+motion*u*(.13*orbit-.13*drift+.009*hit*sin(since*38))*keep
+    local x=cx+motion*u*(.13*orbit-.13*drift+.008*hit*sin(since*44))*keep
     local y=h*mix(.426+.076*(1-drift)-.044*release,FX.GEMSCREENY,collapse)
     local R=u*(.074+.142*orbit+.071*drift-.131*release+.018*rest)
     R=R*(.24+.76*birth)*(1-.29*build*motion*(1-release))*keep
-    local eclipse=1-winS(v.t,13.34,.33)*(1-release)
+    local eclipse=1-win(v.t,13.34,.33)*(1-release)
     v.lens=R
     sky(v,x,y,u,t,acc,a,collapse,k*(.96-.59*lock*(1-release))*eclipse)
     if R>1 then horizon(v,x,y,R,a,t,k*(.11+.89*eclipse),hit*motion) end
     -- Eject the dust in depth on the downbeat, with a clear lane for the words.
-    if since>=0 and since<.56 and motion>0 and FX.VOID.PARTICLES then
+    if since>=0 and since<.52 and motion>0 and FX.VOID.PARTICLES then
         for i=1,v.cfg.dust*2 do
             local q=v.seeds[i]
-            local f=clamp((since-.040*q[4])/(.28+.24*q[3]),0,1)
-            local b=q[2]*pi*2+.15*f
-            local dist=R*(1.02+.5*q[1])+u*f*(.72+q[5])
+            local f=clamp((since-.042*q[4])/(.26+.22*q[3]),0,1)
+            local b=q[2]*pi*2+.13*f
+            local dist=R*(1.02+.5*q[1])+u*f*(.67+q[5])
             local dx,dy=dist*cos(b),dist*sin(b)
-            local size=u*(.038+.54*q[3])*(1-f)
+            local size=u*(.035+.52*q[3])*(1-f)
             local lane=1-win(dy,u*.16,u*.15)*(1-win(math.abs(dx),.16*u,.21*u))
             paint(v,"ray",38,x+dx,y+dy,size,u*(.002+.007*q[1]^4),b,
                 spectrum[i%6+1],lane*(1-f)^2*win(f,0,.09))
@@ -11451,45 +11047,31 @@ local function cosmos(v,r,V,u,motion)
     end
 
     -- The caster drifts across the near plane. Leave the center free for the title.
-    local actorGain=winS(v.t,8.88,.45)*(1-winS(v.t,11.27,.71))
+    local actorGain=win(v.t,8.88,.45)*(1-win(v.t,11.27,.71))
     local dx=math.min(w*.315,u*(.19+.24*motion*orbit))
-    local dy=u*(.135+.027*orbit+.016*sin(t*1.9))
+    local dy=u*(.135+.027*orbit+.014*sin(t*1.9))
     local d=u*(.31-.15*motion*orbit)
-    glow(v,36,x-dx,y+dy,d*2.35,d*2.25,-.28,azure,.60*actorGain)
+    glow(v,36,x-dx,y+dy,d*2.3,d*2.2,-.28,azure,.58*actorGain)
     caster(v,x-dx,y+dy,d*1.75,v.t,actorGain,motion,false)
     overload(v,v.t,x,y,u,motion)
-    -- Punch out from a point. Multi-wave chromatic shockfronts + radial burst, then settle.
+    -- Punch out from a point. One expanding front, then settle into stillness.
     if since>=0 then
-        for wv=1,3 do
-            local shock=clamp((since-(wv-1)*.038)/(.48+(wv-1)*.08),0,1)
-            if shock>0 and shock<1 then
-                local wave=1-(1-shock)^3
-                local col=wv==1 and ice or wv==2 and azure or lilac
-                paint(v,"ring",43,x,y,2*R+v.w*wave*(1.15+(wv-1)*.18),u*(.0012+.007*hit/wv),0,col,
-                    (.70/wv)*(1-shock)^2*motion)
-            end
-        end
-        paint(v,"wash",44,x,y,w*2,u*.58,0,ice,hit*.66*motion)
-        paint(v,"wash",44,x,y,w*2,u*.15,0,white,hit*.76*motion)
-        paint(v,"ray",45,x,y,w,u*.009,0,white,hit*motion)
-        local show=1-winS(r,V.COLLAPSE-.05,.19)
+        local shock=clamp(since/.48,0,1)
+        local wave=1-(1-shock)^3
+        paint(v,"ring",43,x,y,2*R+v.w*wave*1.15,u*(.001+.007*hit),0,ice,
+            .68*(1-shock)^2*motion)
+        paint(v,"wash",44,x,y,w*2,u*.55,0,ice,hit*.64*motion)
+        paint(v,"wash",44,x,y,w*2,u*.14,0,white,hit*.73*motion)
+        paint(v,"ray",45,x,y,w,u*.008,0,white,hit*motion)
+        local show=1-win(r,V.COLLAPSE-.05,.19)
         local size=math.min(u*.102,w*.118)
         local ty=h*.686
         paint(v,"wash",48,cx,ty,w,u*.55,0,black,show*.93)
-        lettering(v,name,"U N L I M I T E D   V O I D",cx,ty,size,show,winS(since,.055,.18),
+        lettering(v,name,"U N L I M I T E D   V O I D",cx,ty,size,show,win(since,.055,.18),
             1.18+.75*hit*motion+.11*rest,motion,r)
     end
-    -- Logarithmic spiral vortex pulling into the pinpoint crystal handoff
-    if collapse>.05 and motion>0 then
-        local px,py=cx,h*FX.GEMSCREENY
-        for i=1,6 do
-            local ang=i*pi/3+collapse*5.8
-            local rad=u*.46*(1-collapse)^1.35
-            paint(v,"arc",57,px,py,math.max(4,rad*2),u*.0024,ang,i%2==0 and ice or lilac,sin(collapse*pi)*.74)
-        end
-    end
-    local pin=winS(collapse,.52,.44)
-    spark(v,58,cx,h*FX.GEMSCREENY,u*(.035+.28*pin),collapse*1.2*motion,pin,white)
+    local pin=win(collapse,.52,.44)
+    spark(v,58,cx,h*FX.GEMSCREENY,u*(.035+.26*pin),0,pin,white)
 end
 
 local function sound(c,t)
@@ -12511,18 +12093,12 @@ X.death = {
     queue = {},
     activeJob = nil,
     enabled = DEATH_REPLACEMENT.Enabled == true,
-    panel = nil,
-    statusLabel = nil,
-    toggleBtn = nil,
-    elapsed = 0,
-    connections = {},
-    processorStarted = false,
+    started=false, watched=0, restored=0, skipped=0, reserve=0,
+    log={}, generation=0, elapsed=0, status="Waiting for the match.",
 }
 
 local function deathMsg(text)
-    if X.death.statusLabel then
-        X.death.statusLabel.Text = tostring(text)
-    end
+    X.death.status=tostring(text)
 end
 
 local function deathExists(tower)
@@ -12543,7 +12119,8 @@ local function deathFinite(n)
 end
 
 local function deathBusy()
-    -- Do not compete with Midnight's own purchase pipelines.
+    if S.closing or S.faulted or not S.alive or X.boot.active then return true end
+    if X.recorder and (X.recorder.state=="playing" or X.recorder.inFlight) then return true end
     if S.job or S.uncertain or S.outstanding then return true end
     if X.placement.queue then return true end
     if X.targeting.job or X.targeting.uncertain then return true end
@@ -12594,6 +12171,11 @@ end
 
 local function deathEnqueue(tower, record)
     if record.queued then return end
+    for _,other in ipairs(X.death.queue) do
+        if other.original==tower then return end
+    end
+    record.at=os.clock()
+    record.generation=X.death.generation
     record.queued = true
     record.original = tower
     record.nextAttempt = 0
@@ -12603,34 +12185,42 @@ local function deathEnqueue(tower, record)
 end
 
 function X.deathObserve()
-    if not DEATH_REPLACEMENT.Enabled or INTRO_ONLY then return end
-    for _, tower in pairs(API.Towers.GetTowers()) do
-        if tower.OwnedByLocalPlayer then
-            local entry = X.death.tracked[tower]
-            if not entry then
-                X.death.tracked[tower] = {
-                    wasAlive = tower:Alive(),
-                    data = deathSnapshot(tower),
-                }
-            else
-                local alive = tower:Alive()
-                if alive and not entry.data.queued then
-                    entry.data = deathSnapshot(tower)
-                elseif entry.wasAlive and not alive then
-                    entry.data = deathSnapshot(tower)
-                    entry.deathObserved = true
-                    deathEnqueue(tower, entry.data)
+    local d=X.death
+    if not d.started or INTRO_ONLY then return end
+    local count=0
+    for _,tower in pairs(API.Towers.GetTowers()) do
+        if not tower.OwnedByLocalPlayer then continue end
+        local ok,alive=pcall(function() return tower:Alive() end)
+        if not ok then continue end
+        local entry=d.tracked[tower]
+        if alive then
+            count+=1
+            if entry and entry.deathObserved then
+                -- A revival invalidates pending purchases for the same life.
+                for i=#d.queue,1,-1 do
+                    if d.queue[i].original==tower then table.remove(d.queue,i) end
                 end
-                entry.wasAlive = alive
+                entry.deathObserved=false
             end
+            local valid,snap=pcall(deathSnapshot,tower)
+            if valid then
+                entry=entry or {}
+                entry.wasAlive,entry.data=true,snap
+                d.tracked[tower]=entry
+            end
+        elseif alive==false and entry and entry.wasAlive then
+            -- Keep the last LIVE levels. Dead objects may already have reset.
+            entry.wasAlive,entry.deathObserved=false,true
+            deathEnqueue(tower,entry.data)
         end
     end
-    for tower, entry in pairs(X.death.tracked) do
-        if not deathExists(tower) then
-            if not entry.deathObserved and entry.wasAlive and tower.IsAlive == false then
-                deathEnqueue(tower, entry.data)
+    d.watched=count
+    for tower,entry in pairs(d.tracked) do
+        if not deathExists(tower) or not tower.OwnedByLocalPlayer then
+            if entry.wasAlive and tower.OwnedByLocalPlayer and tower.IsAlive==false then
+                deathEnqueue(tower,entry.data)
             end
-            X.death.tracked[tower] = nil
+            d.tracked[tower]=nil
         end
     end
 end
@@ -12684,7 +12274,8 @@ local function deathPlacementReady(record)
     end
     local baseCost = config.UpgradePathData.BaseLevelData.Cost
         * API.Game.GetTowerCostMultiplier(record.type)
-    if deathCash() < baseCost then
+    if not deathFinite(baseCost) or baseCost<0 then return false,"Invalid price.",true end
+    if deathCash() < baseCost+X.death.reserve then
         return false, "Waiting for placement cash: " .. record.type
     end
     if owner.Stats:MaxTowersReached() or owner:TowerTypeLimitReached(record.type) then
@@ -12696,9 +12287,11 @@ local function deathPlacementReady(record)
         return false, "Waiting for air tower capacity."
     end
     local okCheck, canPlace = pcall(function()
-        return API.PlacementHandler.Check(record.position, config)
+        local team=API.TeamUtilities and API.TeamUtilities.GetLocalPlayerTeamIndex and API.TeamUtilities.GetLocalPlayerTeamIndex()
+        if not API.PlacementHandler or type(API.PlacementHandler.Check)~="function" then return true end
+        return API.PlacementHandler.Check(record.position,config,team or 1)
     end)
-    if okCheck and canPlace == false then
+    if not okCheck or canPlace == false then
         return false, "Waiting for the death location to become valid."
     end
     return true
@@ -12741,7 +12334,8 @@ local function deathNextUpgrade(tower, targets)
 end
 
 local function deathRestore(record, tower)
-    while S.alive and X.death.enabled do
+    while S.alive and X.death.enabled and record.generation==X.death.generation do
+        if not tower.OwnedByLocalPlayer then return "Ownership changed. Stopped." end
         if not deathExists(tower) or not tower:Alive() then
             return "Replacement died/was removed; target remains saved."
         end
@@ -12749,18 +12343,14 @@ local function deathRestore(record, tower)
         if not side then
             if reason then return reason end
             deathFinishRestoration(tower)
-            return string.format("Restored %s to %d-%d.", record.type, record.targets[1], record.targets[2])
+            return string.format("Restored %s to %d-%d.", record.type, record.targets[1], record.targets[2]), "done"
         end
         if deathBusy() then
-            deathMsg("Paused replacement upgrades (another job is active).")
-            task.wait(0.25)
-            continue
+            return "Waiting for another job.", "hold"
         end
         if tower:IsRebuilding() or tower:IsReviving()
             or (tower.AbilityHandler and not tower.AbilityHandler:CanUpgrade()) then
-            deathMsg("Waiting until replacement can upgrade.")
-            task.wait(0.5)
-            continue
+            return "Waiting until replacement can upgrade.", "hold"
         end
         local lh = tower.LevelHandler
         local cost = lh:GetLevelUpgradeCost(
@@ -12772,10 +12362,8 @@ local function deathRestore(record, tower)
         if not deathFinite(cost) or cost < 0 then
             return "Invalid upgrade price; stopped."
         end
-        if deathCash() < cost then
-            deathMsg(string.format("Waiting for cash: %s -> %d-%d.", record.type, record.targets[1], record.targets[2]))
-            task.wait(0.5)
-            continue
+        if deathCash()<cost+X.death.reserve then
+            return "Need "..money(cost+X.death.reserve).." for "..record.type.." including reserve.", "hold"
         end
         local expected = lh:GetLevelOnPath(side) + 1
         deathMsg(string.format("%s: path %d to %d. Goal: %d-%d.", record.type, side, expected, record.targets[1], record.targets[2]))
@@ -12796,7 +12384,7 @@ local function deathRestore(record, tower)
             task.wait(DEATH_REPLACEMENT.UpgradeDelay)
         end
     end
-    return "Stopped."
+    return "Restoration paused.", "hold"
 end
 
 local function deathProcess(record)
@@ -12804,8 +12392,9 @@ local function deathProcess(record)
         return "Stopped before placement."
     end
     if deathBusy() then
-        return "Deferred: another Midnight job is active."
+        return "Waiting for another job.", "hold"
     end
+    if record.bound then return deathRestore(record,record.bound) end
     local before = {}
     for _, tower in pairs(API.Towers.GetTowers()) do
         before[tower] = true
@@ -12827,6 +12416,8 @@ local function deathProcess(record)
         tower, reason = deathFindReplacement(record, before)
         if reason then return reason end
         if tower then
+            if record.generation~=X.death.generation then return "Stopped." end
+            record.bound=tower
             deathBindReplacement(record, tower)
             break
         end
@@ -12847,161 +12438,129 @@ local function deathProcess(record)
     return deathRestore(record, tower)
 end
 
+-- The main heartbeat checks the queue. Only a pending acknowledgement can yield.
+function X.deathResult(record,text,done)
+    local d=X.death
+    if done then d.restored+=1 else d.skipped+=1 end
+    table.insert(d.log,1,text)
+    if #d.log>2 then table.remove(d.log) end
+    deathMsg(text)
+    X.event(done and "Restored" or "Rebuild stopped",text)
+end
+
 function X.deathTick(dt)
-    if not DEATH_REPLACEMENT.Enabled or not S.alive or INTRO_ONLY then return end
-    X.death.elapsed += dt
-    if X.death.elapsed < (DEATH_REPLACEMENT.PollInterval or 0.25) then return end
-    X.death.elapsed = 0
+    local d=X.death
+    if not d.started or not S.alive or S.closing or S.faulted or INTRO_ONLY then return end
+    d.elapsed+=dt
+    if d.elapsed<DEATH_REPLACEMENT.PollInterval then return end
+    d.elapsed=0
+    if X.sim.enabled then return end
     X.deathObserve()
+    if not d.enabled or d.activeJob or deathBusy() then return end
+    for i,record in ipairs(d.queue) do
+        if os.clock()<record.nextAttempt then continue end
+        local ok,ready,reason,discard=pcall(function()
+            local valid,why=deathValidTargets(record)
+            if not valid then return false,why,true end
+            if record.bound then return true end
+            return deathPlacementReady(record)
+        end)
+        if not ok or discard then
+            table.remove(d.queue,i)
+            X.deathResult(record,ok and reason or "Preflight failed. Check tower data.",false)
+            return
+        end
+        if not ready then
+            record.nextAttempt=os.clock()+DEATH_REPLACEMENT.PlacementRetryDelay
+            record.reason=reason
+            if i==1 and not d.confirm then deathMsg(reason) end
+            continue
+        end
+        table.remove(d.queue,i)
+        d.activeJob=record
+        record.reason=nil
+        local generation=d.generation
+        task.spawn(function()
+            local success,text,outcome=pcall(deathProcess,record)
+            d.activeJob=nil
+            if not S.alive or not d.started or generation~=d.generation then return end
+            if not success then
+                warn("[TDX] Replacement stopped. "..tostring(text))
+                X.deathResult(record,"Check "..record.type..". Result unknown. No retry.",false)
+            elseif outcome=="hold" then
+                -- A bound job only resumes upgrades. It never repeats placement.
+                record.reason=text
+                record.nextAttempt=os.clock()+0.8
+                table.insert(d.queue,record)
+                deathMsg(text)
+            else
+                X.deathResult(record,text,outcome=="done")
+            end
+        end)
+        return
+    end
 end
 
 function X.deathCleanup()
-    X.death.enabled = false
-    for _, c in ipairs(X.death.connections) do
-        pcall(function() c:Disconnect() end)
-    end
-    table.clear(X.death.connections)
-    table.clear(X.death.queue)
-    table.clear(X.death.tracked)
-    X.death.activeJob = nil
-    if X.death.panel then
-        pcall(function() X.death.panel:Destroy() end)
-        X.death.panel = nil
-    end
+    local d=X.death
+    d.started,d.enabled=false,false
+    d.generation+=1
+    table.clear(d.queue)
+    table.clear(d.tracked)
+    d.watched=0
+    d.confirm=nil
+    deathMsg("Stopped. Monitoring and queue cleared.")
 end
 
 function X.deathStart()
-    if not DEATH_REPLACEMENT.Enabled or INTRO_ONLY then return end
-    X.death.enabled = true
-
-    if DEATH_REPLACEMENT.ShowPanel and not X.death.panel then
-        local panelGui = Instance.new("ScreenGui")
-        panelGui.Name = "TDXDeathReplacement"
-        panelGui.ResetOnSpawn = false
-        panelGui.DisplayOrder = (gui and gui.DisplayOrder or 80) + 2
-        panelGui.Parent = playerGui
-        X.death.panel = panelGui
-
-        local frame = Instance.new("Frame")
-        frame.Size = UDim2.fromOffset(310, 145)
-        frame.Position = UDim2.new(1, -326, 0, 80)
-        frame.BackgroundColor3 = Color3.fromRGB(20, 25, 35)
-        frame.BorderSizePixel = 0
-        frame.Parent = panelGui
-        Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
-
-        local function mk(class, content, position, size, isBtn)
-            local object = Instance.new(class)
-            object.Position = position
-            object.Size = size
-            object.Text = content
-            object.Font = Enum.Font.Gotham
-            object.TextSize = 13
-            object.TextColor3 = Color3.fromRGB(235, 240, 255)
-            object.BackgroundColor3 = Color3.fromRGB(43, 58, 82)
-            object.BorderSizePixel = 0
-            object.Parent = frame
-            if isBtn then
-                Instance.new("UICorner", object).CornerRadius = UDim.new(0, 8)
-            end
-            return object
-        end
-
-        local title = mk("TextLabel", "DEATH REPLACEMENT", UDim2.fromOffset(10, 5), UDim2.fromOffset(290, 25))
-        title.BackgroundTransparency = 1
-        title.Font = Enum.Font.GothamBold
-        X.death.statusLabel = mk("TextLabel", "Watching your towers.", UDim2.fromOffset(12, 34), UDim2.fromOffset(286, 58))
-        X.death.statusLabel.BackgroundTransparency = 1
-        X.death.statusLabel.TextWrapped = true
-        X.death.statusLabel.TextXAlignment = Enum.TextXAlignment.Left
-        X.death.statusLabel.TextYAlignment = Enum.TextYAlignment.Top
-
-        X.death.toggleBtn = mk("TextButton", "Pause", UDim2.fromOffset(12, 101), UDim2.fromOffset(135, 32), true)
-        local stopBtn = mk("TextButton", "Stop panel", UDim2.fromOffset(159, 101), UDim2.fromOffset(139, 32), true)
-
-        table.insert(X.death.connections, X.death.toggleBtn.Activated:Connect(function()
-            X.death.enabled = not X.death.enabled
-            X.death.toggleBtn.Text = X.death.enabled and "Pause" or "Resume"
-            deathMsg(X.death.enabled
-                and "Resumed. Watching and processing recorded deaths."
-                or "Paused. Deaths are still recorded; no new requests.")
-        end))
-        table.insert(X.death.connections, stopBtn.Activated:Connect(function()
-            DEATH_REPLACEMENT.Enabled = false
-            X.deathCleanup()
-        end))
-        table.insert(X.death.connections, panelGui.Destroying:Connect(function()
-            X.death.panel = nil
-        end))
-    end
-
-    if not X.death.processorStarted then
-        X.death.processorStarted = true
-        task.spawn(function()
-            while S.alive and DEATH_REPLACEMENT.Enabled do
-                task.wait(0.2)
-                if not S.alive then break end
-                if not X.death.enabled or X.death.activeJob or deathBusy() then
-                    continue
-                end
-                for index, record in ipairs(X.death.queue) do
-                    if os.clock() < (record.nextAttempt or 0) then
-                        continue
-                    end
-                    local ok, ready, reason, discard = pcall(function()
-                        local valid, invalidReason = deathValidTargets(record)
-                        if not valid then
-                            return false, invalidReason, true
-                        end
-                        return deathPlacementReady(record)
-                    end)
-                    if not ok then
-                        table.remove(X.death.queue, index)
-                        deathMsg("Preflight error; job stopped.")
-                        warn("[TDX Death] " .. tostring(ready))
-                        break
-                    end
-                    if discard then
-                        table.remove(X.death.queue, index)
-                        deathMsg(reason)
-                        break
-                    end
-                    if not ready then
-                        record.nextAttempt = os.clock() + DEATH_REPLACEMENT.PlacementRetryDelay
-                        deathMsg(reason)
-                        continue
-                    end
-                    if not S.alive or not X.death.enabled then break end
-                    table.remove(X.death.queue, index)
-                    X.death.activeJob = record
-                    local success, result = xpcall(function()
-                        return deathProcess(record)
-                    end, debug.traceback)
-                    X.death.activeJob = nil
-                    if S.alive then
-                        if success then
-                            deathMsg(result)
-                            -- Re-queue if deferred due to busy Midnight job
-                            if type(result) == "string" and result:find("Deferred") then
-                                record.queued = false
-                                record.nextAttempt = os.clock() + 1
-                                deathEnqueue(record.original, record)
-                            end
-                        else
-                            warn("[TDX Death] " .. tostring(result))
-                            deathMsg("Client error; job stopped. Check tower state.")
-                        end
-                    end
-                    break
-                end
-            end
-        end)
-    end
-
-    deathMsg("Watching your towers.")
-    print("[TDX] Death replacement active (owned towers only; no retry on unknown outcomes).")
+    if not DEATH_REPLACEMENT.Enabled or INTRO_ONLY or X.death.activeJob then return end
+    local d=X.death
+    d.started,d.enabled=true,true
+    d.elapsed=0
+    deathMsg("Watching your towers for confirmed deaths.")
 end
 
+function X.deathCommand(cmd)
+    local d=X.death
+    if not DEATH_REPLACEMENT.Enabled then deathMsg("Disabled in settings.") return end
+    if d.confirm~=cmd then d.confirm=nil end
+    if cmd=="reserve" then
+        local steps={0,500,1000,2500,5000,10000}
+        d.reserve=steps[(table.find(steps,d.reserve) or 0)%#steps+1]
+        for _,r in ipairs(d.queue) do r.nextAttempt=0 end
+        deathMsg("Cash to keep after each purchase: "..money(d.reserve))
+        return
+    end
+    if not d.started then
+        if d.activeJob then deathMsg("Waiting for the last request to settle.")
+        elseif cmd=="stop" or cmd=="pause" then X.deathStart() end
+        return
+    end
+    if cmd=="pause" then
+        d.enabled=not d.enabled
+        deathMsg(d.enabled and "Watching your towers." or "Paused. New deaths still enter the queue.")
+    elseif cmd=="skip" or cmd=="clear" or cmd=="stop" then
+        if cmd~="stop" and #d.queue==0 then deathMsg("No waiting jobs.") return end
+        if cmd~="skip" and (#d.queue>0 or d.activeJob) and (d.confirm~=cmd or os.clock()>d.untilTime) then
+            d.confirm,d.untilTime=cmd,os.clock()+4
+            deathMsg(cmd=="stop" and "Tap Stop again to stop monitoring and clear all jobs." or "Tap Clear again to discard waiting jobs.")
+            return
+        end
+        d.confirm=nil
+        if cmd=="stop" then X.deathCleanup() return end
+        local count=cmd=="skip" and 1 or #d.queue
+        for i=1,count do
+            local rec=table.remove(d.queue,1)
+            if rec.bound then
+                local entry=d.tracked[rec.bound]
+                if entry then entry.restoreTargets=nil end
+            end
+        end
+        d.skipped+=count
+        deathMsg("Removed "..count.." waiting job(s).")
+        X.event("Rebuild",d.status)
+    end
+end
 
 cleanup = function(destroyGui)
     if not S.alive then return end
@@ -13010,6 +12569,7 @@ cleanup = function(destroyGui)
     pcall(API.Placement.HideTowerPreview)
     pcall(X.clearTargetMarks)
     pcall(X.bossStop)
+    if X.recorder and X.recorder.state~="idle" then X.recorder.stop("Panel closed.") end
     pcall(X.deathCleanup)
     S.alive, S.auto, S.targetAuto = false, false, false
     T.automatic = false
@@ -13067,6 +12627,8 @@ end
 
 requestClose = function(reason)
     if not S.alive then return end
+    if X.recorder and X.recorder.state~="idle" then X.recorder.stop("Panel closing.") end
+    X.deathCleanup()
     X.stopTargetBatch("Panel closing.")
     S.auto, S.targetAuto = false, false
     T.automatic = false
@@ -14207,6 +13769,39 @@ dispatch = function(command, argument)
 
     if T.transition then return end
 
+    if command=="page" then
+        if views[T.current].pages[argument] then
+            local focus=UIS:GetFocusedTextBox()
+            if focus and focus:IsDescendantOf(shell) then focus:ReleaseFocus() end
+            X.page=argument
+            for _,v in pairs(views) do X.refreshWorkspace(v) end
+        end
+        return
+    end
+    local recorder=X.recorder
+    if command=="rec" or command=="death" then
+        if S.closing then return end
+        if command=="rec" and recorder then
+            local ok,why=pcall(recorder.command,argument)
+            if not ok then
+                warn("[TDX] Recorder command: "..tostring(why))
+                recorder.stop("Action unavailable. Current take retained.")
+            end
+        elseif command=="death" then X.deathCommand(argument) end
+        for _,v in pairs(views) do X.refreshWorkspace(v) end
+        return
+    end
+    if recorder and (recorder.state=="playing" or recorder.inFlight) and
+        (command=="start" or command=="auto" or command=="target" or command=="placeStart"
+        or command=="targetBatch" or command=="simulation") then
+        message("Stop live playback in Recorder before starting another job.",true)
+        return
+    end
+    if command=="simulation" and (X.death.activeJob or (recorder and recorder.state=="recording")) then
+        message("Finish the active rebuild or recording before changing simulation.",true)
+        return
+    end
+
     if X.handleCommand(command) then
         render()
         return
@@ -14328,7 +13923,7 @@ connect(UIS.InputChanged, function(input)
             math.clamp(
                 panelStart.X.Offset + delta.X,
                 0,
-                math.max(0, size.X - (T.width + (S.collapsed and 0 or 56)) * T.scale)
+                math.max(0, size.X - T.width * T.scale)
             ),
             math.clamp(
                 panelStart.Y.Offset + delta.Y,
@@ -14690,17 +14285,8 @@ end
 -- Single worker: gameplay progression, then UI sample/render, then theme.
 
 -- =============================================================================
--- MATCH RECORDER (v3.0) — records your actions and plays them back
+-- MATCH RECORDER — one session shared by both themes
 -- =============================================================================
-local RECORDER = {
-    Enabled = true,
-    File = "TDXRecording.json",   -- saved in the executor's workspace folder
-    Speed = 1,                     -- playback speed (2 = twice as fast)
-    PlaceRetrySeconds = 60,        -- how long a placement waits for cash
-    RecordTargeting = true,        -- also record targeting changes
-    ShowPanel = true,
-}
-
 if RECORDER.Enabled and not INTRO_ONLY then
     local HttpService = game:GetService("HttpService")
     local RS = game:GetService("ReplicatedStorage")
@@ -14744,6 +14330,10 @@ if RECORDER.Enabled and not INTRO_ONLY then
             remoteByKind[kind] = r
         end
     end
+
+    -- Share the same resolved placement and upgrade interfaces as Towers.
+    remoteByKind.place=API.PlaceTower or remoteByKind.place
+    remoteByKind.upgrade=API.TowerUpgradeRequest or remoteByKind.upgrade
 
     local function enc(v)
         local t = typeof(v)
@@ -14793,19 +14383,6 @@ if RECORDER.Enabled and not INTRO_ONLY then
         return s
     end
 
-    local function findNewHash(before, timeout)
-        local deadline = os.clock() + (timeout or 3)
-        repeat
-            for _, tw in pairs(towerList()) do
-                if tw.Hash and not before[tw.Hash] then
-                    return tw.Hash
-                end
-            end
-            task.wait(0.1)
-        until os.clock() > deadline
-        return nil
-    end
-
     local function towerByHash(h)
         for _, tw in pairs(towerList()) do
             if tw.Hash == h then return tw end
@@ -14813,281 +14390,380 @@ if RECORDER.Enabled and not INTRO_ONLY then
         return nil
     end
 
-    local function push(e)
-        e.t = os.clock() - R.t0
-        table.insert(R.events, e)
-        R.status = ("REC %d actions"):format(#R.events)
-    end
-
-    function R.capture(kind, args, before)
-        local e = { k = kind }
-        if HASHFIRST[kind] then
-            local slot = R.slotOf[args[1]]
-            if not slot then return end -- tower placed before recording began
-            e.s = slot
-            local rest = {}
-            for i = 2, args.n do rest[i - 1] = enc(args[i]) end
-            e.a = rest
-            if kind == "sell" then R.slotOf[args[1]] = nil end
-        elseif kind == "place" then
-            local a = {}
-            for i = 1, args.n do a[i] = enc(args[i]) end
-            e.a = a
-            R.slotCount += 1
-            e.s = R.slotCount
-            task.spawn(function()
-                local h = findNewHash(before, 4)
-                if h then
-                    R.slotOf[h] = e.s
-                else
-                    e.failed = true
-                end
-            end)
-        else
-            e.a = { enc(args[1]) }
+    -- Playback and recording share one timebase. A pending step freezes the clock.
+    R.time,R.index,R.epoch,R.slot,R.page,R.ignored=0,0,0,1,1,0
+    R.speed=math.clamp(tonumber(RECORDER.Speed) or 1,.25,4)
+    R.names={place="Place",upgrade="Upgrade",rotate="Rotate",target="Priority",
+        skip="Skip vote",sell="Sell",retarget="Retarget",ability="Ability",swap="Swap"}
+    local function safeValue(v,depth)
+        local t=type(v)
+        if t=="number" then return deathFinite(v) end
+        if t=="boolean" then return true end
+        if t=="string" then return #v<=2048 end
+        if t~="table" or depth>6 then return false end
+        local k,data=next(v)
+        if not k or next(v,k)~=nil or type(data)~="table" then return false end
+        if k=="v3" or k=="cf" then
+            if #data~=(k=="v3" and 3 or 12) then return false end
+            for i=1,#data do if not deathFinite(data[i]) then return false end end
+            return true
         end
-        push(e)
+        if k~="arr" and k~="map" then return false end
+        local n=0
+        for _,x in pairs(data) do
+            n+=1
+            if n>256 or not safeValue(x,depth+1) then return false end
+        end
+        return true
     end
-
-    local hooked = false
-    if hookmetamethod and getnamecallmethod then
-        local old
-        old = hookmetamethod(game, "namecall", function(self, ...)
-            local kind = remoteKind[self]
-            if kind and R.state == "recording" and not R.replaying then
-                local m = getnamecallmethod()
-                if m == "FireServer" or m == "InvokeServer" then
-                    local args = table.pack(...)
-                    local before = (kind == "place") and hashSet() or nil
-                    task.spawn(R.capture, kind, args, before)
+    local function validate(events)
+        if type(events)~="table" or #events<1 or #events>20000 then return false,"Expected 1–20,000 actions." end
+        local slots,last={},0
+        for k in pairs(events) do
+            if type(k)~="number" or k<1 or k%1~=0 or k>#events then return false,"Invalid timeline." end
+        end
+        for i=1,#events do
+            local e=events[i]
+            local why="Check action "..i.."."
+            if type(e)~="table" or not R.names[e.k] or not deathFinite(e.t) or e.t<last or e.t>86400 then return false,why end
+            last=e.t
+            if e.k~="skip" and (not deathFinite(e.s) or e.s<1 or e.s%1~=0) then return false,why end
+            if e.failed~=nil and type(e.failed)~="boolean" then return false,why end
+            if e.k=="target" then
+                if not deathFinite(e.q) or e.q%1~=0 or e.q<0 or e.q>255 then return false,why end
+            else
+                if type(e.a)~="table" or #e.a>32 then return false,why end
+                for j,value in pairs(e.a) do
+                    if type(j)~="number" or j<1 or j>#e.a or j%1~=0 or not safeValue(value,1) then return false,why end
                 end
             end
-            return old(self, ...)
-        end)
-        hooked = true
+            if e.k=="place" then
+                if slots[e.s] or not deathFinite(e.a[1]) or type(e.a[2])~="string"
+                    or type(e.a[3])~="table" or not e.a[3].v3 or not deathFinite(e.a[4]) then return false,why end
+                slots[e.s]=true
+            elseif e.k~="skip" then
+                if not slots[e.s] then return false,"Missing tower for action "..i end
+                if e.k=="sell" then slots[e.s]=nil end
+                if e.k=="upgrade" and ((e.a[1]~=1 and e.a[1]~=2) or (e.a[2]~=nil and
+                    (not deathFinite(e.a[2]) or e.a[2]%1~=0 or e.a[2]<1 or e.a[2]>5))) then return false,why end
+            end
+        end
+        return true
     end
-
-    task.spawn(function()
-        while S.alive do
-            task.wait(0.5)
-            if R.state == "recording" and RECORDER.RecordTargeting then
-                for h, slot in pairs(R.slotOf) do
-                    local tw = towerByHash(h)
-                    local q = tw and tw.QueryTypeIndex
-                    if q ~= nil and R.lastQuery[h] ~= q then
-                        if R.lastQuery[h] ~= nil then
-                            push({ k = "target", s = slot, q = q })
-                        end
-                        R.lastQuery[h] = q
+    function R.path()
+        if R.slot==1 then return RECORDER.File end
+        return RECORDER.File:gsub("%.[jJ][sS][oO][nN]$","").."_"..R.slot..".json"
+    end
+    function R.stop(note)
+        R.epoch+=1
+        R.state,R.paused,R.replaying="idle",false,false
+        R.confirm=nil
+        R.status=note or ("Stopped at action "..R.index..".")
+        X.event("Recorder",R.status)
+    end
+    local function active(epoch)
+        return S.alive and not S.closing and not S.faulted and not X.sim.enabled and R.epoch==epoch and R.state=="playing"
+    end
+    local function push(e)
+        if #R.events>=20000 or R.time>86400 then R.stop("Recording limit reached. Save your take.") return end
+        e.t=R.time
+        table.insert(R.events,e)
+        R.dirty=true
+        R.index=#R.events
+        R.page=math.ceil(R.index/4)
+        R.status="Recorded "..R.names[e.k]..(e.s and " · tower "..e.s or "")
+    end
+    local function findNewHash(before,epoch,typ,point,recording)
+        local deadline=os.clock()+4
+        repeat
+            if epoch~=R.epoch or not S.alive then return nil end
+            local found
+            for _,tw in pairs(towerList()) do
+                if tw.OwnedByLocalPlayer and tw.Type==typ and tw.Hash and not before[tw.Hash]
+                    and (not recording or not R.slotOf[tw.Hash]) then
+                    local at=X.towerPoint(tw)
+                    if at and (at-point).Magnitude<=1.5 then
+                        if found then return nil end
+                        found=tw.Hash
                     end
                 end
             end
-        end
-    end)
-
-    function R.record()
-        if not hooked then
-            R.status = "Needs hookmetamethod (executor)"
-            return
-        end
-        R.events, R.slotOf, R.slotCount, R.lastQuery = {}, {}, 0, {}
-        R.t0 = os.clock()
-        R.state = "recording"
-        R.status = "REC 0 actions"
+            if found then return found end
+            task.wait(.1)
+        until os.clock()>=deadline
+        return nil
     end
 
-    local function exec(e)
-        local args = {}
-        for i, v in ipairs(e.a or {}) do args[i] = dec(v) end
-        local r = remoteByKind[e.k]
-        if e.k == "place" then
-            if e.failed or not r then return end
-            local deadline = os.clock() + RECORDER.PlaceRetrySeconds
-            while R.state == "playing" and os.clock() < deadline do
-                if type(args[1]) == "number" then
-                    args[1] = workspace:GetServerTimeNow()
-                end
-                local before = hashSet()
-                local ok, res = pcall(function()
-                    return r:InvokeServer(unpack(args, 1, 5))
-                end)
-                if ok and res then
-                    local h = findNewHash(before, 4)
-                    if h then R.live[e.s] = h end
-                    return
-                end
-                R.status = "Waiting for cash / spot..."
-                task.wait(1)
-            end
-            R.status = "Placement skipped (timed out)"
-            return
+    function R.capture(kind,args,before,epoch)
+        if R.state~="recording" or R.paused or epoch~=R.epoch or not S.alive then return end
+        local e={k=kind,a={}}
+        local first=1
+        if HASHFIRST[kind] then
+            e.s=R.slotOf[args[1]]
+            if not e.s then R.ignored+=1 return end
+            first=2
+            if kind=="sell" then R.slotOf[args[1]]=nil end
+        elseif kind=="place" then
+            R.slotCount+=1
+            e.s=R.slotCount
         end
-        if e.k == "skip" then
-            if r then r:FireServer(args[1]) end
-            return
+        for i=first,args.n do e.a[i-first+1]=enc(args[i]) end
+        push(e)
+        if kind=="place" then
+            e.failed=true
+            local h=findNewHash(before,epoch,args[2],args[3],true)
+            if epoch==R.epoch and h then R.slotOf[h]=e.s e.failed=nil end
         end
-        local h = R.live[e.s]
-        if not h then return end
-        if e.k == "target" then
-            local tw = towerByHash(h)
-            if tw then
-                tw.QueryTypeIndex = e.q
-                if type(tw._QueryTypeChanged) == "function" then
-                    pcall(tw._QueryTypeChanged, tw)
-                elseif type(tw.QueryTypeChanged) == "function" then
-                    pcall(tw.QueryTypeChanged, tw)
+    end
+
+    -- Existing optional capture adapter. Missing client support must never prevent the UI from loading.
+    local hooked=false
+    pcall(function()
+        if hookmetamethod and getnamecallmethod then
+            local old
+            old = hookmetamethod(game, "namecall", function(self, ...)
+                local kind = remoteKind[self]
+                if kind and R.state == "recording" and not R.replaying and not R.paused and S.alive then
+                    local m = getnamecallmethod()
+                    if m == "FireServer" or m == "InvokeServer" then
+                        local args = table.pack(...)
+                        local before = (kind == "place") and hashSet() or nil
+                        task.spawn(R.capture, kind, args, before, R.epoch)
+                    end
                 end
-            end
-        elseif e.k == "upgrade" or e.k == "sell" then
-            if r then
-                r:FireServer(h, unpack(args)) -- fire once, never repeated
-            end
-            if e.k == "sell" then R.live[e.s] = nil end
-        elseif r then
-            pcall(function()
-                return r:InvokeServer(h, unpack(args))
+                return old(self, ...)
             end)
+            hooked = true
         end
+    
+    end)
+    R.source=hooked and "Action capture" or "Tower changes"
+    R.status=hooked and "Ready. Start before placing towers." or "Local mode records new towers, upgrades and targeting."
+    local function snapshot(tw)
+        local a,b=deathLevels(tw)
+        return {a,b}
     end
-
-    function R.play()
-        if #R.events == 0 then
-            R.status = "Nothing recorded"
-            return
-        end
-        if X.sim and X.sim.enabled then
-            R.status = "Turn Simulation off first"
-            return
-        end
-        R.state = "playing"
-        R.replaying = true
-        R.live = {}
-        R.paused = false
-        task.spawn(function()
-            local start = os.clock()
-            for i, e in ipairs(R.events) do
-                while R.state == "playing"
-                    and (R.paused or (os.clock() - start) * RECORDER.Speed < e.t) do
-                    if R.paused then start += 0.1 end
-                    task.wait(0.1)
+    local function sample(initial)
+        local seen={}
+        for _,tw in pairs(towerList()) do
+            local h=tw.Hash
+            if not h or not tw.OwnedByLocalPlayer then continue end
+            seen[h]=true
+            local slot=R.slotOf[h]
+            if not hooked and tw:Alive() then
+                local levels=snapshot(tw)
+                local prev=R.levels[h]
+                if not prev and not initial and not R.paused then
+                    local meta=deathSnapshot(tw)
+                    R.slotCount+=1
+                    slot=R.slotCount
+                    R.slotOf[h]=slot
+                    push({k="place",s=slot,a={0,meta.type,enc(meta.position),meta.rotation,enc(meta.aim)}})
+                    prev={0,0}
                 end
-                if R.state ~= "playing" then break end
-                R.status = ("PLAY %d/%d  %s"):format(i, #R.events, e.k)
-                local t = os.clock()
-                exec(e)
-                start += (os.clock() - t) -- delayed step shifts the rest
+                if slot and prev and not R.paused and not initial then
+                    for side=1,2 do
+                        local count=levels[side]-prev[side]
+                        if count>0 then push({k="upgrade",s=slot,a={side,count}}) end
+                    end
+                end
+                R.levels[h]=levels
             end
-            R.replaying = false
-            if R.state == "playing" then
-                R.state = "idle"
-                R.status = "Playback finished"
+            local q=tw.QueryTypeIndex
+            if slot and RECORDER.RecordTargeting and type(q)=="number" then
+                if not initial and not R.paused and R.lastQuery[h]~=nil and R.lastQuery[h]~=q then
+                    push({k="target",s=slot,q=q})
+                end
+                R.lastQuery[h]=q
             end
-        end)
+        end
+        for h in pairs(R.levels) do
+            if not seen[h] then R.levels[h],R.slotOf[h],R.lastQuery[h]=nil,nil,nil end
+        end
     end
-
-    function R.stop()
-        R.state = "idle"
-        R.replaying = false
-        R.status = ("Stopped (%d actions)"):format(#R.events)
-    end
-
-    function R.save()
-        if not writefile then
-            R.status = "writefile unavailable"
+    local function runStep(e,epoch)
+        if not active(epoch) then return "Cancelled." end
+        if e.failed then R.ignored+=1 return end
+        local args={}
+        for i,v in ipairs(e.a or {}) do args[i]=dec(v) end
+        local r=remoteByKind[e.k]
+        if e.k~="target" and not r then return "Action unavailable: "..e.k end
+        if e.k=="place" then
+            -- Wait only BEFORE a purchase. A rejected or uncertain request is never repeated.
+            local remaining=RECORDER.PlaceRetrySeconds
+            while active(epoch) do
+                if not R.paused then
+                    local cfg=API.Resource.GetTowerConfig(args[2])
+                    if not cfg then return "Tower unavailable." end
+                    local cost=cfg.UpgradePathData.BaseLevelData.Cost*API.Game.GetTowerCostMultiplier(args[2])
+                    if not deathFinite(cost) or cost<0 then return "Invalid placement price." end
+                    if deathCash()>=cost then break end
+                    if remaining<=0 then return "Cash wait expired. Playback stopped." end
+                    R.status="Waiting for "..money(cost).." · "..args[2]
+                end
+                local waited=task.wait(.2)
+                if not R.paused then remaining-=waited end
+            end
+            if not active(epoch) then return "Cancelled." end
+            local before=hashSet()
+            args[1]=workspace:GetServerTimeNow()
+            if not r:InvokeServer(unpack(args,1,5)) then return "Placement declined. Playback stopped." end
+            local h=findNewHash(before,epoch,args[2],args[3],false)
+            if not h then return "Placement unconfirmed. No retry." end
+            if active(epoch) then R.live[e.s]=h end
             return
         end
-        writefile(
-            RECORDER.File,
-            HttpService:JSONEncode({ v = 1, place = game.PlaceId, events = R.events })
-        )
-        R.status = "Saved " .. #R.events .. " actions"
-    end
-
-    function R.load()
-        if not (readfile and isfile and isfile(RECORDER.File)) then
-            R.status = "No saved file"
-            return
-        end
-        local ok, d = pcall(function()
-            return HttpService:JSONDecode(readfile(RECORDER.File))
-        end)
-        if ok and d and d.events then
-            R.events = d.events
-            R.status = "Loaded " .. #d.events .. " actions"
+        if e.k=="skip" then r:FireServer(args[1]) return end
+        local h=R.live[e.s]
+        local tw=h and towerByHash(h)
+        if not tw or not tw.OwnedByLocalPlayer or not tw:Alive() then return "Tower unavailable. Playback stopped." end
+        if e.k=="target" then
+            tw.QueryTypeIndex=e.q
+            if type(tw._QueryTypeChanged)=="function" then tw:_QueryTypeChanged()
+            elseif type(tw.QueryTypeChanged)=="function" then tw:QueryTypeChanged() end
+        elseif e.k=="upgrade" or e.k=="sell" then
+            r:FireServer(h,unpack(args))
+            if e.k=="sell" then R.live[e.s]=nil end
         else
-            R.status = "Save file unreadable"
+            local result=r:InvokeServer(h,unpack(args))
+            if result==false then return "Action declined. Playback stopped." end
         end
     end
-
-    if RECORDER.ShowPanel then
-        local guiR = Instance.new("ScreenGui")
-        guiR.Name = "TDXRecorder"
-        guiR.ResetOnSpawn = false
-        guiR.DisplayOrder = (gui and gui.DisplayOrder or 80) + 3
-        guiR.Parent = (gethui and gethui()) or playerGui
-
-        local f = Instance.new("Frame")
-        f.Size = UDim2.fromOffset(250, 96)
-        f.Position = UDim2.new(0, 12, 0.6, 0)
-        f.BackgroundColor3 = Color3.fromRGB(18, 20, 28)
-        f.Active = true
-        f.Draggable = true
-        f.Parent = guiR
-        Instance.new("UICorner", f).CornerRadius = UDim.new(0, 8)
-
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -12, 0, 26)
-        lbl.Position = UDim2.fromOffset(6, 4)
-        lbl.BackgroundTransparency = 1
-        lbl.TextColor3 = Color3.new(1, 1, 1)
-        lbl.Font = Enum.Font.GothamBold
-        lbl.TextScaled = true
-        lbl.Text = R.status
-        lbl.Parent = f
-
-        local btns = {
-            { "REC", R.record },
-            { "STOP", R.stop },
-            { "PLAY", R.play },
-            { "PAUSE", function() R.paused = not R.paused end },
-            { "SAVE", R.save },
-            { "LOAD", R.load },
-        }
-        for i, b in ipairs(btns) do
-            local x = Instance.new("TextButton")
-            x.Size = UDim2.fromOffset(76, 26)
-            x.Position = UDim2.fromOffset(
-                6 + ((i - 1) % 3) * 80,
-                34 + math.floor((i - 1) / 3) * 30
-            )
-            x.Text = b[1]
-            x.Font = Enum.Font.GothamBold
-            x.TextScaled = true
-            x.BackgroundColor3 = Color3.fromRGB(40, 44, 60)
-            x.TextColor3 = Color3.new(1, 1, 1)
-            x.Parent = f
-            Instance.new("UICorner", x).CornerRadius = UDim.new(0, 6)
-            x.MouseButton1Click:Connect(b[2])
+    function R.tick(dt)
+        if not S.alive or R.state=="idle" then return end
+        if S.closing or S.faulted or (X.sim.enabled and R.state~="preview") then R.stop("Session interrupted.") return end
+        if R.paused or R.inFlight then return end
+        if R.state=="recording" then
+            if R.time+dt>=86400 then R.stop("Maximum duration reached.") return end
+            R.time+=dt
+            R.poll+=dt
+            if R.poll>=.2 then R.poll=0 sample(false) end
+            return
         end
-
+        R.time+=dt*R.speed
+        local e=R.events[R.index+1]
+        if not e then
+            R.time=R.events[#R.events].t
+            R.stop((R.state=="preview" and "Preview" or "Playback").." complete · "..R.ignored.." skipped")
+            return
+        end
+        if R.time<e.t then return end
+        R.index+=1
+        R.page=math.ceil(R.index/4)
+        R.status=R.names[e.k]..(e.s and " · tower "..e.s or "").."  /  "..R.index.." of "..#R.events
+        if R.state=="preview" then return end
+        local epoch=R.epoch
+        R.inFlight=true
         task.spawn(function()
-            while guiR.Parent and S.alive do
-                lbl.Text = R.status
-                task.wait(0.2)
+            local ok,why=pcall(runStep,e,epoch)
+            R.inFlight=false
+            if epoch~=R.epoch then return end
+            if not ok then
+                warn("[TDX] Recorder: "..tostring(why))
+                R.stop("Action failed. Check the match before replaying.")
+            elseif why then R.stop(why) end
+        end)
+    end
+    local function confirm(id,text)
+        if R.confirm==id and os.clock()<=R.untilTime then R.confirm=nil return true end
+        R.confirm,R.untilTime=id,os.clock()+4
+        R.status=text
+        return false
+    end
+    function R.command(id)
+        if R.confirm and R.confirm~=id then R.confirm=nil R.status="Confirmation cancelled." end
+        if R.io then return end
+        if id=="stop" then
+            if R.state~="idle" then
+                if R.state=="recording" and not R.paused then pcall(sample,false) end
+                R.stop(R.inFlight and "Stopped. A sent action may still finish." or nil)
             end
-        end)
-
-        -- cleanup with main panel
-        table.insert(S.connections, guiR.Destroying:Connect(function() end))
-        local prevCleanup = cleanup
-        -- soft-attach: destroy recorder UI when main cleanup runs
-        task.spawn(function()
-            while S.alive do task.wait(0.5) end
-            pcall(function() guiR:Destroy() end)
-        end)
+            return
+        end
+        if id=="pause" then
+            if R.state=="idle" then return end
+            if R.paused and R.state=="recording" then sample(true) end
+            R.paused=not R.paused
+            R.status=R.paused and "Paused. A sent action may still finish." or "Resumed."
+            return
+        end
+        if id=="speed" then
+            local speeds={.5,1,1.5,2}
+            R.speed=speeds[(table.find(speeds,R.speed) or 0)%#speeds+1]
+            return
+        end
+        if id=="prev" or id=="next" then
+            R.page=math.clamp(R.page+(id=="prev" and -1 or 1),1,math.max(1,math.ceil(#R.events/4)))
+            return
+        end
+        if R.inFlight or R.state~="idle" then R.status="Stop first and wait for pending actions." return end
+        if id=="slot" then R.slot=R.slot%3+1 R.status="Selected "..R.path() return end
+        if id=="record" or id=="play" then
+            if X.sim.enabled or S.faulted or S.closing then R.status="Live match required. Exit simulation first." return end
+        end
+        if id=="record" or id=="load" then
+            if R.dirty and not confirm(id,"Unsaved actions. Tap again to replace this take.") then return end
+        end
+        if id=="record" then
+            R.epoch+=1
+            R.events,R.levels,R.lastQuery,R.slotOf={},{},{},{}
+            R.time,R.index,R.slotCount,R.ignored,R.poll,R.page=0,0,0,0,0,1
+            R.paused,R.dirty,R.origin=false,false,nil
+            sample(true)
+            R.state="recording"
+            R.status=hooked and "Recording new actions." or "Tracking new towers, upgrades and targeting."
+            X.event("Recorder",R.status)
+            return
+        end
+        if id=="load" then
+            if type(readfile)~="function" then R.status="Storage unavailable." return end
+            R.io=true
+            local ok,data=pcall(function()
+                local raw=readfile(R.path())
+                if #raw>4194304 then return nil end
+                return HttpService:JSONDecode(raw)
+            end)
+            R.io=false
+            if not ok or type(data)~="table" or data.v~=1 then R.status="Missing or invalid recording. Current take kept." return end
+            if data.place~=game.PlaceId then R.status="Different place. Current take kept." return end
+            local valid,why=validate(data.events)
+            if not valid then R.status=why return end
+            R.events,R.index,R.time,R.page,R.ignored,R.dirty,R.origin=data.events,0,0,1,0,false,R.slot
+            R.status="Loaded "..#R.events.." actions."
+            return
+        end
+        local valid,why=validate(R.events)
+        if not valid then R.status=#R.events==0 and "Record or load a take first." or why return end
+        if id=="save" then
+            if type(writefile)~="function" then R.status="Storage unavailable." return end
+            local path=R.path()
+            local known,exists=pcall(function() return isfile(path) end)
+            if (not known or exists) and not confirm("save","Tap Save again to overwrite slot "..R.slot..".") then return end
+            R.io=true
+            local ok=pcall(function()
+                local raw=HttpService:JSONEncode({v=1,place=game.PlaceId,events=R.events})
+                assert(#raw<=4194304)
+                writefile(path,raw)
+            end)
+            R.io=false
+            if ok then R.dirty=false R.origin=R.slot end
+            R.status=ok and "Saved "..path or "Save failed. Current take kept."
+            return
+        end
+        if id~="play" and id~="preview" then return end
+        if id=="play" then
+            if X.death.activeJob or deathBusy() or S.auto or S.targetAuto then
+                R.status="Finish live jobs and turn off Auto and targeting first." return
+            end
+            if not confirm(id,"Tap Play again to run live actions and spend match cash.") then return end
+        end
+        R.epoch+=1
+        R.state=id=="preview" and "preview" or "playing"
+        R.live,R.time,R.index,R.page,R.ignored={},0,0,1,0
+        R.paused,R.replaying=false,id=="play"
+        R.status=id=="preview" and "Preview only. No actions sent." or "Playing. Rebuild purchases are on hold."
+        X.event("Recorder",R.status)
     end
-
-    print("[TDX] Match Recorder ready (hook=" .. tostring(hooked) .. ").")
 end
 
 
@@ -15195,7 +14871,15 @@ connect(RunService.Heartbeat, function(dt)
         end
     end
 
-    -- v2.9: death replacement observation (processor runs in its own task).
+    if X.recorder and X.recorder.state~="idle" then
+        local ok,err=pcall(X.recorder.tick,dt)
+        if not ok then
+            X.recorder.stop("Recorder stopped. Check the latest action.")
+            warn("[TDX] Recorder tick: "..tostring(err))
+        end
+    end
+
+    -- Death replacement shares the existing heartbeat.
     do
         local deathOK, deathFailure = pcall(X.deathTick, dt)
         if not deathOK then
