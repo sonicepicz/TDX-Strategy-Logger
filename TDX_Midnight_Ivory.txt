@@ -158,6 +158,12 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.3  (2026-12-25)  — Codex
+--   • Always observe owned tower placements and upgrade levels, even when optional action capture is silent.
+--   • Use spawn position and rotation for recording. Skip existing towers, retry incomplete reads and sample on Pause and Stop.
+--   • Show the action count in the footer. Test Record → place a tower → Stop → Save on your device.
+--   • Correction to v12.2: pausing or stopping Rebuild leaves Auto-sell on. Recording and playback still suspend sales.
+--
 -- v12.2  — Rebuild and conversion
 --   • Auto-sell converted runs independently of Rebuild. Off by default. Tap twice to enable for this match. Applies to all confirmed conversions, including temporary ones. Sales are permanent and are excluded from replacement.
 --   • Checks ownership, live identity and conversion twice. One sale request per conversion. Pause suspends sales and Stop disarms them.
@@ -5388,6 +5394,7 @@ function X.refreshWorkspace(v)
     if not S.faulted and not S.closing and not X.sim.enabled and not S.uncertain then
         local left=d and d.started and (d.enabled and ("Rebuild  ·  "..#d.queue.." waiting") or "Rebuild paused") or "Rebuild off"
         local right=r and ((r.paused and "PAUSED" or string.upper(r.state)).."  "..clock(r.time)) or "Recorder off"
+        if r and (r.state=="recording" or #r.events>0) then right=right.."  ·  "..#r.events..(#r.events==1 and " action" or " actions") end
         text(v.footer,left.."\n"..right)
     end
 end
@@ -14462,7 +14469,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
         slotCount = 0,
         live = {},
         status = "Idle",
-        lastQuery = {},
+        observed = {},
         paused = false,
     }
     X.recorder = R
@@ -14487,7 +14494,8 @@ if RECORDER.Enabled and not INTRO_ONLY then
     for name, kind in pairs(KINDS) do
         local r = folder and folder:FindFirstChild(name)
         if r then
-            remoteKind[r] = kind
+            -- Placement and upgrade events come exclusively from the tower registry.
+            if kind~="place" and kind~="upgrade" then remoteKind[r]=kind end
             remoteByKind[kind] = r
         end
     end
@@ -14533,19 +14541,21 @@ if RECORDER.Enabled and not INTRO_ONLY then
 
     local function towerList()
         local ok, t = pcall(function() return API.Towers.GetTowers() end)
-        return (ok and t) or {}
+        if ok and type(t)=="table" then return t end
+        return nil
     end
 
     local function hashSet()
         local s = {}
-        for _, tw in pairs(towerList()) do
+        local towers=assert(towerList(),"Tower list unavailable")
+        for _, tw in pairs(towers) do
             if tw.Hash then s[tw.Hash] = true end
         end
         return s
     end
 
     local function towerByHash(h)
-        for _, tw in pairs(towerList()) do
+        for _, tw in pairs(towerList() or {}) do
             if tw.Hash == h then return tw end
         end
         return nil
@@ -14617,7 +14627,8 @@ if RECORDER.Enabled and not INTRO_ONLY then
     end
     function R.stop(note)
         if not note and R.state=="recording" then
-            if #R.events==0 then note="No actions captured. Start recording before placing a new tower."
+            if #R.events==0 then note=R.readIssue or "No new owned towers detected during this take."
+            elseif R.readIssue then note=#R.events.." recorded. Some tower data was unavailable."
             elseif type(writefile)~="function" then note=#R.events.." actions in memory. File storage unavailable."
             else note=#R.events.." actions recorded. Tap Save "..R.slot.." to keep them." end
         end
@@ -14639,15 +14650,14 @@ if RECORDER.Enabled and not INTRO_ONLY then
         R.page=math.ceil(R.index/4)
         R.status="Recorded "..R.names[e.k]..(e.s and " · tower "..e.s or "")
     end
-    local function findNewHash(before,epoch,typ,point,recording)
+    local function findNewHash(before,epoch,typ,point)
         local deadline=os.clock()+4
         repeat
             if epoch~=R.epoch or not S.alive then return nil end
             local found
-            for _,tw in pairs(towerList()) do
-                if tw.OwnedByLocalPlayer and tw.Type==typ and tw.Hash and not before[tw.Hash]
-                    and (not recording or not R.slotOf[tw.Hash]) then
-                    local at=X.towerPoint(tw)
+            for _,tw in pairs(towerList() or {}) do
+                if tw.OwnedByLocalPlayer and tw.Type==typ and tw.Hash and not before[tw.Hash] then
+                    local at=tw.SpawnCFrame and tw.SpawnCFrame.Position or X.towerPoint(tw)
                     if at and (at-point).Magnitude<=1.5 then
                         if found then return nil end
                         found=tw.Hash
@@ -14660,7 +14670,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
         return nil
     end
 
-    function R.capture(kind,args,before,epoch)
+    function R.capture(kind,args,epoch)
         if R.state~="recording" or R.paused or epoch~=R.epoch or not S.alive then return end
         local e={k=kind,a={}}
         local first=1
@@ -14669,21 +14679,12 @@ if RECORDER.Enabled and not INTRO_ONLY then
             if not e.s then R.ignored+=1 return end
             first=2
             if kind=="sell" then R.slotOf[args[1]]=nil end
-        elseif kind=="place" then
-            R.slotCount+=1
-            e.s=R.slotCount
         end
         for i=first,args.n do e.a[i-first+1]=enc(args[i]) end
         push(e)
-        if kind=="place" then
-            e.failed=true
-            local h=findNewHash(before,epoch,args[2],args[3],true)
-            if epoch==R.epoch and h then R.slotOf[h]=e.s e.failed=nil end
-        end
     end
 
     -- Existing optional capture adapter. Missing client support must never prevent the UI from loading.
-    local hooked=false
     pcall(function()
         if hookmetamethod and getnamecallmethod then
             local old
@@ -14693,59 +14694,90 @@ if RECORDER.Enabled and not INTRO_ONLY then
                     local m = getnamecallmethod()
                     if m == "FireServer" or m == "InvokeServer" then
                         local args = table.pack(...)
-                        local before = (kind == "place") and hashSet() or nil
-                        task.spawn(R.capture, kind, args, before, R.epoch)
+                        task.spawn(R.capture, kind, args, R.epoch)
                     end
                 end
                 return old(self, ...)
             end)
-            hooked = true
         end
     
     end)
-    R.source=hooked and "Action capture" or "Tower changes"
-    R.status=hooked and "Ready. Start before placing towers." or "Local mode records new towers, upgrades and targeting."
-    local function snapshot(tw)
-        local a,b=deathLevels(tw)
-        return {a,b}
+    R.source="Tower changes"
+    R.status="Ready. Record before placing towers."
+
+    -- SpawnCFrame stays at placement even when the tower moves. SpawnRotation is
+    -- in radians, while the placement UI uses an integer from 0 through 7.
+    local function placementArgs(tw)
+        local spawn=tw.SpawnCFrame or tw.CFrame
+        local point=spawn and spawn.Position or X.towerPoint(tw)
+        local yaw=tw.SpawnRotation
+        if not deathFinite(yaw) and spawn then
+            local _,angle=spawn:ToEulerAnglesYXZ()
+            yaw=angle
+        end
+        if typeof(point)~="Vector3" or type(tw.Type)~="string" or not deathFinite(yaw) then return nil end
+        return {0,tw.Type,enc(point),math.round(yaw/(math.pi/4))%8,enc(tw.ManualAimPosition)}
     end
-    local function sample(initial)
+
+    local function observe(tw,h,baseline)
+        local entry=R.observed[h]
+        if not entry then
+            entry={pending=not baseline}
+            R.observed[h]=entry
+        end
+        if baseline then entry.pending=false end
+        local slot=R.slotOf[h]
+        if not entry.pending and not slot then return true end
+        if not tw:Alive() then return not entry.pending end
+        if entry.pending then
+            local args=placementArgs(tw)
+            if not args then return false end
+            R.slotCount+=1
+            slot=R.slotCount
+            R.slotOf[h]=slot
+            entry.pending=false
+            entry.a,entry.b=0,0
+            push({k="place",s=slot,a=args})
+        end
+        local q=tw.QueryTypeIndex
+        local a,b=deathLevels(tw)
+        if not deathFinite(a) or not deathFinite(b) then return false end
+        if not baseline and R.state=="recording" then
+            if entry.a and a>entry.a then push({k="upgrade",s=slot,a={1,a-entry.a}}) end
+            if entry.b and b>entry.b then push({k="upgrade",s=slot,a={2,b-entry.b}}) end
+            if RECORDER.RecordTargeting and type(q)=="number" and entry.q~=nil and entry.q~=q then
+                push({k="target",s=slot,q=q})
+            end
+        end
+        entry.a,entry.b,entry.q=a,b,q
+        return true
+    end
+
+    local function sample(baseline,towers)
+        towers=towers or towerList()
+        if not towers then
+            R.readIssue="Tower list unavailable. Check the match."
+            R.status=R.readIssue
+            return false
+        end
         local seen={}
-        for _,tw in pairs(towerList()) do
+        local issue
+        for _,tw in pairs(towers) do
             local h=tw.Hash
-            if not h or not tw.OwnedByLocalPlayer then continue end
-            seen[h]=true
-            local slot=R.slotOf[h]
-            if not hooked and tw:Alive() then
-                local levels=snapshot(tw)
-                local prev=R.levels[h]
-                if not prev and not initial and not R.paused then
-                    local meta=deathSnapshot(tw)
-                    R.slotCount+=1
-                    slot=R.slotCount
-                    R.slotOf[h]=slot
-                    push({k="place",s=slot,a={0,meta.type,enc(meta.position),meta.rotation,enc(meta.aim)}})
-                    prev={0,0}
-                end
-                if slot and prev and not R.paused and not initial then
-                    for side=1,2 do
-                        local count=levels[side]-prev[side]
-                        if count>0 then push({k="upgrade",s=slot,a={side,count}}) end
-                    end
-                end
-                R.levels[h]=levels
-            end
-            local q=tw.QueryTypeIndex
-            if slot and RECORDER.RecordTargeting and type(q)=="number" then
-                if not initial and not R.paused and R.lastQuery[h]~=nil and R.lastQuery[h]~=q then
-                    push({k="target",s=slot,q=q})
-                end
-                R.lastQuery[h]=q
+            if h and tw.OwnedByLocalPlayer then
+                seen[h]=true
+                local ok,ready=pcall(observe,tw,h,baseline)
+                if not ok or not ready then issue="Waiting for tower data. Check the action count." end
+                if not baseline and R.state~="recording" then return false end
             end
         end
-        for h in pairs(R.levels) do
-            if not seen[h] then R.levels[h],R.slotOf[h],R.lastQuery[h]=nil,nil,nil end
+        for h in pairs(R.observed) do
+            if not seen[h] then R.observed[h],R.slotOf[h]=nil,nil end
         end
+        if issue then R.status=issue
+        elseif R.readIssue and R.status==R.readIssue then R.status="Tracking tower changes." end
+        R.readIssue=issue
+        return true
     end
     local function runStep(e,epoch)
         if not active(epoch) then return "Cancelled." end
@@ -14774,7 +14806,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             local before=hashSet()
             args[1]=workspace:GetServerTimeNow()
             if not r:InvokeServer(unpack(args,1,5)) then return "Placement declined. Playback stopped." end
-            local h=findNewHash(before,epoch,args[2],args[3],false)
+            local h=findNewHash(before,epoch,args[2],args[3])
             if not h then return "Placement unconfirmed. No retry." end
             if active(epoch) then R.live[e.s]=h end
             return
@@ -14803,7 +14835,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             if R.time+dt>=86400 then R.stop("Maximum duration reached.") return end
             R.time+=dt
             R.poll+=dt
-            if R.poll>=.2 then R.poll=0 sample(false) end
+            if R.poll>=.1 then R.poll=0 sample(false) end
             return
         end
         R.time+=dt*R.speed
@@ -14841,14 +14873,17 @@ if RECORDER.Enabled and not INTRO_ONLY then
         if R.io then return end
         if id=="stop" then
             if R.state~="idle" then
-                if R.state=="recording" and not R.paused then pcall(sample,false) end
+                if R.state=="recording" and not R.paused then
+                    sample(false)
+                    if R.state=="idle" then return end
+                end
                 R.stop(R.inFlight and "Stopped. A sent action may still finish." or nil)
             end
             return
         end
         if id=="pause" then
             if R.state=="idle" then return end
-            if R.paused and R.state=="recording" then sample(true) end
+            if R.state=="recording" and not sample(R.paused) then return end
             R.paused=not R.paused
             R.status=R.paused and "Paused. A sent action may still finish." or "Resumed."
             return
@@ -14864,7 +14899,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
         end
         if id=="save" then
             if R.state=="recording" then R.status="Tap Stop first, then Save "..R.slot.."." return end
-            if R.state=="idle" and #R.events==0 then R.status="No actions to save. Tap Record, place a new tower, then tap Stop." return end
+            if R.state=="idle" and #R.events==0 then R.status=R.readIssue or "No actions to save. Record before placing a new tower." return end
         end
         if R.inFlight or R.state~="idle" then R.status="Stop first and wait for pending actions." return end
         if id=="slot" then R.slot=R.slot%3+1 R.status="Selected "..R.path() return end
@@ -14875,13 +14910,16 @@ if RECORDER.Enabled and not INTRO_ONLY then
             if R.dirty and not confirm(id,"Unsaved actions. Tap again to replace this take.") then return end
         end
         if id=="record" then
+            local towers=towerList()
+            if not towers then R.status="Tower list unavailable. Current take kept." return end
             R.epoch+=1
-            R.events,R.levels,R.lastQuery,R.slotOf={},{},{},{}
+            R.events,R.observed,R.slotOf={},{},{}
+            R.readIssue=nil
             R.time,R.index,R.slotCount,R.ignored,R.poll,R.page=0,0,0,0,0,1
             R.paused,R.dirty,R.origin=false,false,nil
-            sample(true)
+            sample(true,towers)
             R.state="recording"
-            R.status=hooked and "Recording new actions." or "Tracking new towers, upgrades and targeting."
+            R.status="Recording. Waiting for a new tower."
             X.event("Recorder",R.status)
             return
         end
