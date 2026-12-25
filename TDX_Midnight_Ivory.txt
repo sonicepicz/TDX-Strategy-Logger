@@ -158,6 +158,11 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.6  (2026-12-25)  — Codex
+--   • Print the running build before accessing Roblox services. Look for [TDX v12.6] starting.
+--   • Isolate placement helpers and bind the three recorder controls individually.
+--   • Keep the recorder optional so a setup error can be reported without stopping the intro.
+--
 -- v12.5  (2026-12-25)  — Codex
 --   • Moved recorder setup into its own function so the main script stays below Luau's 200-local limit.
 --   • Check that the intro opens and the Recorder tab counts a placement before starting a long take.
@@ -515,6 +520,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
+print("[TDX v12.6] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -12900,6 +12906,7 @@ end
 -- sorted nearest-first. Manual-aim uses path snap; spawn match is robust for
 -- air units. Stages: scan → place-wait → spawn-wait → upgrade-*.
 -- -----------------------------------------------------------------------------
+function X.initPlacement()
 local function placementRootPosition()
     local character = player.Character
     local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -13123,7 +13130,7 @@ local function placementCachedConfig(towerType)
     return cached or nil
 end
 
-function placementSyncOccupiedFromLive(defaultRadius)
+local function placementSyncOccupiedFromLive(defaultRadius)
     local p = X.placement
     table.clear(p.occupied)
     p.occupiedMeta = {}
@@ -13750,6 +13757,9 @@ function X.tickPlacement(_dt)
         end
     end
 end
+
+end -- X.initPlacement
+X.initPlacement()
 
 -- Panel command router for placement / targeting / recovery / simulation.
 -- Returns true when the command was consumed (dispatch should not continue).
@@ -15069,15 +15079,18 @@ function X.initRecorder()
             if not R.voting then R.voteReady=os.clock()+15 end
         end)
     end
-    for kind,signal in pairs(API.Direct or {}) do
-        if kind=="reload" or kind=="zoomIn" or kind=="zoomOut" then
-            connect(signal.BindableEvent.Event,function()
-                if R.state=="recording" and not R.paused and R.directSlot then
-                    push({k=kind,s=R.directSlot,a={}})
-                end
-            end)
-        end
+    local function watchControl(action)
+        local signal=API.Direct and API.Direct[action]
+        if not signal or not signal.BindableEvent then return end
+        connect(signal.BindableEvent.Event,function()
+            if R.state=="recording" and not R.paused and R.directSlot then
+                push({k=action,s=R.directSlot,a={}})
+            end
+        end)
     end
+    watchControl("reload")
+    watchControl("zoomIn")
+    watchControl("zoomOut")
     local function captured(kind,args)
         if kind=="speed" then
             push({k=kind,a={speedState(args[1],args[2])}})
@@ -15439,7 +15452,16 @@ function X.initRecorder()
 end
 
 if RECORDER.Enabled and not INTRO_ONLY then
-    X.initRecorder()
+    local before=#S.connections
+    local ok,err=pcall(X.initRecorder)
+    if not ok then
+        for i=#S.connections,before+1,-1 do
+            S.connections[i]:Disconnect()
+            S.connections[i]=nil
+        end
+        X.recorder=nil
+        warn("[TDX v12.6] Recorder unavailable: "..tostring(err))
+    end
 end
 
 connect(RunService.Heartbeat, function(dt)
@@ -15637,7 +15659,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.6] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
         pcall(X.deathStart)
     end
