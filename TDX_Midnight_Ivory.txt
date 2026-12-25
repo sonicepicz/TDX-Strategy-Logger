@@ -73,7 +73,7 @@
 -- Towers → Auto Aim and Ability (off by default) — anchor "function X.initAutoAim()"
 --   Select active abilities, then Run. Default aim follows tower priority.
 --   Show locked is off by default. Enable it to preselect other loadout upgrades.
---   Ghost Grenade defaults to any allied type. C7 Drone defaults to First.
+--   Ghost Grenade waits for types or Most expensive. C7 Drone defaults to First.
 --   Flight mode cards default to repeat.
 --   Allied casts wait for a type selection, with team towers eligible by default.
 --   Spending match cash is off until allowed separately per selected ability.
@@ -167,6 +167,12 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.11  (2026-12-25)  — Codex
+--   • Match ready Medics to distinct allies and reserve Uber during network and beam delays.
+--   • Plan Ghost grenades together using splash radius, throw range and existing zones.
+--   • Choose allied types or combined TotalCost. Exclude Ghosts and show planned coverage.
+--   • Tested with local simulations. Verify actual effect timing and mobile layout in Roblox.
+--
 -- v12.10  (2026-12-25)  — Codex
 --   • Repeat casts after real cooldown and execution timers expire. Ignore the stored animation delay.
 --   • Show placed towers' unlocked abilities and live levels. Opt in to see locked loadout choices.
@@ -561,7 +567,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.10] starting")
+print("[TDX v12.11] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -2965,7 +2971,7 @@ do
                 local top,k=y,item.kind
                 local stateText=item.live==0 and "Awaiting unlock" or not A.enabled and "Off" or A.hold
                     or (item.active or 0)>0 and (item.active.." active") or item.status or "Checking"
-                if (k=="Ally" or k=="Stealth") and not (item.any or next(item.targets)) then stateText="Choose allies" end
+                if (k=="Ally" or k=="Stealth") and not (item.any or item.expensive or next(item.targets)) then stateText="Choose allies" end
                 if item.cost>0 and not item.paid then stateText="Spending off" end
                 note(item.title,y+7,c.text,true,true)
                 note(k.."  ·  "..item.live.." towers  ·  "..item.casts.." casts  ·  "..stateText,y+29,c.accent,false,true)
@@ -2976,15 +2982,29 @@ do
                     table.sort(targets)
                     local pick=item.any and "Any type" or #targets==0 and "Choose types" or table.concat(targets,", ")
                     if #pick>26 then pick=#targets.." types" end
-                    control("picker",item,nil,(item.picker and "− " or "+ ")..pick,item.picker,cell(1,2,y,43,26))
-                    control("scope",item,nil,item.mine and "Mine only" or "Team towers",false,cell(2,2,y,43,26))
-                    y+=50
+                    if k=="Stealth" then
+                        control("expensive",item,nil,item.expensive and "✓ Most expensive" or "Most expensive",item.expensive,cell(1,2,y,44,26))
+                        control("picker",item,nil,item.picker and "Done choosing" or item.expensive and "Choose types" or pick,item.picker or (not item.expensive and (item.any or #targets>0)),cell(2,2,y,44,26))
+                        y+=51
+                        control("scope",item,nil,item.mine and "My towers only   ›" or "Team towers   ›",false,span(y,40,26))
+                        y+=45
+                        note(item.summary and ("Last plan · "..item.summary) or "Excludes Ghosts · cost includes upgrades",y,c.muted,false,true)
+                        y+=26
+                    else
+                        control("picker",item,nil,(item.picker and "− " or "+ ")..pick,item.picker,cell(1,2,y,43,26))
+                        control("scope",item,nil,item.mine and "Mine only" or "Team towers",false,cell(2,2,y,43,26))
+                        y+=50
+                    end
                     if item.picker then
-                        for i=1,#A.types+1 do
-                            local t=A.types[i-1]
+                        local types={}
+                        for _,name in ipairs(A.types) do
+                            if k~="Stealth" or name~="Ghost" then table.insert(types,name) end
+                        end
+                        for i=1,#types+1 do
+                            local t=types[i-1]
                             local selected=t and item.targets[t] or (not t and item.any)
                             control("target",item,t,(selected and "✓ " or "")..(t or "Any type"),selected,cell(2-i%2,2,y,40,26))
-                            if i%2==0 or i==#A.types+1 then y+=46 end
+                            if i%2==0 or i==#types+1 then y+=46 end
                         end
                     end
                 elseif k=="Mode" then
@@ -14779,7 +14799,7 @@ function X.initAutoAim()
             if family=="Encore" then label="Encore" end
             card={id=id,tower=t,family=family,base=label,title=t.." · "..label,kind=k,
                 priority=family=="C7 Drone" and 2 or 1,
-                targets={},any=k=="Stealth",cost=0,casts=0,live=0,levels={}}
+                targets={},any=false,cost=0,casts=0,live=0,levels={}}
             A.catalog[id]=card
             table.insert(A.list,card)
             A.sort=true
@@ -14902,7 +14922,7 @@ function X.initAutoAim()
             card.selected=not card.selected
             if card.selected then
                 table.insert(A.cards,card)
-                card.picker=card.kind=="Ally" and not (next(card.targets) or card.any)
+                card.picker=(card.kind=="Ally" or card.kind=="Stealth") and not (next(card.targets) or card.any or card.expensive)
             else
                 table.remove(A.cards,table.find(A.cards,card))
                 card.paid=false
@@ -14912,9 +14932,24 @@ function X.initAutoAim()
         elseif op=="priority" then card.priority=card.priority%#A.priorities+1
         elseif op=="trigger" then card.immediate=not card.immediate
         elseif op=="pay" then card.paid=not card.paid
-        elseif op=="picker" then card.picker=not card.picker
-        elseif op=="scope" then card.mine=not card.mine
+        elseif op=="expensive" then
+            card.expensive=not card.expensive
+            card.picker=not card.expensive
+            card.summary=nil
+        elseif op=="picker" then
+            if card.expensive then
+                card.summary=nil
+                card.any=false
+                table.clear(card.targets)
+            end
+            card.expensive=false
+            card.picker=not card.picker
+        elseif op=="scope" then
+            card.mine=not card.mine
+            card.summary=nil
         elseif op=="target" then
+            card.expensive=false
+            card.summary=nil
             if value then
                 card.any=false
                 card.targets[value]=not card.targets[value] or nil
@@ -15041,12 +15076,12 @@ function X.initAutoAim()
         local dist=delta.Magnitude
         if dist>API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,pos.X,pos.Z,arcs) then return end
         local lock=card.locks[target]
-        if lock and (lock.busy or lock.untilTime>now or (lock.source and not lock.source.Destroyed and
+        if lock and (lock.busy or lock.untilTime>A.effectTime or (lock.source and not lock.source.Destroyed and
             executing(lock.source))) then return end
         if affected(target,a,card) then return end
         return lock and lock.last or -math.huge,dist
     end
-    local function chooseAlly(job,now)
+    local function chooseAlly(job,now,options)
         local tw,card=job.tw,job.card
         if not card.any and not next(card.targets) then return end
         card.locks=card.locks or setmetatable({},{__mode="k"})
@@ -15061,48 +15096,282 @@ function X.initAutoAim()
         local best,last,distance
         for _,target in pairs(API.Towers.GetTowers()) do
             local ok,age,dist=pcall(eligible,target,job,team,origin,job.arcs,now)
+            if ok and age and options then table.insert(options,{t=target,age=age,dist=dist}) end
             if ok and age and (not best or age<last or (age==last and dist<distance)) then
                 best,last,distance=target,age,dist
             end
         end
         return best
     end
-    -- Ghost Grenade is a ground cast whose splash grants stealth to friendly towers.
-    -- Pick a legal center with maximum coverage, reserving its recipients until impact.
-    local function stealthPoint(job,now)
-        local tw,a,card=job.tw,job.a,job.card
-        if not card.any and not next(card.targets) then return end
-        local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
-        local radius=(a.Config.ProjectileHitData or {}).SplashRadius or 0
-        local marks=card.marks or setmetatable({},{__mode="k"})
-        card.marks=marks
-        local choices={}
-        for _,other in pairs(API.Towers.GetTowers()) do
-            if (card.any or card.targets[other.Type]) and (not card.mine or other.OwnedByLocalPlayer)
-                and friendly(other,team) and not other.Stealth and (marks[other] or 0)<=now then
-                local pos=other:GetPosition()
-                if X.checkAbilityPoint(tw,a,"ground",pos) then
-                    table.insert(choices,{tower=other,pos=pos})
+    -- A second Medic may have fewer legal targets. Reassign flexible Medics before sending.
+    local function assignMedics(jobs,now,send)
+        local occupied,owner,assigned={},{},{}
+        for _,tw in pairs(API.Towers.GetTowers()) do
+            if tw.Type=="Medic" and tw.AbilityHandler then
+                for _,a in pairs(tw.AbilityHandler.Abilities or {}) do
+                    if families[a.Name]=="Uber" and a.TargetTower and executing(a) then occupied[a.TargetTower]=true end
                 end
             end
         end
-        local best,hits
-        for _,center in ipairs(choices) do
-            local count=0
-            for _,other in ipairs(choices) do
-                if (center.pos-other.pos).Magnitude<=radius then count+=1 end
-            end
-            if not best or count>hits or (count==hits and best.tower==tw and center.tower~=tw) then
-                best,hits=center,count
+        for _,job in ipairs(jobs) do
+            job.options={}
+            chooseAlly(job,now,job.options)
+            table.sort(job.options,function(l,r)
+                if l.age~=r.age then return l.age<r.age end
+                if l.dist~=r.dist then return l.dist<r.dist end
+                return tostring(l.t.Hash)<tostring(r.t.Hash)
+            end)
+        end
+        table.sort(jobs,function(l,r) return #l.options<#r.options end)
+        local function match(job,seen)
+            for pass=1,2 do
+                for _,opt in ipairs(job.options) do
+                    local t=opt.t
+                    if not occupied[t] and not seen[t] and (pass==2 or not owner[t]) then
+                        seen[t]=true
+                        if not owner[t] or match(owner[t],seen) then
+                            owner[t],assigned[job]=job,t
+                            return true
+                        end
+                    end
+                end
             end
         end
-        if not best then return end
-        for _,other in ipairs(choices) do
-            if (best.pos-other.pos).Magnitude<=radius then
-                marks[other.tower]=now+math.max(1,(a.Config.Delay or 0)+.75)
+        for _,job in ipairs(jobs) do match(job,{}) end
+        for _,job in ipairs(jobs) do
+            job.options=nil
+            if assigned[job] then send(job,assigned[job]) end
+        end
+    end
+
+    local function horizontal(p,q)
+        local x,z=p.X-q.X,p.Z-q.Z
+        return math.sqrt(x*x+z*z)
+    end
+    -- Include points between towers and at the edge of the throw range.
+    local function intersections(p,r,q,s,y,offer)
+        local d=horizontal(p,q)
+        if d<.001 or d>r+s or d<math.abs(r-s) then return end
+        local x,z=(q.X-p.X)/d,(q.Z-p.Z)/d
+        local u=(r*r-s*s+d*d)/(2*d)
+        local h=math.sqrt(math.max(0,r*r-u*u))
+        local cx,cz=p.X+x*u,p.Z+z*u
+        offer(Vector3.new(cx-h*z,y,cz+h*x))
+        offer(Vector3.new(cx+h*z,y,cz-h*x))
+    end
+    local function ghostOptions(job,allies,active)
+        local tw,a=job.tw,job.a
+        local origin=tw:GetPosition()
+        local range=a.ManualAimCustomRange or tw:GetCurrentRange()
+        local hit=a.Config.ProjectileHitData or a.ProjectileHitData or {}
+        local radius=hit.SplashRadius or 4
+        local near,opts,seen={},{},{}
+        for _,v in ipairs(allies) do
+            if horizontal(v.pos,origin)<=range+radius then table.insert(near,v) end
+        end
+        local low,high
+        if a.ManualAimRespectMinMaxHeight then low,high=API.MapHandler.GetMinMaxHeight() end
+        -- Bound the geometry work on dense maps. Always evaluate each tower center.
+        local limit=math.max(#near,math.floor(24000/math.max(1,#near)/math.max(1,job.groupSize)))
+        local sampled=0
+        local function offer(p)
+            if sampled>=limit or horizontal(p,origin)>range then return end
+            if low and (p.Y<low or p.Y>high) then return end
+            local key=string.format("%.2f/%.2f/%.2f",p.X,p.Y,p.Z)
+            if seen[key] then return end
+            seen[key]=true
+            sampled+=1
+            local hits,value,margin={},0,radius
+            for _,v in ipairs(near) do
+                local dx,dy,dz=p.X-v.pos.X,p.Y-v.pos.Y,p.Z-v.pos.Z
+                local sq=dx*dx+dy*dy+dz*dz
+                if sq<=radius*radius then
+                    local distance=math.sqrt(sq)
+                    table.insert(hits,v)
+                    value+=v.weight
+                    margin=math.min(margin,radius-distance)
+                end
+            end
+            if #hits>0 then
+                table.insert(opts,{pos=p,r=radius,hits=hits,value=value,margin=margin})
             end
         end
-        return best.pos
+        for _,v in ipairs(near) do offer(v.pos) end
+        local inset=radius-.015
+        for i,v in ipairs(near) do
+            local p=v.pos
+            if sampled>=limit then break end
+            intersections(p,inset,origin,range-.01,p.Y,offer)
+            if #active>0 or job.multi then
+                for n=0,7 do
+                    local angle=n*math.pi/4
+                    offer(Vector3.new(p.X+inset*math.cos(angle),p.Y,p.Z+inset*math.sin(angle)))
+                end
+                for _,zone in ipairs(active) do
+                    intersections(p,inset,zone.pos,radius+zone.r+.01,p.Y,offer)
+                end
+            end
+            for j=i+1,#near do
+                local q=near[j].pos
+                if (p-q).Magnitude<=2*radius then
+                    local y=(p.Y+q.Y)/2
+                    offer(Vector3.new((p.X+q.X)/2,y,(p.Z+q.Z)/2))
+                    local r=math.sqrt(math.max(0,inset*inset-(p.Y-y)^2))
+                    intersections(p,r,q,r,y,offer)
+                end
+            end
+        end
+        table.sort(opts,function(l,r)
+            if l.value~=r.value then return l.value>r.value end
+            return l.margin>r.margin
+        end)
+        return opts
+    end
+    local function overlap(p,q)
+        return math.max(0,p.r+q.r-horizontal(p.pos,q.pos))
+    end
+    local function planGhosts(jobs,now,send)
+        local card=jobs[1].card
+        if not card.expensive and not card.any and not next(card.targets) then return end
+        local active=card.zones or {}
+        card.zones=active
+        local reserved={}
+        for i=#active,1,-1 do
+            local z=active[i]
+            if not z.busy and z.expires<=A.effectTime then
+                table.remove(active,i)
+            else
+                for _,v in ipairs(z.hits) do reserved[v.t]=true end
+            end
+        end
+        local allies={}
+        local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
+        for _,tw in pairs(API.Towers.GetTowers()) do
+            if tw.Type~="Ghost" and (card.expensive or card.any or card.targets[tw.Type])
+                and (not card.mine or tw.OwnedByLocalPlayer) and friendly(tw,team)
+                and not tw.Stealth and not reserved[tw] then
+                local cost=tonumber(tw.TotalCost) or 0
+                table.insert(allies,{t=tw,pos=tw:GetPosition(),weight=card.expensive and math.max(1,cost) or 1})
+            end
+        end
+        if #allies==0 then return end
+        for _,job in ipairs(jobs) do
+            job.multi,job.groupSize=#jobs>1,#jobs
+            job.options=ghostOptions(job,allies,active)
+        end
+        table.sort(jobs,function(l,r) return #l.options<#r.options end)
+        -- Prefer additional unique coverage, then fewer duplicate hits and less intersecting area.
+        local used,chosen,best={},{},{}
+        local bestValue,bestCount,bestDup,bestOverlap,bestThrows,bestMargin=0,0,0,0,0,0
+        local budget=math.max(500,math.floor(24000/math.max(2,#allies)))
+        local function add(o,sign)
+            for _,v in ipairs(o.hits) do used[v]=(used[v] or 0)+sign end
+        end
+        local function search(i,value,count,dup,cross,throws,margin,greedy)
+            if i>#jobs then
+                local better
+                if value~=bestValue then better=value>bestValue
+                elseif count~=bestCount then better=count>bestCount
+                elseif dup~=bestDup then better=dup<bestDup
+                elseif cross~=bestOverlap then better=cross<bestOverlap
+                elseif throws~=bestThrows then better=throws<bestThrows
+                else better=margin>bestMargin end
+                if better then
+                    best=table.clone(chosen)
+                    bestValue,bestCount,bestDup,bestOverlap,bestThrows,bestMargin=value,count,dup,cross,throws,margin
+                end
+                return
+            end
+            local function take(o,gain,n,c)
+                chosen[i]=o
+                add(o,1)
+                search(i+1,value+gain,count+n,dup+#o.hits-n,cross+c,throws+1,margin+o.margin,greedy)
+                add(o,-1)
+                chosen[i]=nil
+            end
+            local pick,score,num,penalty
+            for _,o in ipairs(jobs[i].options) do
+                if not greedy then
+                    budget-=1
+                    if budget<0 then break end
+                end
+                local gain,n,c=0,0,0
+                for _,v in ipairs(o.hits) do
+                    if (used[v] or 0)==0 then
+                        gain+=v.weight
+                        n+=1
+                    end
+                end
+                if n>0 then
+                    for _,other in pairs(chosen) do c+=overlap(o,other) end
+                    for _,other in ipairs(active) do c+=overlap(o,other) end
+                    if not greedy then take(o,gain,n,c)
+                    elseif not pick or gain>score or (gain==score and (n>num or
+                        (n==num and (#o.hits<#pick.hits or (#o.hits==#pick.hits and c<penalty))))) then
+                        pick,score,num,penalty=o,gain,n,c
+                    end
+                end
+            end
+            if pick then take(pick,score,num,penalty)
+            elseif greedy or budget>0 then search(i+1,value,count,dup,cross,throws,margin,greedy) end
+        end
+        search(1,0,0,0,0,0,0,true)
+        if #jobs>1 then search(1,0,0,0,0,0,0,false) end
+        -- On large layouts the search budget may expire. Re-check each throw against
+        -- the rest, dropping redundant throws and moving splashes apart where possible.
+        if #jobs>1 then
+            for _,o in pairs(best) do add(o,1) end
+            for i,job in ipairs(jobs) do
+                local before=best[i]
+                if before then add(before,-1) end
+                best[i]=nil
+                local pick,value,count,duplicates,cross=nil,0,0,0,0
+                for _,o in ipairs(job.options) do
+                    local gain,n=0,0
+                    for _,v in ipairs(o.hits) do
+                        if (used[v] or 0)==0 then
+                            gain+=v.weight
+                            n+=1
+                        end
+                    end
+                    if n>0 and gain>=value then
+                        local penalty=0
+                        for _,z in pairs(best) do penalty+=overlap(o,z) end
+                        for _,z in ipairs(active) do penalty+=overlap(o,z) end
+                        local repeats=#o.hits-n
+                        if gain>value or n>count or (n==count and
+                            (repeats<duplicates or (repeats==duplicates and penalty<cross))) then
+                            pick,value,count,duplicates,cross=o,gain,n,repeats,penalty
+                        end
+                    end
+                end
+                if pick then
+                    best[i]=pick
+                    add(pick,1)
+                end
+            end
+            bestCount,bestValue,bestThrows=0,0,0
+            for v,n in pairs(used) do
+                if n>0 then
+                    bestCount+=1
+                    bestValue+=v.weight
+                end
+            end
+            for _ in pairs(best) do bestThrows+=1 end
+        end
+        for i,job in ipairs(jobs) do
+            job.options=nil
+            local o=best[i]
+            if o then
+                o.busy=true
+                table.insert(active,o)
+                send(job,o.pos,nil,o)
+            end
+        end
+        if bestCount>0 then
+            card.summary=bestCount..(bestCount==1 and " tower" or " towers").." · "..bestThrows..(bestThrows==1 and " throw" or " throws")
+            if card.expensive then card.summary..=" · "..money(bestValue) end
+        end
     end
     local function fieldTarget(job,mode)
         local tw,k=job.tw,mode or job.card.kind
@@ -15165,7 +15434,6 @@ function X.initAutoAim()
         if a.Name=="HotdogStandStandSlam" and fieldTarget(job,"Unstun") then return true end
         if k=="Reboot" then return tw.BuffHandler:IsStunned() end
         if k=="Ally" then return chooseAlly(job,now) end
-        if k=="Stealth" then return stealthPoint(job,now) end
         if k=="Heal" or k=="Unstun" or k=="Support" then return fieldTarget(job) end
         local point,points,winner=selectPoint(tw,a,job,priority(tw,card),API.Enemies.GetEnemies())
         if not point then return end
@@ -15220,7 +15488,7 @@ function X.initAutoAim()
         return tw.OwnedByLocalPlayer and not a.Destroyed and API.Towers.GetTower(tw.Hash)==tw
             and tw:Alive() and not tw:IsConverted() and tw.AbilityHandler:GetAbility(a.Name)==a
     end
-    local function cast(job,target,angle)
+    local function cast(job,target,angle,zone)
         local a,card=job.a,job.card
         local generation=A.generation
         local previous,lock
@@ -15237,16 +15505,23 @@ function X.initAutoAim()
                     or ((a:GetCost() or 0)>0 and not card.paid) then return false end
                 if lock and (not friendly(target,API.TeamUtilities.GetLocalPlayerTeamIndex())
                     or affected(target,a,card)) then return false end
+                if zone and not X.checkAbilityPoint(job.tw,a,"ground",target) then return false end
                 return invoke(job,target,angle)
             end)
             local now=os.clock()
             job.busy=false
             local accepted=ok and result
+            if zone then
+                local hit=a.Config.ProjectileHitData or a.ProjectileHitData or {}
+                zone.busy=false
+                zone.expires=A.effectTime+((ok and result==false) and 0 or (hit.TowerStealthDuration or 15))
+            end
             if lock then
-                if accepted then
+                if accepted or not ok or result==nil then
                     if job.lastLock then job.lastLock.source=nil end
                     job.lastLock=lock
-                    lock.busy,lock.last,lock.untilTime=false,now,now+.5
+                    local duration=card.family=="Uber" and (a.Config.ExecutionTime or 0) or 0
+                    lock.busy,lock.last,lock.untilTime=false,now,A.effectTime+math.max(.5,duration)
                 elseif card.locks and card.locks[target]==lock then card.locks[target]=previous end
             end
             if not A.enabled or generation~=A.generation or not card.selected then return end
@@ -15269,7 +15544,7 @@ function X.initAutoAim()
             end
         end)
     end
-    local function step(job,now)
+    local function step(job,now,batches)
         local tw,a,card=job.tw,job.a,job.card
         if job.busy then return "Casting" end
         if now<job.due then return job.status end
@@ -15294,6 +15569,14 @@ function X.initAutoAim()
         if (a:GetCost() or 0)>0 and not card.paid then return "Spending off" end
         if not a:CanAfford() then return "Need cash" end
         if card.kind=="Move" and not API.InputUtilities then return "No ground data" end
+        if card.kind=="Stealth" or card.family=="Uber" then
+            if not card.any and not card.expensive and not next(card.targets) then return "Choose allies" end
+            batches[card]=batches[card] or {}
+            table.insert(batches[card],job)
+            job.due=now+(card.kind=="Stealth" and .35 or .08)
+            job.status="Waiting for allies"
+            return job.status
+        end
         local target,angle=plan(job,now)
         if not target then
             job.due=now+(card.kind=="Move" and .3 or .05)
@@ -15307,13 +15590,16 @@ function X.initAutoAim()
         if not A.open and not A.enabled then return end
         local now=os.clock()
         local g,running=X.rebuildMatch()
+        local speed=running and g.GetFinalSpeedMultiplier and g:GetFinalSpeedMultiplier() or 1
+        A.effectTime=(A.effectTime or 0)+math.max(0,now-(A.lastClock or now))*speed
+        A.lastClock=now
         if A.match and (A.match~=g or (g.WaveNumber and A.wave and g.WaveNumber<A.wave)) then
             A.disable()
             A.note="New match · review selections before starting."
             A.jobs={}
             A.nextScan,A.nextBar=0,0
             for _,card in ipairs(A.list) do
-                card.locks,card.paid,card.casts,card.applied,card.marks=nil,false,0,nil,nil
+                card.locks,card.paid,card.casts,card.applied,card.zones=nil,false,0,nil,nil
             end
         end
         A.match,A.wave=g,g and g.WaveNumber
@@ -15325,10 +15611,11 @@ function X.initAutoAim()
         for _,card in ipairs(A.cards) do
             card.status,card.cd,card.active=nil,nil,0
         end
+        local batches={}
         for _,job in pairs(A.jobs) do
             local card=job.card
             if card.selected then
-                local ok,status,cd=pcall(step,job,now)
+                local ok,status,cd=pcall(step,job,now,batches)
                 if not ok then
                     warn("[TDX] "..card.title.." · "..tostring(status))
                     job.due,job.status=now+3,"Check ability"
@@ -15338,6 +15625,15 @@ function X.initAutoAim()
                 if not card.status or (cd and (not card.cd or card.cd>cd)) or status=="Check ability" then
                     card.status,card.cd=status,cd
                 end
+            end
+        end
+        for card,jobs in pairs(batches) do
+            local planner=card.kind=="Stealth" and planGhosts or assignMedics
+            local ok,err=pcall(planner,jobs,now,cast)
+            if not ok then
+                card.status="Check targeting"
+                for _,j in ipairs(jobs) do j.due=now+3 end
+                warn("[TDX] "..card.title.." · "..tostring(err))
             end
         end
     end
@@ -16325,7 +16621,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.10] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.11] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -16534,7 +16830,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.10] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.11] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
     end
 end
