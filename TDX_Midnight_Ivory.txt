@@ -158,6 +158,10 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.5  (2026-12-25)  — Codex
+--   • Moved recorder setup into its own function so the main script stays below Luau's 200-local limit.
+--   • Check that the intro opens and the Recorder tab counts a placement before starting a long take.
+--
 -- v12.4  (2026-12-25)  — Codex
 --   • Record active abilities by name. Replay saved path/ground points, direction and recorded target slots.
 --   • Match speed controls and votes are timeline actions. Rate changes only the local playback clock.
@@ -14475,7 +14479,8 @@ end
 -- =============================================================================
 -- MATCH RECORDER — one session shared by both themes
 -- =============================================================================
-if RECORDER.Enabled and not INTRO_ONLY then
+-- This function gives the recorder its own register frame, even without optimization.
+function X.initRecorder()
     local HttpService = game:GetService("HttpService")
     local RS = game:GetService("ReplicatedStorage")
 
@@ -15433,6 +15438,9 @@ if RECORDER.Enabled and not INTRO_ONLY then
     end
 end
 
+if RECORDER.Enabled and not INTRO_ONLY then
+    X.initRecorder()
+end
 
 connect(RunService.Heartbeat, function(dt)
     if not S.alive then return end
