@@ -40,7 +40,7 @@
 -- Themes — anchor "local THEME_SETTINGS ="
 --   Enabled = true          Theme system on/off.
 --   InitialTheme = "MIDNIGHT"   Starting theme: "MIDNIGHT" or "IVORY".
---   Automatic = true        Switch between the themes on a timer.
+--   Automatic = false       Opt in to timed theme switching from the header.
 --   MidnightDuration = 30   Seconds on Midnight before switching.
 --   IvoryDuration = 30      Seconds on Ivory before switching.
 --   TransitionDuration = 2.2    Length of the sliced reveal, in seconds.
@@ -72,13 +72,16 @@
 --
 -- Towers → Auto Aim and Ability (off by default) — anchor "function X.initAutoAim()"
 --   Select active abilities, then Run. Default aim follows tower priority.
+--   Show locked is off by default. Enable it to preselect other loadout upgrades.
+--   Ghost Grenade defaults to any allied type. C7 Drone defaults to First.
+--   Flight mode cards default to repeat.
 --   Allied casts wait for a type selection, with team towers eligible by default.
 --   Spending match cash is off until allowed separately per selected ability.
 --   Attack cards wait for enemies by default. Tap the trigger to fire on cooldown.
 --   Shield and Spotter require active drone control. Passive abilities stay automatic.
 --
 -- Death replacement — anchor "local DEATH_REPLACEMENT ="
---   Enabled = true      Rebuild owned towers after observed deaths.
+--   Enabled = true      Make Rebuild available. Always stopped until Start is pressed.
 --   ShowPanel = true    Show Rebuild in the main navigation.
 --   PathOverrides = {}  Optional forced path targets per tower type.
 --
@@ -164,6 +167,16 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.10  (2026-12-25)  — Codex
+--   • Repeat casts after real cooldown and execution timers expire. Ignore the stored animation delay.
+--   • Show placed towers' unlocked abilities and live levels. Opt in to see locked loadout choices.
+--   • Keep selections across upgrades and show all levels when multiple copies differ.
+--   • Ghost Grenade targets friendly clusters for stealth. C7 Drone defaults to First on every cast.
+--   • Rebuild starts off and automatic theme switching is opt-in.
+--   • Clear automatic actions at match end, on match changes and on rewinds. Keep recorded takes.
+--   • Flight and movement modes repeat by default. Choose Apply once to avoid cycling a mode.
+--   • Checked with simulated matches and XENON client timer code. Live Roblox rendering and casts are untested.
+--
 -- v12.9  (2026-12-25)  — Codex
 --   • Follow XENON's ManualAimIgnoreHeight flag for Uber and Kritz. Other ally abilities retain 3D range.
 --   • Eradicator II Rocket Barrage uses the existing automatic attack handler and the client's CanUse check.
@@ -548,7 +561,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.9] starting")
+print("[TDX v12.10] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -569,7 +582,7 @@ local BOSS_ENTRANCE = {
 -- unknown network outcomes). Pause while placement/upgrade jobs are busy.
 -- -----------------------------------------------------------------------------
 local DEATH_REPLACEMENT = {
-    Enabled = true,          -- master switch for Rebuild
+    Enabled = true,          -- allow manual Start, never auto-start
     ShowPanel = true,        -- show Rebuild tab
     -- Auto-sell is opt-in from Rebuild each match. Confirm even for temporary conversions.
     PollInterval = 0.25,
@@ -600,7 +613,7 @@ local RECORDER = {
 local THEME_SETTINGS = {
     Enabled = true,
     InitialTheme = "MIDNIGHT",
-    Automatic = true,
+    Automatic = false,
     MidnightDuration = 30,
     IvoryDuration = 30,
     TransitionDuration = 2.2,
@@ -2925,15 +2938,24 @@ do
         note(A.note or (state.."  ·  "..n.." selected  ·  "..(A.open and "Tap to add or remove" or "Expand to configure")),493,c.accent)
         local y=523
         if A.open then
-            if #A.list==0 then
-                note("Waiting for loadout or active abilities…",y,c.muted)
-                y+=29
+            control("locked",nil,nil,A.showLocked and "Hide locked abilities" or "Show locked abilities",A.showLocked,span(y,36))
+            y+=43
+            local visible=0
+            for _,item in ipairs(A.list) do
+                -- Keep selected cards accessible for deselection while a tower is replaced.
+                if item.live>0 or item.selected or (A.showLocked and item.equipped) then
+                    local name=(item.selected and "✓ " or "")..item.title
+                    if item.cost>0 then name..="  $" end
+                    if item.live==0 then name..="  ·  Locked" end
+                    control("select",item,nil,name,item.selected,cell(visible%2+1,2,y,48))
+                    visible+=1
+                    if visible%2==0 then y+=55 end
+                end
             end
-            for i,item in ipairs(A.list) do
-                local name=(item.selected and "✓ " or "")..item.title
-                if item.cost>0 then name..="  $" end
-                control("select",item,nil,name,item.selected,cell(2-i%2,2,y,48))
-                if i%2==0 or i==#A.list then y+=55 end
+            if visible%2==1 then y+=55 end
+            if visible==0 then
+                note("Place or upgrade a tower to unlock abilities.",y,c.muted)
+                y+=29
             end
             if n>0 then
                 note("Selected abilities",y+3,c.text,true)
@@ -2943,12 +2965,12 @@ do
                 local top,k=y,item.kind
                 local stateText=item.live==0 and "Awaiting unlock" or not A.enabled and "Off" or A.hold
                     or (item.active or 0)>0 and (item.active.." active") or item.status or "Checking"
-                if k=="Ally" and not (item.any or next(item.targets)) then stateText="Choose allies" end
+                if (k=="Ally" or k=="Stealth") and not (item.any or next(item.targets)) then stateText="Choose allies" end
                 if item.cost>0 and not item.paid then stateText="Spending off" end
                 note(item.title,y+7,c.text,true,true)
                 note(k.."  ·  "..item.live.." towers  ·  "..item.casts.." casts  ·  "..stateText,y+29,c.accent,false,true)
                 y+=56
-                if k=="Ally" then
+                if k=="Ally" or k=="Stealth" then
                     local targets={}
                     for name in pairs(item.targets) do table.insert(targets,name) end
                     table.sort(targets)
@@ -2965,6 +2987,9 @@ do
                             if i%2==0 or i==#A.types+1 then y+=46 end
                         end
                     end
+                elseif k=="Mode" then
+                    control("mode",item,nil,item.once and "Apply once   ›" or "Repeat on cooldown   ›",false,span(y,40,26))
+                    y+=47
                 elseif k=="Attack" then
                     control("trigger",item,nil,item.immediate and "Use on cooldown   ›" or "Wait for enemies   ›",false,span(y,40,26))
                     y+=47
@@ -5501,7 +5526,7 @@ function X.refreshWorkspace(v)
         elseif d.activeJob and d.enabled then info=tostring(d.activeJob.type).."  ·  "..d.status
         elseif d.started and n>0 and d.enabled and d.queue[1].reason then info=d.queue[1].reason end
         paint(ui,status,info,all>0 and d.restored/all or 0,{d.watched,n,d.restored})
-        text(ui.pause,d.enabled and "Pause" or "Resume")
+        text(ui.pause,not d.started and "Pause" or d.enabled and "Pause" or "Resume")
         text(ui.stop,d.confirm=="stop" and "Confirm stop" or d.started and "Stop" or "Start")
         text(ui.clear,d.confirm=="clear" and "Confirm clear" or "Clear waiting")
         text(ui.reserve,"Keep "..money(d.reserve).." in reserve  ›")
@@ -5511,6 +5536,9 @@ function X.refreshWorkspace(v)
         allow(ui.sell,true)
         set(ui.pause,"BackgroundColor3",d.started and c.primary or c.surface2)
         set(ui.pause,"TextColor3",d.started and Color3.new(1,1,1) or c.muted)
+        set(ui.stop,"BackgroundColor3",d.started and c.surface or c.primary)
+        set(ui.stop,"TextColor3",d.started and c.text or Color3.new(1,1,1))
+        set(ui.stop,"BackgroundTransparency",0)
         allow(ui.pause,d.started)
         allow(ui.stop,DEATH_REPLACEMENT.Enabled and (d.started or not d.activeJob))
         allow(ui.skip,n>0)
@@ -12312,10 +12340,10 @@ X.death = {
     tracked = {},
     queue = {},
     activeJob = nil,
-    enabled = DEATH_REPLACEMENT.Enabled == true,
+    enabled = false,
     sell=false, sales=setmetatable({},{__mode="k"}), candidates={},
     started=false, watched=0, restored=0, skipped=0, reserve=0,
-    log={}, generation=0, elapsed=0, status="Waiting for the match.",
+    log={}, generation=0, elapsed=0, status="Rebuild is off. Press Start to monitor tower deaths.",
 }
 
 local function deathMsg(text)
@@ -12767,8 +12795,9 @@ function X.deathTick(dt)
         table.clear(d.sales)
         table.clear(d.candidates)
         d.sell,d.confirm,d.watched=false,nil,0
-        d.wave=nil
-        deathMsg(rewind and "Wave rolled back. Queue cleared and auto-sell off." or "Match changed. Queue cleared and auto-sell off.")
+        d.started,d.enabled,d.match,d.wave=false,false,nil,nil
+        deathMsg("Match reset. Rebuild and auto-sell off.")
+        return
     end
     d.match=match
     if not running then table.clear(d.candidates) return end
@@ -12846,6 +12875,8 @@ end
 function X.deathStart()
     if not DEATH_REPLACEMENT.Enabled or INTRO_ONLY or X.death.activeJob then return end
     local d=X.death
+    local match=X.rebuildMatch()
+    d.match,d.wave=match,match and match.WaveNumber
     d.started,d.enabled=true,true
     d.elapsed=0
     deathMsg("Watching your towers for confirmed deaths.")
@@ -12889,7 +12920,7 @@ function X.deathCommand(cmd)
     end
     if not d.started then
         if d.activeJob then deathMsg("Waiting for the last request to settle.")
-        elseif cmd=="stop" or cmd=="pause" then X.deathStart() end
+        elseif cmd=="stop" then X.deathStart() end
         return
     end
     if cmd=="pause" then
@@ -14701,7 +14732,7 @@ function X.initAutoAim()
     local families={SuperEncore="Encore",MedicGodModeLevel1="Uber",MedicGodModeLevel2="Uber",
         KritzLevel1="Kritz",KritzLevel2="Kritz",CombatDroneSpotter1="Spotter",CombatDroneSpotter2="Spotter",
         CombatDroneShieldL1="Shield",CombatDroneShieldL2="Shield",CombatDroneShieldL3="Shield"}
-    local once={AviatorFlightMode=true,HelicopterMoveToFirst=true,HelicopterMoveToPlayer=true}
+    local switches={AviatorFlightMode=true,HelicopterMoveToFirst=true,HelicopterMoveToPlayer=true}
     local fields={ShotgunnerUnstunField="Unstun",ShieldTowerUnstunField="Unstun",ShotgunnerHealingField="Heal",RebootSystems="Reboot"}
     local function kindOf(a)
         if a.Passive or a.ToggleDirectControl or a.IsDirectControl then return end
@@ -14711,6 +14742,7 @@ function X.initAutoAim()
             return -- FPS weapons use AttackConfigs, not active ability slots.
         end
         if a.IsManualAimAtTower then return "Ally" end
+        if a.Name=="GhostGrenade" then return "Stealth" end
         if a.Name=="Medic Drone" then return "Support" end
         if a.IsManualRotation then return "Rotate" end
         if a.IsManualRelocation then return "Move" end
@@ -14722,7 +14754,17 @@ function X.initAutoAim()
         if cfg.RequiresTarget or cfg.ProjectileHitData or cfg.RadiusDamage or cfg.EnemyBuffNames or
             a.Name=="Snow Storm" or a.Name=="FlareGun" or a.Name=="WarshipStealthReveal" or
             a.Name=="HangarFrogfoot" or a.Name=="VoidTraitorVoidRift" then return "Attack" end
-        return fields[a.Name] or (once[a.Name] and "Once" or "Instant")
+        return fields[a.Name] or (switches[a.Name] and "Mode" or "Instant")
+    end
+    -- Family IDs survive upgrades. Only the current instances contribute displayed levels.
+    local function describe(a,family)
+        local cfg=a.Config or a
+        local hotbar=cfg.HotbarData or {}
+        local label=cfg.DisplayName or a.DisplayName or family
+        local level=tonumber(hotbar.Level) or tonumber(label:match("LVL%s+(%d+)$") or label:match("Level%s+(%d+)$"))
+        label=label:gsub(" %(%%d DPS%)",""):gsub("%s+LVL%s+%d+$",""):gsub("%s+Level%s+%d+$","")
+        if family=="C7 Drone" or family=="Place Bounty" or family=="Uber" or family=="Kritz" then label=family end
+        return label,level
     end
     local function register(t,a)
         local k=kindOf(a)
@@ -14733,11 +14775,11 @@ function X.initAutoAim()
         local id=t.."/"..family
         local card=A.catalog[id]
         if not card then
-            local label=family~=a.Name and family or a.DisplayName or family
+            local label=describe(a,family)
             if family=="Encore" then label="Encore" end
-            label=label:gsub(" %(%%d DPS%)","")
-            card={id=id,tower=t,family=family,title=t.." · "..label,kind=k,priority=1,
-                targets={},cost=0,casts=0,live=0}
+            card={id=id,tower=t,family=family,base=label,title=t.." · "..label,kind=k,
+                priority=family=="C7 Drone" and 2 or 1,
+                targets={},any=k=="Stealth",cost=0,casts=0,live=0,levels={}}
             A.catalog[id]=card
             table.insert(A.list,card)
             A.sort=true
@@ -14747,6 +14789,20 @@ function X.initAutoAim()
             card.paid=false
         end
         return card
+    end
+    local function observe(card,a)
+        local label,level=describe(a,card.family)
+        if card.live==0 then card.label=label
+        elseif card.label~=label then card.label=card.base end
+        if level then card.levels[level]=true end
+        card.live+=1
+    end
+    local function updateTitle(card)
+        local levels={}
+        for level in pairs(card.levels) do table.insert(levels,level) end
+        table.sort(levels)
+        local suffix=#levels>0 and (" LVL "..table.concat(levels,", ")) or ""
+        card.title=card.tower.." · "..(card.label or card.base)..suffix
     end
     local function learn(t)
         local cfg=API.Resource.GetTowerConfig(t)
@@ -14775,22 +14831,29 @@ function X.initAutoAim()
             local ok,types=pcall(X.scanPlacementLoadout,true)
             if ok then A.bar=types end
         end
-        local names,jobs={},{}
+        local names,jobs,equipped={},{},{}
         local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
         local function include(t,own)
             names[t]=true
-            if own and not A.loaded[t] then pcall(learn,t) end
+            if own then
+                equipped[t]=true
+                if not A.loaded[t] then pcall(learn,t) end
+            end
         end
         for _,t in ipairs(A.bar) do include(t,true) end
-        for _,card in ipairs(A.list) do card.live=0 end
+        for _,card in ipairs(A.list) do
+            card.live,card.label=0,nil
+            table.clear(card.levels)
+        end
         for _,tw in pairs(API.Towers.GetTowers()) do
             if tw.Type and (tw.OwnedByLocalPlayer or tw.PVPTeamIndex==team) then
                 include(tw.Type,tw.OwnedByLocalPlayer)
-                if tw.OwnedByLocalPlayer and tw.AbilityHandler then
+                if tw.OwnedByLocalPlayer and tw.AbilityHandler and tw:Alive()
+                    and not tw:IsConverted() and API.Towers.GetTower(tw.Hash)==tw then
                     for _,a in pairs(tw.AbilityHandler.Abilities or {}) do
                         local card=not a.Destroyed and register(tw.Type,a)
                         if card then
-                            card.live+=1
+                            observe(card,a)
                             if card.selected then
                                 jobs[a]=A.jobs[a] or {tw=tw,a=a,card=card,due=0}
                             end
@@ -14798,6 +14861,10 @@ function X.initAutoAim()
                     end
                 end
             end
+        end
+        for _,card in ipairs(A.list) do
+            card.equipped=equipped[card.tower]
+            updateTitle(card)
         end
         if A.sort then
             table.sort(A.list,function(l,r) return l.id<r.id end)
@@ -14821,6 +14888,10 @@ function X.initAutoAim()
         A.nextScan=0
         A.note=nil
         if op=="open" then A.open=not A.open
+        elseif op=="locked" then A.showLocked=not A.showLocked
+        elseif op=="mode" then
+            card.once=not card.once
+            card.applied=nil
         elseif op=="run" then
             if A.enabled then A.disable()
             elseif #A.cards==0 then
@@ -14898,6 +14969,10 @@ function X.initAutoAim()
             if not ctx.arcs or #ctx.arcs==0 then return end
         end
         if a.ManualAimRespectMinMaxHeight then ctx.low,ctx.high=API.MapHandler.GetMinMaxHeight() end
+        if a.Name=="C7 Drone" then
+            -- The summoned unit detects stealth and can hit air even when the caster cannot.
+            ctx.air,ctx.stealth,ctx.noGround=true,true,false
+        end
         if k=="Attack" then
             local cfg=a.Config
             local query=cfg.CustomQueryData or {}
@@ -14949,6 +15024,11 @@ function X.initAutoAim()
         end
         return false
     end
+    -- XENON copies DelayRemaining from the server but never decrements it in Run.
+    -- ExecutionTimeRemaining, cooldown and the live request state are the timers to check.
+    local function executing(a)
+        return (a.ExecutionTimeRemaining or 0)>0
+    end
     local function eligible(target,job,team,origin,arcs,now)
         local a,card=job.a,job.card
         if target==job.tw or not (card.any or card.targets[target.Type])
@@ -14962,7 +15042,7 @@ function X.initAutoAim()
         if dist>API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,pos.X,pos.Z,arcs) then return end
         local lock=card.locks[target]
         if lock and (lock.busy or lock.untilTime>now or (lock.source and not lock.source.Destroyed and
-            ((lock.source.ExecutionTimeRemaining or 0)>0 or (lock.source.DelayRemaining or 0)>0))) then return end
+            executing(lock.source))) then return end
         if affected(target,a,card) then return end
         return lock and lock.last or -math.huge,dist
     end
@@ -14986,6 +15066,43 @@ function X.initAutoAim()
             end
         end
         return best
+    end
+    -- Ghost Grenade is a ground cast whose splash grants stealth to friendly towers.
+    -- Pick a legal center with maximum coverage, reserving its recipients until impact.
+    local function stealthPoint(job,now)
+        local tw,a,card=job.tw,job.a,job.card
+        if not card.any and not next(card.targets) then return end
+        local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
+        local radius=(a.Config.ProjectileHitData or {}).SplashRadius or 0
+        local marks=card.marks or setmetatable({},{__mode="k"})
+        card.marks=marks
+        local choices={}
+        for _,other in pairs(API.Towers.GetTowers()) do
+            if (card.any or card.targets[other.Type]) and (not card.mine or other.OwnedByLocalPlayer)
+                and friendly(other,team) and not other.Stealth and (marks[other] or 0)<=now then
+                local pos=other:GetPosition()
+                if X.checkAbilityPoint(tw,a,"ground",pos) then
+                    table.insert(choices,{tower=other,pos=pos})
+                end
+            end
+        end
+        local best,hits
+        for _,center in ipairs(choices) do
+            local count=0
+            for _,other in ipairs(choices) do
+                if (center.pos-other.pos).Magnitude<=radius then count+=1 end
+            end
+            if not best or count>hits or (count==hits and best.tower==tw and center.tower~=tw) then
+                best,hits=center,count
+            end
+        end
+        if not best then return end
+        for _,other in ipairs(choices) do
+            if (best.pos-other.pos).Magnitude<=radius then
+                marks[other.tower]=now+math.max(1,(a.Config.Delay or 0)+.75)
+            end
+        end
+        return best.pos
     end
     local function fieldTarget(job,mode)
         local tw,k=job.tw,mode or job.card.kind
@@ -15044,10 +15161,11 @@ function X.initAutoAim()
     local function plan(job,now)
         local tw,a,card=job.tw,job.a,job.card
         local k=card.kind
-        if k=="Instant" or k=="Once" or k=="Shield" or (k=="Attack" and card.immediate) then return true end
+        if k=="Instant" or k=="Mode" or k=="Shield" or (k=="Attack" and card.immediate) then return true end
         if a.Name=="HotdogStandStandSlam" and fieldTarget(job,"Unstun") then return true end
         if k=="Reboot" then return tw.BuffHandler:IsStunned() end
         if k=="Ally" then return chooseAlly(job,now) end
+        if k=="Stealth" then return stealthPoint(job,now) end
         if k=="Heal" or k=="Unstun" or k=="Support" then return fieldTarget(job) end
         local point,points,winner=selectPoint(tw,a,job,priority(tw,card),API.Enemies.GetEnemies())
         if not point then return end
@@ -15115,7 +15233,7 @@ function X.initAutoAim()
         task.spawn(function()
             local ok,result=pcall(function()
                 if not A.enabled or generation~=A.generation or not card.selected or not allowed()
-                    or A.jobs[a]~=job or not current(job) or not a:CanUse() or not a:CanAfford()
+                    or A.jobs[a]~=job or not current(job) or executing(a) or not a:CanUse() or not a:CanAfford()
                     or ((a:GetCost() or 0)>0 and not card.paid) then return false end
                 if lock and (not friendly(target,API.TeamUtilities.GetLocalPlayerTeamIndex())
                     or affected(target,a,card)) then return false end
@@ -15136,7 +15254,7 @@ function X.initAutoAim()
                 card.casts+=1
                 job.due=now+.1
                 job.status="Cast"
-                if card.kind=="Once" then
+                if card.once then
                     card.applied=card.applied or setmetatable({},{__mode="k"})
                     card.applied[job.tw]=true
                 end
@@ -15168,11 +15286,11 @@ function X.initAutoAim()
             if not available then return "No FPS slot" end
         end
         if a.UseRequestInFlight then return "Casting" end
-        if (a.ExecutionTimeRemaining or 0)>0 or (a.DelayRemaining or 0)>0 then return "Active" end
+        if executing(a) then return "Active" end
         local cd=a:GetCooldownRemaining()
         if cd>0 then return "Ready in "..math.ceil(cd).."s",cd end
         if not a:CanUse() then return "Disabled" end
-        if card.kind=="Once" and card.applied and card.applied[tw] then return "Mode set" end
+        if card.once and card.applied and card.applied[tw] then return "Mode set" end
         if (a:GetCost() or 0)>0 and not card.paid then return "Spending off" end
         if not a:CanAfford() then return "Need cash" end
         if card.kind=="Move" and not API.InputUtilities then return "No ground data" end
@@ -15195,7 +15313,7 @@ function X.initAutoAim()
             A.jobs={}
             A.nextScan,A.nextBar=0,0
             for _,card in ipairs(A.list) do
-                card.locks,card.paid,card.casts,card.applied=nil,false,0,nil
+                card.locks,card.paid,card.casts,card.applied,card.marks=nil,false,0,nil,nil
             end
         end
         A.match,A.wave=g,g and g.WaveNumber
@@ -15225,6 +15343,42 @@ function X.initAutoAim()
     end
 end
 X.initAutoAim()
+
+-- Turn off match automation before any workers can act on a new game or rewind.
+-- Leave the recorder's timeline and pending purchase reconciliation intact.
+function X.checkAutomationSession()
+    local g=API.Game.GetCurrentGame()
+    local state=g and g:GetState()
+    local wave=g and g.WaveNumber
+    local ended=state~=nil and state==API.Enums.GameStates.EndScreen
+    local changed=X.autoGame~=nil and X.autoGame~=g
+    local rewind=g~=nil and type(wave)=="number" and type(X.autoWave)=="number" and wave<X.autoWave
+    local reset=changed or rewind or (ended and not X.autoEnded) or (X.autoEnded and not ended)
+    X.autoGame,X.autoEnded=g,ended
+    if reset or type(wave)=="number" then X.autoWave=wave end
+    if not reset then return end
+    S.auto,S.targetAuto=false,false
+    table.clear(S.seen)
+    table.clear(S.fresh)
+    table.clear(S.targeted)
+    table.clear(S.targetBaseline)
+    if S.job then S.job.cancelReason="Match reset." end
+    if X.placement.queue then X.placementStop("Match reset.") end
+    if X.targeting.job then X.stopTargetBatch("Match reset.") end
+    X.deathCleanup()
+    local d=X.death
+    d.match,d.wave,d.confirmMatch=nil,nil,nil
+    d.restored,d.skipped,d.reserve=0,0,0
+    table.clear(d.sales)
+    table.clear(d.log)
+    X.aim.disable()
+    X.initAutoAim()
+    if T.automatic then
+        T.automatic=false
+        updateThemeButtons()
+    end
+    if X.recorder and X.recorder.state~="idle" then X.recorder.stop() end
+end
 
 -- One heartbeat owns gameplay progression, display sampling, and the reveal.
 -- Theme animation never starts another gameplay worker.
@@ -16171,7 +16325,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.9] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.10] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -16184,6 +16338,7 @@ connect(RunService.Heartbeat, function(dt)
 
     if not S.faulted then
         guarded(function()
+            X.checkAutomationSession()
             X.pumpSimulation()
 
             if S.uncertain then
@@ -16379,8 +16534,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.9] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.10] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
-        pcall(X.deathStart)
     end
 end
