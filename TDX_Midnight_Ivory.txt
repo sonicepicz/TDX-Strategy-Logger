@@ -159,7 +159,7 @@
 -- PATCH NOTES (newest first)
 -- =============================================================================
 -- v12.2  — Rebuild and conversion
---   • Rebuild now offers Auto-sell converted. Off by default. Tap twice to enable for this match. Applies to all confirmed conversions, including temporary ones. Sales are permanent and are excluded from replacement.
+--   • Auto-sell converted runs independently of Rebuild. Off by default. Tap twice to enable for this match. Applies to all confirmed conversions, including temporary ones. Sales are permanent and are excluded from replacement.
 --   • Checks ownership, live identity and conversion twice. One sale request per conversion. Pause suspends sales and Stop disarms them.
 --   • Rebuild holds purchases outside active play, clears queued jobs and disarms sales on a match change or observed wave rollback, checks for manual replacements and retries temporary data errors before any purchase.
 --   • Tested with simulated towers and a mock sale handler. Server acceptance and live client behavior remain unverified.
@@ -5316,9 +5316,9 @@ function X.refreshWorkspace(v)
         text(ui.clear,d.confirm=="clear" and "Confirm clear" or "Clear waiting")
         text(ui.reserve,"Keep "..money(d.reserve).." in reserve  ›")
         text(ui.sell,d.confirm=="sell" and "Confirm permanent sales" or
-            ("Auto-sell converted · "..(d.sell and (d.enabled and "On" or "Paused") or "Off")))
+            ("Auto-sell converted · "..(d.sell and "On" or "Off")))
         set(ui.sell,"TextColor3",(d.sell or d.confirm=="sell") and c.danger or c.text)
-        allow(ui.sell,d.started)
+        allow(ui.sell,true)
         allow(ui.pause,d.started)
         allow(ui.stop,DEATH_REPLACEMENT.Enabled and (d.started or not d.activeJob))
         allow(ui.skip,n>0)
@@ -12221,10 +12221,24 @@ function X.saleEligible(t)
         and not t:IsReviving() and t:IsConverted()==true
 end
 
+function X.salePending(tower,alive)
+    local sales=X.death.sales
+    local read,converted=pcall(function() return tower:IsConverted() end)
+    if alive and read and converted==false then
+        sales[tower]=nil
+        return false
+    end
+    if alive and os.clock()-sales[tower]>3 then
+        sales[tower]=math.huge
+        deathMsg("Sale unconfirmed. Check "..tostring(tower.Type)..". No retry.")
+    end
+    return true
+end
+
 function X.checkSales()
     local d=X.death
     local r=X.recorder
-    if not d.sell or not d.enabled or d.confirm or d.activeJob or deathBusy()
+    if not d.sell or d.confirm or d.activeJob or deathBusy()
         or (r and r.state~="idle") or S.auto or S.targetAuto then
         table.clear(d.candidates)
         return false
@@ -12232,7 +12246,15 @@ function X.checkSales()
     local current,running=X.rebuildMatch()
     if not running or current~=d.match or workspace:GetAttribute("IsTutorial") then return false end
     local now=os.clock()
-    for t in pairs(d.tracked) do
+    -- Sales need no replacement snapshots or death queue.
+    for t in pairs(d.candidates) do
+        if not deathExists(t) then d.candidates[t]=nil end
+    end
+    for _,t in pairs(API.Towers.GetTowers()) do
+        if not d.started and d.sales[t] then
+            local read,alive=pcall(function() return t:Alive() end)
+            if read then X.salePending(t,alive) end
+        end
         local ok,converted=pcall(X.saleEligible,t)
         if not ok or not converted or d.sales[t] then
             d.candidates[t]=nil
@@ -12262,18 +12284,7 @@ function X.deathObserve()
         local ok,alive=pcall(function() return tower:Alive() end)
         if not ok then continue end
         local entry=d.tracked[tower]
-        if d.sales[tower] then
-            local read,converted=pcall(function() return tower:IsConverted() end)
-            if alive and read and converted==false then
-                d.sales[tower]=nil
-            else
-                if alive and os.clock()-d.sales[tower]>3 and d.sales[tower]~=math.huge then
-                    d.sales[tower]=math.huge
-                    deathMsg("Sale unconfirmed. Check "..tostring(tower.Type)..". No retry.")
-                end
-                continue
-            end
-        end
+        if d.sales[tower] and X.salePending(tower,alive) then continue end
         if alive then
             count+=1
             if entry and entry.deathObserved then
@@ -12546,7 +12557,7 @@ end
 
 function X.deathTick(dt)
     local d=X.death
-    if not d.started or not S.alive or S.closing or S.faulted or INTRO_ONLY then return end
+    if (not d.started and not d.sell) or not S.alive or S.closing or S.faulted or INTRO_ONLY then return end
     d.elapsed+=dt
     if d.elapsed<DEATH_REPLACEMENT.PollInterval then return end
     d.elapsed=0
@@ -12569,7 +12580,7 @@ function X.deathTick(dt)
     if type(wave)=="number" then d.wave=wave end
     X.deathObserve()
     if X.checkSales() then return end
-    if not d.enabled or d.activeJob or deathBusy() then return end
+    if not d.started or not d.enabled or d.activeJob or deathBusy() then return end
     for i,record in ipairs(d.queue) do
         if os.clock()<record.nextAttempt then continue end
         local ok,ready,reason,discard=pcall(function()
@@ -12622,17 +12633,19 @@ function X.deathTick(dt)
     end
 end
 
-function X.deathCleanup()
+function X.deathCleanup(keepSales)
     local d=X.death
-    d.sell=false
-    table.clear(d.candidates)
+    if not keepSales then
+        d.sell=false
+        table.clear(d.candidates)
+    end
     d.started,d.enabled=false,false
     d.generation+=1
     table.clear(d.queue)
     table.clear(d.tracked)
     d.watched=0
     d.confirm=nil
-    deathMsg("Stopped. Monitoring and queue cleared.")
+    deathMsg(d.sell and "Rebuild stopped. Auto-sell still on." or "Stopped. Monitoring and queue cleared.")
 end
 
 function X.deathStart()
@@ -12645,20 +12658,6 @@ end
 
 function X.deathCommand(cmd)
     local d=X.death
-    if not DEATH_REPLACEMENT.Enabled then deathMsg("Disabled in settings.") return end
-    if d.confirm~=cmd then d.confirm=nil end
-    if cmd=="reserve" then
-        local steps={0,500,1000,2500,5000,10000}
-        d.reserve=steps[(table.find(steps,d.reserve) or 0)%#steps+1]
-        for _,r in ipairs(d.queue) do r.nextAttempt=0 end
-        deathMsg("Cash to keep after each purchase: "..money(d.reserve))
-        return
-    end
-    if not d.started then
-        if d.activeJob then deathMsg("Waiting for the last request to settle.")
-        elseif cmd=="stop" or cmd=="pause" then X.deathStart() end
-        return
-    end
     if cmd=="sell" then
         if d.sell then
             d.sell,d.confirm=false,nil
@@ -12676,8 +12675,26 @@ function X.deathCommand(cmd)
             deathMsg("Permanently sells your converted towers, even temporary conversions. No rebuild. Tap again.")
             return
         end
+        if not d.started then
+            if d.match~=match then table.clear(d.sales) end
+            d.match,d.wave,d.elapsed=match,match.WaveNumber,0
+        end
         d.sell,d.confirm=true,nil
         deathMsg("Auto-sell on. Suspended during recording, playback and other jobs.")
+        return
+    end
+    if not DEATH_REPLACEMENT.Enabled then deathMsg("Disabled in settings.") return end
+    if d.confirm~=cmd then d.confirm=nil end
+    if cmd=="reserve" then
+        local steps={0,500,1000,2500,5000,10000}
+        d.reserve=steps[(table.find(steps,d.reserve) or 0)%#steps+1]
+        for _,r in ipairs(d.queue) do r.nextAttempt=0 end
+        deathMsg("Cash to keep after each purchase: "..money(d.reserve))
+        return
+    end
+    if not d.started then
+        if d.activeJob then deathMsg("Waiting for the last request to settle.")
+        elseif cmd=="stop" or cmd=="pause" then X.deathStart() end
         return
     end
     if cmd=="pause" then
@@ -12691,7 +12708,7 @@ function X.deathCommand(cmd)
             return
         end
         d.confirm=nil
-        if cmd=="stop" then X.deathCleanup() return end
+        if cmd=="stop" then X.deathCleanup(true) return end
         local count=cmd=="skip" and 1 or #d.queue
         for i=1,count do
             local rec=table.remove(d.queue,1)
