@@ -70,6 +70,9 @@
 --   POST_FX = true      Enable temporary Bloom, DepthOfField, and ColorCorrection grading.
 --   BACKDROP = nil      Optional "rbxassetid://..." background tint behind the gate.
 --
+-- Towers → Auto-aim (off by default) — anchor "function X.initAutoAim()"
+--   Arm free path attacks on tap. Manual placements and paid abilities are unchanged.
+--
 -- Death replacement — anchor "local DEATH_REPLACEMENT ="
 --   Enabled = true      Rebuild owned towers after observed deaths.
 --   ShowPanel = true    Show Rebuild in the main navigation.
@@ -158,6 +161,13 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.7  (2026-12-25)  — Codex
+--   • Use solid fills and separate text colors for Record, Start and Rebuild Pause. Increase contrast in both themes.
+--   • Towers → Auto-aim closes the path attack prompt and arms one cast per tap.
+--   • Wait for a valid enemy. Follow First, Last, Strongest, Weakest or Random at cast time.
+--   • Tap again or switch off to cancel. Recording saves the cast point. Playback uses the saved point.
+--   • Test Toxic Blast on an empty lane and after changing priority while waiting.
+--
 -- v12.6  (2026-12-25)  — Codex
 --   • Print the running build before accessing Roblox services. Look for [TDX v12.6] starting.
 --   • Isolate placement helpers and bind the three recorder controls individually.
@@ -520,7 +530,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.6] starting")
+print("[TDX v12.7] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -756,13 +766,14 @@ loaded, loadError = pcall(function()
         Target = bindables.GetEvent("HotkeyChangeQueryModeLeft"),
     }
 
+    pcall(function() API.ValidArcs=require(common:FindFirstChild("ValidArcsUtilities")) end)
+    pcall(function() API.Enemies=require(gameModule:FindFirstChild("EnemyClass")) end)
     if RECORDER.Enabled then
         API.Direct={}
         for kind,name in pairs({exit="StopTowerDirectControl",weapon="DirectControlSelectWeapon",
             reload="DirectControlReload",zoomIn="DirectControlZoomIn",zoomOut="DirectControlZoomOut"}) do
             pcall(function() API.Direct[kind]=bindables.GetEvent(name) end)
         end
-        pcall(function() API.ValidArcs=require(common:FindFirstChild("ValidArcsUtilities")) end)
         pcall(function() API.Aiming=require(client.UserInputHandler:FindFirstChild("Aiming")) end)
         pcall(function() API.InputChanged=bindables.GetEvent("UserInputStateChanged").BindableEvent.Event end)
         local net=common:FindFirstChild("NetworkingHandler")
@@ -1147,7 +1158,8 @@ local palettes = {
         selected = Color3.fromRGB(24, 48, 81),
         border = Color3.fromRGB(43, 63, 90),
         text = Color3.fromRGB(229, 239, 255),
-        muted = Color3.fromRGB(143, 163, 190),
+        muted = Color3.fromRGB(174, 192, 218),
+        primary = Color3.fromRGB(43, 78, 166),
         accent = Color3.fromRGB(112, 176, 255),
         secondary = Color3.fromRGB(141, 150, 230),
         green = Color3.fromRGB(113, 215, 203),
@@ -1165,7 +1177,8 @@ local palettes = {
 
         border = Color3.fromRGB(208, 201, 188),
         text = Color3.fromRGB(53, 50, 45),
-        muted = Color3.fromRGB(116, 111, 102),
+        muted = Color3.fromRGB(94, 89, 81),
+        primary = Color3.fromRGB(42, 84, 65),
 
         -- Functional ink remains readable; champagne is decorative.
         accent = Color3.fromRGB(78, 86, 73),
@@ -1216,13 +1229,6 @@ local function stroke(object, color, transparency, thickness)
         Transparency = transparency or 0,
         Thickness = thickness or 1,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    })
-end
-
-local function gradient(object, first, last, rotation)
-    return make("UIGradient", object, {
-        Color = ColorSequence.new(first, last),
-        Rotation = rotation or 0,
     })
 end
 
@@ -1593,12 +1599,10 @@ local function button(v, parent, value, position, size, command, argument)
     })
     corner(object, v.name == "MIDNIGHT" and 9 or 12)
 
-    -- Keep primary actions solid; use each theme's secondary glass finish.
-    if v.name == "MIDNIGHT" and command ~= "start" then
-        object.BackgroundTransparency = 0.32
-    elseif v.name == "IVORY" and command ~= "start" then
-        object.BackgroundTransparency = 0.44
-    end
+    -- Keep button text legible even over the moving background.
+    local solid=command=="start" or (command=="rec" and argument=="record")
+        or (command=="death" and argument=="pause")
+    object.BackgroundTransparency=solid and 0 or .08
 
     local outline = stroke(object, v.C.border, 0.25)
     local feedback = stroke(object, v.C.secondary, 1, 2)
@@ -1611,7 +1615,7 @@ local function button(v, parent, value, position, size, command, argument)
     }
     feedbackRecords[#feedbackRecords + 1] = record
 
-    if v.name == "IVORY" and command ~= "start" then
+    if v.name == "IVORY" and not solid then
         local hover = ivoryValue(v, "IvoryButtonLight", 0)
         record.ivoryHover = hover
 
@@ -1784,7 +1788,7 @@ local themeTrack = make("Frame", themeBar, {
 })
 local themeIndicator = make("Frame", themeTrack, {
     Size = UDim2.fromScale(1 / 3, 1),
-    BackgroundColor3 = Color3.fromRGB(70, 110, 220),
+    BackgroundColor3 = Color3.fromRGB(43, 78, 166),
     BorderSizePixel = 0, ZIndex = 31,
 })
 corner(themeIndicator, 10)
@@ -1796,9 +1800,9 @@ make("UIGradient", themeIndicator, {
 
 local THEMEORDER = {MIDNIGHT = 1, IVORY = 2, AUTO = 3}
 local THEMETINT = {
-    MIDNIGHT = Color3.fromRGB(70, 110, 220),
-    IVORY = Color3.fromRGB(198, 162, 96),
-    AUTO = Color3.fromRGB(64, 160, 150),
+    MIDNIGHT = Color3.fromRGB(43, 78, 166),
+    IVORY = Color3.fromRGB(126, 91, 36),
+    AUTO = Color3.fromRGB(27, 104, 99),
 }
 
 local themeButtons = {}
@@ -1810,7 +1814,7 @@ for index, entry in ipairs({
         Size = UDim2.fromScale(1 / 3, 1),
         BackgroundTransparency = 1, BorderSizePixel = 0,
         Text = entry[2], TextSize = 12, Font = Enum.Font.GothamMedium,
-        TextColor3 = Color3.fromRGB(150, 164, 184),
+        TextColor3 = Color3.fromRGB(181, 196, 218),
         AutoButtonColor = false, ZIndex = 32,
     })
     themeButtons[entry[1]] = object
@@ -1832,7 +1836,7 @@ function X.setThemeIndicator(mode)
         local active = key == mode
         object.Font = active and Enum.Font.GothamBold or Enum.Font.GothamMedium
         replaceTween(object, object, TweenInfo.new(0.2), {
-            TextColor3 = active and Color3.new(1, 1, 1) or Color3.fromRGB(150, 164, 184),
+            TextColor3 = active and Color3.new(1, 1, 1) or Color3.fromRGB(181, 196, 218),
         })
     end
 end
@@ -2792,14 +2796,13 @@ do
         b.Name=cmd.."_"..tostring(arg or i)
         return b
     end
+    -- A UIGradient on a TextButton also tints its glyphs. Use contrast-safe solid fills.
     local function primary(v,b)
-        local dark=v.name=="MIDNIGHT"
         b.BackgroundTransparency=0
-        b.BackgroundColor3=Color3.new(1,1,1)
+        b.BackgroundColor3=v.C.primary
         b.TextColor3=Color3.new(1,1,1)
+        b.TextTransparency=0
         b.Font=bold
-        return gradient(b,dark and Color3.fromRGB(37,95,173) or Color3.fromRGB(44,82,67),
-            dark and Color3.fromRGB(72,74,167) or Color3.fromRGB(69,104,82),12)
     end
     local function page(v,key,height)
         local p=make("ScrollingFrame",v.root,{
@@ -2877,7 +2880,7 @@ do
         v.footer.Position=dim(0,16,1,-46)
         v.footer.Size=dim(1,-130,0,42)
         v.footer.TextWrapped=true
-        v.body.CanvasSize=px(0,620)
+        v.body.CanvasSize=px(0,715)
         v.footer.TextSize=10
         v.footer.TextXAlignment=Enum.TextXAlignment.Left
         v.pages={towers=v.body}
@@ -2916,13 +2919,15 @@ do
             v.cards[i]=item
         end
         v.action,v.actionOutline=button(v,p,"Start",px(16,331),dim(.68,-20,0,48),"start")
-        v.actionGradient=primary(v,v.action)
+        primary(v,v.action)
         v.cancel=button(v,p,"Cancel",dim(.68,4,0,331),dim(.32,-20,0,48),"cancel")
         v.auto,v.autoOutline=button(v,p,"Auto",px(16,389),dim(.41,-20,0,44),"auto")
         v.target,v.targetOutline=button(v,p,"Targeting",dim(.41,4,0,389),dim(.59,-20,0,44),"target")
-        addStatus(v,446,105)
+        v.aimButton=action(v,p,445,1,1,"Auto-aim · Off","autoAim")
+        v.aimNote=label(p,"",px(18,492),dim(1,-36,0,40),11,c.muted,medium)
+        addStatus(v,538,105)
         v.autoNote=label(p,"Auto watches newly placed towers for 12 seconds. Find placement and bulk targeting in Tools.",
-            px(18,560),dim(1,-36,0,47),11,c.muted)
+            px(18,652),dim(1,-36,0,47),11,c.muted)
         v.reflow=function(width)
             local small=width<350
             v.narrow=small
@@ -2965,7 +2970,7 @@ do
                 r.buttons[id]=obj
                 return obj
             end
-            r.highlight=primary(v,key(3,1,4,"Record","record"))
+            primary(v,key(3,1,4,"Record","record"))
             key(3,2,4,"Pause","pause")
             key(3,3,4,"Stop","stop")
             key(234,1,3,"Play","play")
@@ -5311,7 +5316,7 @@ function X.refreshWorkspace(v)
         local tab=v.tabs[name]
         set(tab.obj,"TextColor3",active and c.accent or c.muted)
         set(tab.obj,"BackgroundColor3",active and c.selected or c.surface)
-        set(tab.obj,"BackgroundTransparency",active and .04 or .56)
+        set(tab.obj,"BackgroundTransparency",active and .04 or .10)
         set(tab.edge,"Color",active and c.accent or c.border)
         set(tab.bar,"Visible",active)
     end
@@ -5328,8 +5333,16 @@ function X.refreshWorkspace(v)
     local function allow(obj,ok)
         set(obj,"Active",ok)
         set(obj,"Selectable",ok)
-        set(obj,"TextTransparency",ok and 0 or .48)
+        set(obj,"TextTransparency",0)
         set(obj,"Interactable",ok)
+    end
+    if v.aimButton and X.aim then
+        local a=X.aim
+        local status=a.enabled and (a.count>0 and (a.count.." armed") or "On") or "Off"
+        text(v.aimButton,"Auto-aim · "..status)
+        text(v.aimNote,a.note or "Aim path attacks using the tower’s current priority.")
+        set(v.aimButton,"TextColor3",a.enabled and c.green or c.text)
+        set(v.aimButton,"BackgroundColor3",a.enabled and c.selected or c.surface)
     end
     if d and v.rebuild then
         local ui=v.rebuild
@@ -5355,6 +5368,8 @@ function X.refreshWorkspace(v)
             ("Auto-sell converted · "..(d.sell and "On" or "Off")))
         set(ui.sell,"TextColor3",(d.sell or d.confirm=="sell") and c.danger or c.text)
         allow(ui.sell,true)
+        set(ui.pause,"BackgroundColor3",d.started and c.primary or c.surface2)
+        set(ui.pause,"TextColor3",d.started and Color3.new(1,1,1) or c.muted)
         allow(ui.pause,d.started)
         allow(ui.stop,DEATH_REPLACEMENT.Enabled and (d.started or not d.activeJob))
         allow(ui.skip,n>0)
@@ -5376,8 +5391,7 @@ function X.refreshWorkspace(v)
             local idle=r.state=="idle" and not r.inFlight and not r.io
             local mode=r.paused and "PAUSED" or string.upper(r.state)
             local title=mode.."   /   "..r.source
-            set(ui.highlight,"Enabled",idle)
-            set(ui.buttons.record,"BackgroundColor3",idle and Color3.new(1,1,1) or c.surface2)
+            set(ui.buttons.record,"BackgroundColor3",idle and c.primary or c.surface2)
             set(ui.buttons.record,"TextColor3",idle and Color3.new(1,1,1) or c.text)
             set(ui.buttons.stop,"TextColor3",idle and c.muted or c.danger)
             set(ui.buttons.pause,"TextColor3",idle and c.muted or c.accent)
@@ -5414,6 +5428,9 @@ function X.refreshWorkspace(v)
                 elseif id=="speed" then ok=r.state~="recording"
                 elseif id=="save" then ok=not r.io
                 elseif id=="preview" or id=="play" then ok=idle and count>0 end
+                if id~="record" and id~="save" and id~="pause" and id~="stop" then
+                    set(obj,"TextColor3",ok and c.text or c.muted)
+                end
                 allow(obj,ok)
             end
         else
@@ -5505,8 +5522,8 @@ local function renderView(v)
             selected and (dark and 0.12 or 0.32)
                 or (dark and 0.35 or 0.55))
         set(item.title, "TextColor3", selected and C.accent or (dark and C.muted or C.text))
-        set(item.title, "TextTransparency", locked and 0.2 or 0)
-        set(item.value, "TextTransparency", locked and 0.25 or 0)
+        set(item.title, "TextTransparency", locked and 0.06 or 0)
+        set(item.value, "TextTransparency", locked and 0.06 or 0)
         set(item.value, "TextColor3", selected and C.accent or C.text)
         set(item.mark, "Text", selected and (dark and "ON" or "SET") or "")
         set(item.rail, "BackgroundColor3",
@@ -5528,9 +5545,9 @@ local function renderView(v)
         or (dark and "Start upgrading" or "Begin upgrade")
 
     set(v.action, "Text", dark and string.upper(actionText) or actionText)
-    set(v.actionGradient, "Enabled", not (S.faulted or S.uncertain or S.closing))
-    set(v.action, "BackgroundColor3", (S.faulted or S.uncertain or S.closing)
-        and (dark and C.surface2 or C.muted) or Color3.new(1, 1, 1))
+    local available=not (S.faulted or S.uncertain or S.closing)
+    set(v.action, "BackgroundColor3",available and C.primary or C.surface2)
+    set(v.action, "TextColor3",available and Color3.new(1,1,1) or C.muted)
 
     local cancelText = S.job and S.job.cancelReason and "Stopping" or "Cancel"
     set(v.cancel, "Text", dark and string.upper(cancelText) or cancelText)
@@ -5586,7 +5603,7 @@ local function updateThemeButtons()
     end
     local mode = T.automatic and "AUTO" or destination
     for name, object in pairs(themeButtons) do
-        object.TextTransparency = THEME_SETTINGS.Enabled and 0 or 0.45
+        object.TextTransparency = THEME_SETTINGS.Enabled and 0 or 0.08
     end
     if X.setThemeIndicator then
         X.setThemeIndicator(mode)
@@ -12762,6 +12779,7 @@ end
 
 cleanup = function(destroyGui)
     if not S.alive then return end
+    if X.aim then X.aim.disable() end
     X.bootDestroy()
     if X.placement.queue then X.placement.queue.stopRequested=true; X.placement.queue.stopReason="Panel closed; no further placement will be attempted." end
     pcall(API.Placement.HideTowerPreview)
@@ -13980,6 +13998,11 @@ dispatch = function(command, argument)
         end
         return
     end
+    if command=="autoAim" then
+        if not S.closing and X.aim then X.aim.toggle() end
+        for _,v in pairs(views) do X.refreshWorkspace(v) end
+        return
+    end
     local recorder=X.recorder
     if command=="rec" or command=="death" then
         if S.closing then return end
@@ -14482,6 +14505,225 @@ local function renderSafely()
     end
 end
 
+-- Match Aiming.Run without entering the interactive targeting state.
+-- A saved point is absolute. Never search for a different enemy or lane.
+function X.checkAbilityPoint(tw,a,mode,point)
+    if typeof(point)~="Vector3" then return nil,"Missing aim point." end
+    local origin=tw:GetPosition()
+    if mode=="path" then
+        local segments=API.PathHandler.GetPathLineSegments(API.TeamUtilities.GetLocalPlayerTeamIndex())
+        if not segments or not next(segments) then return nil,"No path available." end
+        local snap,gap=API.PathUtilities.GetClosestPointOnPath(point,segments,nil,API.MapHandler.GetFreeAimForPathTargeting())
+        if typeof(snap)~="Vector3" or (gap and gap>1.5) or (snap-point).Magnitude>1.5 then
+            return nil,"Recorded point does not match this path."
+        end
+        point=snap
+    end
+    if not a.ManualAimInfiniteRange then
+        local range=a.ManualAimCustomRange or tw:GetCurrentRange()
+        local distance=(Vector3.new(point.X,origin.Y,point.Z)-origin).Magnitude
+        if mode=="path" then
+            if not API.ValidArcs then return nil,"Cannot check path obstacles." end
+            local arcs=API.PlacementHandler.GetValidArcs(origin,tw.Config,math.max(.1,range),nil,nil,
+                tw.LevelHandler:GetLevelStats().IgnoreObstacles)
+            if not arcs or #arcs==0 then return nil,"No valid aim arcs." end
+            range=API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,point.X,point.Z,arcs)
+            if distance<(tw:GetCurrentMinRange() or 0) then return nil,"Aim is inside minimum range." end
+        end
+        if distance>range then return nil,"Recorded aim blocked or out of range." end
+    end
+    if a.ManualAimRespectMinMaxHeight then
+        local low,high=API.MapHandler.GetMinMaxHeight()
+        if point.Y<low or point.Y>high then return nil,"Aim outside map height." end
+    end
+    return point
+end
+
+-- One tap authorizes one path attack. Nothing is armed by placement or cooldown.
+function X.initAutoAim()
+    local A={enabled=false,pending={},count=0,random=Random.new()}
+    X.aim=A
+    local modes={First=true,Last=true,Strongest=true,Weakest=true,Random=true}
+    local function priority(tw)
+        local names=tw.CustomQueryOptions or X.targeting.baseModes
+        local name=names[(tw.QueryTypeIndex or -1)+1]
+        if modes[name] then return name end
+    end
+    local function allowed()
+        local r=X.recorder
+        return S.alive and not S.closing and not S.faulted and not INTRO_ONLY and not X.sim.enabled
+            and not (r and (r.inFlight or r.state=="playing" or r.state=="preview" or r.paused))
+    end
+    local function attack(a)
+        local hit=a and a.ProjectileHitData
+        return a and a.IsManualAimAtPath and not a.Passive and not a.Destroyed
+            and (a.Name=="Toxic Blast" or (hit and (hit.Damage or 0)>0))
+            and (a:GetCost() or 0)==0
+    end
+    local function remove(tw)
+        if A.pending[tw] then
+            A.pending[tw]=nil
+            A.count-=1
+        end
+    end
+    function A.clear()
+        table.clear(A.pending)
+        A.count=0
+    end
+    local function arm(tw,a)
+        if not A.enabled or not allowed() or not tw.OwnedByLocalPlayer or not attack(a)
+            or not priority(tw) or API.Towers.GetTower(tw.Hash)~=tw then return false end
+        local g,running=X.rebuildMatch()
+        if not running or workspace:GetAttribute("IsTutorial") then return false end
+        if A.pending[tw] and A.pending[tw].name==a.Name then
+            remove(tw)
+            A.note="Cancelled "..a.Name.."."
+        else
+            if not a:CanUse() or not a:CanAfford() then return false end
+            if not A.pending[tw] then A.count+=1 end
+            A.pending[tw]={name=a.Name,match=g,wave=g.WaveNumber}
+            A.note=a.Name.." armed. Tap the ability again to cancel."
+        end
+        return true
+    end
+
+    function A.disable()
+        A.enabled=false
+        A.clear()
+        if A.installed and API.Input.BeginManualAimAbility==A.installed then
+            API.Input.BeginManualAimAbility=A.original
+        end
+        A.installed,A.original=nil,nil
+        A.note=nil
+    end
+    function A.toggle()
+        if A.enabled then A.disable() return end
+        if not API.Enemies or not API.ValidArcs or type(API.Input.BeginManualAimAbility)~="function" then
+            A.note="Auto-aim unavailable. Check the match modules."
+            return
+        end
+        local original=API.Input.BeginManualAimAbility
+        local function begin(tw,a)
+            local ok,armed=pcall(arm,tw,a)
+            if not ok then warn("[TDX] Auto-aim: "..tostring(armed)) end
+            if ok and armed then
+                -- Skip the manual circle and return control to the player.
+                API.Input.SetState("Normal")
+                return
+            end
+            return original(tw,a)
+        end
+        local ok=pcall(function() API.Input.BeginManualAimAbility=begin end)
+        if not ok then A.note="Input module is read-only. Manual aim remains active." return end
+        A.original,A.installed,A.enabled=original,begin,true
+        A.note="Tap a path attack to arm it. Tap it again to cancel."
+    end
+
+    local function candidate(enemy,ctx)
+        if (enemy.PVPTeamIndex or 1)~=ctx.team or not enemy:Alive() or enemy.Untargetable or enemy.InStasis
+            or enemy.Invulnerable or enemy.TakeNoDamage or (enemy.Stealth and not ctx.stealth)
+            or (enemy.IsAirUnit and not ctx.air) or (not enemy.IsAirUnit and ctx.noGround) then return end
+        local mv=enemy.MovementHandler
+        local hp=enemy.HealthHandler and enemy.HealthHandler:GetHealth()
+        if not mv or mv.EndReached or not deathFinite(hp) or hp<=0 then return end
+        local point=enemy:GetPathPosition()
+        if typeof(point)~="Vector3" then return end
+        local origin=ctx.origin
+        local dx,dz=point.X-origin.X,point.Z-origin.Z
+        local distance=math.sqrt(dx*dx+dz*dz)
+        if distance<ctx.min or distance>ctx.max then return end
+        if ctx.low and (point.Y<ctx.low or point.Y>ctx.high) then return end
+        if ctx.arcs and distance>API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,point.X,point.Z,ctx.arcs) then return end
+        local progress=mv.PathPercentage
+        if not deathFinite(progress) then return end
+        if mv.ReverseDirection then progress=1-progress end
+        return point,hp,progress
+    end
+
+    local function selectPoint(tw,a,job,mode,enemies)
+        local stats=tw.LevelHandler:GetLevelStats()
+        local buffs=tw.BuffHandler and tw.BuffHandler:GetStatMultipliers()
+        local origin=tw:GetPosition()
+        local range=a.ManualAimCustomRange or tw:GetCurrentRange()
+        local ctx={origin=origin,team=API.TeamUtilities.GetLocalPlayerTeamIndex(),
+            stealth=stats.StealthDetection or (buffs and buffs.StealthDetection),
+            air=stats.CanTargetAir,noGround=stats.IgnoreGround,min=0,max=math.huge}
+        if not a.ManualAimInfiniteRange then
+            ctx.min,ctx.max=tw:GetCurrentMinRange() or 0,range
+            -- Avoid recomputing obstacle rays every frame while waiting.
+            if not job.arcs or job.origin~=origin or job.range~=range or job.ignore~=stats.IgnoreObstacles
+                or os.clock()>=job.refresh then
+                job.arcs=API.PlacementHandler.GetValidArcs(origin,tw.Config,math.max(.1,range),nil,nil,stats.IgnoreObstacles)
+                job.origin,job.range,job.ignore,job.refresh=origin,range,stats.IgnoreObstacles,os.clock()+.25
+            end
+            ctx.arcs=job.arcs
+            if not ctx.arcs or #ctx.arcs==0 then return end
+        end
+        if a.ManualAimRespectMinMaxHeight then ctx.low,ctx.high=API.MapHandler.GetMinMaxHeight() end
+        local best,score,advance
+        local count=0
+        for _,enemy in pairs(enemies) do
+            local ok,point,hp,progress=pcall(candidate,enemy,ctx)
+            if ok and point then
+                count+=1
+                local value=mode=="Strongest" and hp or mode=="Weakest" and -hp
+                    or mode=="Last" and -progress or progress
+                local take
+                if mode=="Random" then
+                    take=A.random:NextInteger(1,count)==1
+                else
+                    take=not best or value>score or (value==score and progress>advance)
+                end
+                if take then best,score,advance=point,value,progress end
+            end
+        end
+        return best
+    end
+
+    local function step(tw,job,g,running,enemies)
+        local a=tw.AbilityHandler and tw.AbilityHandler:GetAbility(job.name)
+        local mode=priority(tw)
+        if not running or g~=job.match or (g.WaveNumber and job.wave and g.WaveNumber<job.wave)
+            or not mode or API.Towers.GetTower(tw.Hash)~=tw or not tw.OwnedByLocalPlayer
+            or not tw:Alive() or tw:IsConverted() or not attack(a) or a.UseRequestInFlight
+            or a:GetCooldownRemaining()>0 then
+            remove(tw)
+            A.note="Pending aim cancelled. Tower, ability or match changed."
+            return
+        end
+        job.wave=g.WaveNumber
+        if not a:CanUse() or not a:CanAfford() then return end
+        local point=selectPoint(tw,a,job,mode,enemies)
+        if not point then return end
+        -- Recheck the actual snapped point using the same rules as playback.
+        local target=X.checkAbilityPoint(tw,a,"path",point)
+        if not target or not A.enabled or A.pending[tw]~=job or not allowed() then return end
+        remove(tw)
+        task.spawn(function()
+            if not A.enabled or not allowed() or not a:CanUse() or not tw:Alive() or tw:IsConverted() then return end
+            local success,accepted=pcall(a._InvokeUseRequest,a,target)
+            if A.enabled then
+                A.note=job.name.." · "..mode..((success and accepted) and " · Cast" or " · Unconfirmed. No retry.")
+            end
+        end)
+    end
+    function A.tick()
+        if A.count==0 then return end
+        if not allowed() then A.clear() A.note="Pending aim cleared." return end
+        local g,running=X.rebuildMatch()
+        local enemies=API.Enemies.GetEnemies()
+        for tw,job in pairs(A.pending) do
+            local ok,err=pcall(step,tw,job,g,running,enemies)
+            if not ok then
+                remove(tw)
+                A.note="Aim cancelled. Unable to read the target."
+                warn("[TDX] Auto-aim: "..tostring(err))
+            end
+        end
+    end
+end
+X.initAutoAim()
+
 -- One heartbeat owns gameplay progression, display sampling, and the reveal.
 -- Theme animation never starts another gameplay worker.
 -- Single worker: gameplay progression, then UI sample/render, then theme.
@@ -14955,39 +15197,6 @@ function X.initRecorder()
         R.source="Towers only"
     end
 
-    -- Match Aiming.Run without entering the interactive targeting state.
-    -- A saved point is absolute. Never search for a different enemy or lane.
-    local function checkPoint(tw,a,mode,point)
-        if typeof(point)~="Vector3" then return nil,"Missing aim point." end
-        local origin=tw:GetPosition()
-        if mode=="path" then
-            local segments=API.PathHandler.GetPathLineSegments(API.TeamUtilities.GetLocalPlayerTeamIndex())
-            if not segments or not next(segments) then return nil,"No path available." end
-            local snap,gap=API.PathUtilities.GetClosestPointOnPath(point,segments,nil,API.MapHandler.GetFreeAimForPathTargeting())
-            if typeof(snap)~="Vector3" or (gap and gap>1.5) or (snap-point).Magnitude>1.5 then
-                return nil,"Recorded point does not match this path."
-            end
-            point=snap
-        end
-        if not a.ManualAimInfiniteRange then
-            local range=a.ManualAimCustomRange or tw:GetCurrentRange()
-            local distance=(Vector3.new(point.X,origin.Y,point.Z)-origin).Magnitude
-            if mode=="path" then
-                if not API.ValidArcs then return nil,"Cannot check path obstacles." end
-                local arcs=API.PlacementHandler.GetValidArcs(origin,tw.Config,math.max(.1,range),nil,nil,
-                    tw.LevelHandler:GetLevelStats().IgnoreObstacles)
-                if not arcs or #arcs==0 then return nil,"No valid aim arcs." end
-                range=API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,point.X,point.Z,arcs)
-                if distance<(tw:GetCurrentMinRange() or 0) then return nil,"Aim is inside minimum range." end
-            end
-            if distance>range then return nil,"Recorded aim blocked or out of range." end
-        end
-        if a.ManualAimRespectMinMaxHeight then
-            local low,high=API.MapHandler.GetMinMaxHeight()
-            if point.Y<low or point.Y>high then return nil,"Aim outside map height." end
-        end
-        return point
-    end
     local function playCast(e,epoch,tw,args)
         local remaining=5
         local budgetSet=false
@@ -15017,7 +15226,7 @@ function X.initRecorder()
                         local point,target
                         if mode=="path" or mode=="ground" then
                             local why
-                            point,why=checkPoint(tw,a,mode,args[2])
+                            point,why=X.checkAbilityPoint(tw,a,mode,args[2])
                             if not point then return why end
                         elseif mode=="direction" or mode=="relocate" then
                             point=args[2]
@@ -15460,7 +15669,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.6] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.7] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -15547,6 +15756,14 @@ connect(RunService.Heartbeat, function(dt)
         return
     end
 
+    if X.aim.count>0 then
+        local ok,err=pcall(X.aim.tick)
+        if not ok then
+            X.aim.clear()
+            X.aim.note="Pending aim cleared. Check match data."
+            warn("[TDX] Auto-aim: "..tostring(err))
+        end
+    end
     uiElapsed = uiElapsed + dt
     if uiElapsed >= 0.15 then
         uiElapsed = 0
@@ -15659,7 +15876,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.6] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.7] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
         pcall(X.deathStart)
     end
