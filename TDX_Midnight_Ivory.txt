@@ -70,8 +70,12 @@
 --   POST_FX = true      Enable temporary Bloom, DepthOfField, and ColorCorrection grading.
 --   BACKDROP = nil      Optional "rbxassetid://..." background tint behind the gate.
 --
--- Towers → Auto-aim (off by default) — anchor "function X.initAutoAim()"
---   Arm free path attacks on tap. Manual placements and paid abilities are unchanged.
+-- Towers → Auto Aim and Ability (off by default) — anchor "function X.initAutoAim()"
+--   Select active abilities, then Run. Default aim follows tower priority.
+--   Allied casts wait for a type selection, with team towers eligible by default.
+--   Spending match cash is off until allowed separately per selected ability.
+--   Attack cards wait for enemies by default. Tap the trigger to fire on cooldown.
+--   Shield and Spotter require active drone control. Passive abilities stay automatic.
 --
 -- Death replacement — anchor "local DEATH_REPLACEMENT ="
 --   Enabled = true      Rebuild owned towers after observed deaths.
@@ -154,13 +158,27 @@
 --     menu is closed. Since v2.2, nil does NOT cancel an upgrade job.
 --
 -- Testing
---   • Nothing here has an automated test. Use the in-panel Simulation mode
---     for upgrade logic; placement and targeting can only be tested in a
---     real match. Say plainly in the patch notes what was not tested.
+--   • Use in-panel Simulation for upgrades. Automated tests use mock match data.
+--     Live server responses and panel rendering need in-game verification.
 --
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.9  (2026-12-25)  — Codex
+--   • Follow XENON's ManualAimIgnoreHeight flag for Uber and Kritz. Other ally abilities retain 3D range.
+--   • Eradicator II Rocket Barrage uses the existing automatic attack handler and the client's CanUse check.
+--   • Verify a Medic targeting an elevated Refractor in a live match. Local tests use simulated match data.
+--
+-- v12.8  (2026-12-25)  — Codex
+--   • Towers → Auto Aim and Ability runs selected active abilities together without taps.
+--   • Loadout and owned tower discovery, upgrade groups and one card per selection.
+--   • Aim by live priority or override. Ally casts rotate among eligible tower types.
+--   • Use game cooldowns and affordability checks. Paid casts require explicit opt-in.
+--   • Test Encore alongside Uber on multiple targets and check playback suspends auto-casts.
+--   • Auto-use Shield and Spotter while piloting a drone. Camera, weapons and passives stay manual/game-driven.
+--   • Offensive instant casts can wait for enemies. Mode switches run once per selection.
+--   • Checked in Luau using mocked match data. Live Roblox and Delta were not tested.
+--
 -- v12.7  (2026-12-25)  — Codex
 --   • Use solid fills and separate text colors for Record, Start and Rebuild Pause. Increase contrast in both themes.
 --   • Towers → Auto-aim closes the path attack prompt and arms one cast per tap.
@@ -530,7 +548,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.7] starting")
+print("[TDX v12.9] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -766,6 +784,10 @@ loaded, loadError = pcall(function()
         Target = bindables.GetEvent("HotkeyChangeQueryModeLeft"),
     }
 
+    pcall(function() API.AimModule=require(client.UserInputHandler:FindFirstChild("Aiming")) end)
+    pcall(function() API.FPS=require(client.UserInputHandler:FindFirstChild("FirstPersonHandler")) end)
+    pcall(function() API.InputUtilities=require(client.UserInputHandler:FindFirstChild("UserInputUtilities")) end)
+    pcall(function() API.Retarget=require(common.NetworkingHandler.RemoteFunctionWrapperClass).GetRemoteFunctionWrappers().RetargetTower end)
     pcall(function() API.ValidArcs=require(common:FindFirstChild("ValidArcsUtilities")) end)
     pcall(function() API.Enemies=require(gameModule:FindFirstChild("EnemyClass")) end)
     if RECORDER.Enabled then
@@ -774,7 +796,7 @@ loaded, loadError = pcall(function()
             reload="DirectControlReload",zoomIn="DirectControlZoomIn",zoomOut="DirectControlZoomOut"}) do
             pcall(function() API.Direct[kind]=bindables.GetEvent(name) end)
         end
-        pcall(function() API.Aiming=require(client.UserInputHandler:FindFirstChild("Aiming")) end)
+        API.Aiming=API.AimModule
         pcall(function() API.InputChanged=bindables.GetEvent("UserInputStateChanged").BindableEvent.Event end)
         local net=common:FindFirstChild("NetworkingHandler")
         pcall(function() API.Events=require(net.RemoteEventWrapperClass).GetRemoteEventWrappers() end)
@@ -2847,6 +2869,134 @@ do
         return list
     end
 
+    -- Reuse controls and their event connections as the live inventory changes.
+    function X.drawAbilities(v)
+        if T.transition then return end
+        local A,c,p=X.aim,v.C,v.body
+        v.skills=v.skills or {buttons={},labels={},boxes={}}
+        local ui=v.skills
+        local nb,nl,nc=0,0,0
+        local function control(op,item,value,title,active,pos,size)
+            nb+=1
+            local slot=ui.buttons[nb]
+            if not slot then
+                local arg={}
+                local b,edge=button(v,p,"",pos,size,"ability",arg)
+                b.BackgroundTransparency=0
+                b.TextTransparency=0
+                b.Font=bold
+                slot={obj=b,edge=edge,arg=arg}
+                ui.buttons[nb]=slot
+            end
+            slot.arg.op,slot.arg.card,slot.arg.value=op,item,value
+            local b=slot.obj
+            set(b,"Position",pos)
+            set(b,"Size",size)
+            set(b,"Visible",true)
+            set(b,"Text",title)
+            set(b,"TextSize",v.narrow and 10 or 12)
+            set(b,"TextColor3",active and Color3.new(1,1,1) or c.text)
+            set(b,"BackgroundColor3",active and c.primary or c.surface)
+            set(slot.edge,"Color",active and c.accent or c.border)
+        end
+        local function note(title,y,color,large,inside)
+            nl+=1
+            local x=inside and 27 or 18
+            local l=ui.labels[nl]
+            if not l then
+                l=line(p,"",x,y,x*2,21,11,color)
+                ui.labels[nl]=l
+            end
+            set(l,"Visible",true)
+            set(l,"Position",px(x,y))
+            set(l,"Size",dim(1,-2*x,0,21))
+            set(l,"Text",title)
+            set(l,"TextColor3",color)
+            set(l,"TextSize",large and 13 or (v.narrow and 10 or 11))
+            set(l,"Font",large and bold or medium)
+        end
+        local function hide(pool,n)
+            for i=n+1,#pool do set(pool[i],"Visible",false) end
+        end
+        local n=#A.cards
+        control("open",nil,nil,(A.open and "−  " or "+  ").."Auto Aim and Ability",false,px(16,445),dim(.68,-20,0,44))
+        control("run",nil,nil,A.enabled and "Pause" or "Run",A.enabled,dim(.68,4,0,445),dim(.32,-20,0,44))
+        local state=A.enabled and (A.hold or "Running") or "Off"
+        note(A.note or (state.."  ·  "..n.." selected  ·  "..(A.open and "Tap to add or remove" or "Expand to configure")),493,c.accent)
+        local y=523
+        if A.open then
+            if #A.list==0 then
+                note("Waiting for loadout or active abilities…",y,c.muted)
+                y+=29
+            end
+            for i,item in ipairs(A.list) do
+                local name=(item.selected and "✓ " or "")..item.title
+                if item.cost>0 then name..="  $" end
+                control("select",item,nil,name,item.selected,cell(2-i%2,2,y,48))
+                if i%2==0 or i==#A.list then y+=55 end
+            end
+            if n>0 then
+                note("Selected abilities",y+3,c.text,true)
+                y+=32
+            end
+            for _,item in ipairs(A.cards) do
+                local top,k=y,item.kind
+                local stateText=item.live==0 and "Awaiting unlock" or not A.enabled and "Off" or A.hold
+                    or (item.active or 0)>0 and (item.active.." active") or item.status or "Checking"
+                if k=="Ally" and not (item.any or next(item.targets)) then stateText="Choose allies" end
+                if item.cost>0 and not item.paid then stateText="Spending off" end
+                note(item.title,y+7,c.text,true,true)
+                note(k.."  ·  "..item.live.." towers  ·  "..item.casts.." casts  ·  "..stateText,y+29,c.accent,false,true)
+                y+=56
+                if k=="Ally" then
+                    local targets={}
+                    for name in pairs(item.targets) do table.insert(targets,name) end
+                    table.sort(targets)
+                    local pick=item.any and "Any type" or #targets==0 and "Choose types" or table.concat(targets,", ")
+                    if #pick>26 then pick=#targets.." types" end
+                    control("picker",item,nil,(item.picker and "− " or "+ ")..pick,item.picker,cell(1,2,y,43,26))
+                    control("scope",item,nil,item.mine and "Mine only" or "Team towers",false,cell(2,2,y,43,26))
+                    y+=50
+                    if item.picker then
+                        for i=1,#A.types+1 do
+                            local t=A.types[i-1]
+                            local selected=t and item.targets[t] or (not t and item.any)
+                            control("target",item,t,(selected and "✓ " or "")..(t or "Any type"),selected,cell(2-i%2,2,y,40,26))
+                            if i%2==0 or i==#A.types+1 then y+=46 end
+                        end
+                    end
+                elseif k=="Attack" then
+                    control("trigger",item,nil,item.immediate and "Use on cooldown   ›" or "Wait for enemies   ›",false,span(y,40,26))
+                    y+=47
+                elseif k=="Spotter" or k=="Path" or k=="Strike" or k=="Ground" or k=="Retarget" or k=="Move" or k=="Rotate" then
+                    control("priority",item,nil,"Aim  ·  "..A.priorities[item.priority].."   ›",false,span(y,40,26))
+                    y+=47
+                end
+                if item.cost>0 then
+                    local cost=A.money(item.cost)
+                    control("pay",item,nil,(item.paid and "Spending on" or "Allow spending").."  ·  up to "..cost.." per cast",item.paid,span(y,44,26))
+                    y+=51
+                end
+                nc+=1
+                local box=ui.boxes[nc]
+                if not box then
+                    box=tile(v,p,top,y-top+4)
+                    ui.boxes[nc]=box
+                end
+                set(box,"Visible",true)
+                set(box,"Position",px(16,top))
+                set(box,"Size",dim(1,-32,0,y-top+4))
+                y+=14
+            end
+        end
+        for i=nb+1,#ui.buttons do set(ui.buttons[i].obj,"Visible",false) end
+        hide(ui.labels,nl)
+        hide(ui.boxes,nc)
+        set(v.statusCard,"Position",px(18,y))
+        set(v.autoNote,"Position",px(18,y+114))
+        set(p,"CanvasSize",px(0,y+177))
+    end
+
     function X.buildWorkspace(name)
         local v=newView(name)
         local dark=name=="MIDNIGHT"
@@ -2923,8 +3073,6 @@ do
         v.cancel=button(v,p,"Cancel",dim(.68,4,0,331),dim(.32,-20,0,48),"cancel")
         v.auto,v.autoOutline=button(v,p,"Auto",px(16,389),dim(.41,-20,0,44),"auto")
         v.target,v.targetOutline=button(v,p,"Targeting",dim(.41,4,0,389),dim(.59,-20,0,44),"target")
-        v.aimButton=action(v,p,445,1,1,"Auto-aim · Off","autoAim")
-        v.aimNote=label(p,"",px(18,492),dim(1,-36,0,40),11,c.muted,medium)
         addStatus(v,538,105)
         v.autoNote=label(p,"Auto watches newly placed towers for 12 seconds. Find placement and bulk targeting in Tools.",
             px(18,652),dim(1,-36,0,47),11,c.muted)
@@ -5336,14 +5484,7 @@ function X.refreshWorkspace(v)
         set(obj,"TextTransparency",0)
         set(obj,"Interactable",ok)
     end
-    if v.aimButton and X.aim then
-        local a=X.aim
-        local status=a.enabled and (a.count>0 and (a.count.." armed") or "On") or "Off"
-        text(v.aimButton,"Auto-aim · "..status)
-        text(v.aimNote,a.note or "Aim path attacks using the tower’s current priority.")
-        set(v.aimButton,"TextColor3",a.enabled and c.green or c.text)
-        set(v.aimButton,"BackgroundColor3",a.enabled and c.selected or c.surface)
-    end
+    if X.aim then X.drawAbilities(v) end
     if d and v.rebuild then
         local ui=v.rebuild
         local n=#d.queue
@@ -13295,7 +13436,7 @@ local function placementValidateUpgrade(config, a, b)
     return true
 end
 
-function X.scanPlacementLoadout()
+function X.scanPlacementLoadout(readOnly)
     local bar = playerGui:FindFirstChild("Interface")
     bar = bar and bar:FindFirstChild("BottomBar")
     bar = bar and bar:FindFirstChild("TowersBar")
@@ -13320,7 +13461,7 @@ function X.scanPlacementLoadout()
     end)
     local types = {}
     for _, entry in ipairs(found) do types[#types + 1] = entry.name end
-    X.placement.types = types
+    if not readOnly then X.placement.types = types end
     return types
 end
 
@@ -13998,8 +14139,8 @@ dispatch = function(command, argument)
         end
         return
     end
-    if command=="autoAim" then
-        if not S.closing and X.aim then X.aim.toggle() end
+    if command=="ability" then
+        if not S.closing and X.aim then X.aim.command(argument) end
         for _,v in pairs(views) do X.refreshWorkspace(v) end
         return
     end
@@ -14539,86 +14680,179 @@ function X.checkAbilityPoint(tw,a,mode,point)
     return point
 end
 
--- One tap authorizes one path attack. Nothing is armed by placement or cooldown.
+-- Opt-in active casts. Never replace UserInputHandler or enter manual targeting.
 function X.initAutoAim()
-    local A={enabled=false,pending={},count=0,random=Random.new()}
+    local A={enabled=false,open=false,catalog={},list={},cards={},types={},loaded={},jobs={},
+        random=Random.new(),nextScan=0,nextBar=0,bar={},generation=0,money=money}
     X.aim=A
+    A.priorities={"Tower priority","First","Last","Strongest","Weakest","Random"}
     local modes={First=true,Last=true,Strongest=true,Weakest=true,Random=true}
-    local function priority(tw)
-        local names=tw.CustomQueryOptions or X.targeting.baseModes
-        local name=names[(tw.QueryTypeIndex or -1)+1]
-        if modes[name] then return name end
+    local function priority(tw,card)
+        local name=(tw.CustomQueryOptions or X.targeting.baseModes)[(tw.QueryTypeIndex or 0)+1]
+        if card.priority>1 then return A.priorities[card.priority] end
+        return modes[name] and name or "First"
     end
     local function allowed()
         local r=X.recorder
         return S.alive and not S.closing and not S.faulted and not INTRO_ONLY and not X.sim.enabled
+            and not (X.boot and X.boot.active)
             and not (r and (r.inFlight or r.state=="playing" or r.state=="preview" or r.paused))
     end
-    local function attack(a)
-        local hit=a and a.ProjectileHitData
-        return a and a.IsManualAimAtPath and not a.Passive and not a.Destroyed
-            and (a.Name=="Toxic Blast" or (hit and (hit.Damage or 0)>0))
-            and (a:GetCost() or 0)==0
-    end
-    local function remove(tw)
-        if A.pending[tw] then
-            A.pending[tw]=nil
-            A.count-=1
+    local families={SuperEncore="Encore",MedicGodModeLevel1="Uber",MedicGodModeLevel2="Uber",
+        KritzLevel1="Kritz",KritzLevel2="Kritz",CombatDroneSpotter1="Spotter",CombatDroneSpotter2="Spotter",
+        CombatDroneShieldL1="Shield",CombatDroneShieldL2="Shield",CombatDroneShieldL3="Shield"}
+    local once={AviatorFlightMode=true,HelicopterMoveToFirst=true,HelicopterMoveToPlayer=true}
+    local fields={ShotgunnerUnstunField="Unstun",ShieldTowerUnstunField="Unstun",ShotgunnerHealingField="Heal",RebootSystems="Reboot"}
+    local function kindOf(a)
+        if a.Passive or a.ToggleDirectControl or a.IsDirectControl then return end
+        if a.CustomTriggered or a.IsManualAimAtEnemy then
+            if families[a.Name]=="Spotter" then return "Spotter" end
+            if families[a.Name]=="Shield" then return "Shield" end
+            return -- FPS weapons use AttackConfigs, not active ability slots.
         end
+        if a.IsManualAimAtTower then return "Ally" end
+        if a.Name=="Medic Drone" then return "Support" end
+        if a.IsManualRotation then return "Rotate" end
+        if a.IsManualRelocation then return "Move" end
+        if a.IsManualAimRetargeting or a.IsManualAimRetarget then return "Retarget" end
+        if a.IsManualAimAtGroundDirectional then return "Strike" end
+        if a.IsManualAimAtGround then return "Ground" end
+        if a.IsManualAimAtPath then return "Path" end
+        local cfg=a.Config or a
+        if cfg.RequiresTarget or cfg.ProjectileHitData or cfg.RadiusDamage or cfg.EnemyBuffNames or
+            a.Name=="Snow Storm" or a.Name=="FlareGun" or a.Name=="WarshipStealthReveal" or
+            a.Name=="HangarFrogfoot" or a.Name=="VoidTraitorVoidRift" then return "Attack" end
+        return fields[a.Name] or (once[a.Name] and "Once" or "Instant")
     end
-    function A.clear()
-        table.clear(A.pending)
-        A.count=0
-    end
-    local function arm(tw,a)
-        if not A.enabled or not allowed() or not tw.OwnedByLocalPlayer or not attack(a)
-            or not priority(tw) or API.Towers.GetTower(tw.Hash)~=tw then return false end
-        local g,running=X.rebuildMatch()
-        if not running or workspace:GetAttribute("IsTutorial") then return false end
-        if A.pending[tw] and A.pending[tw].name==a.Name then
-            remove(tw)
-            A.note="Cancelled "..a.Name.."."
-        else
-            if not a:CanUse() or not a:CanAfford() then return false end
-            if not A.pending[tw] then A.count+=1 end
-            A.pending[tw]={name=a.Name,match=g,wave=g.WaveNumber}
-            A.note=a.Name.." armed. Tap the ability again to cancel."
+    local function register(t,a)
+        local k=kindOf(a)
+        if not k or not a.Name then return end
+        local config=a.Config or a
+        local hotbar=config.HotbarData
+        local family=families[a.Name] or (hotbar and hotbar.GroupName) or a.Name
+        local id=t.."/"..family
+        local card=A.catalog[id]
+        if not card then
+            local label=family~=a.Name and family or a.DisplayName or family
+            if family=="Encore" then label="Encore" end
+            label=label:gsub(" %(%%d DPS%)","")
+            card={id=id,tower=t,family=family,title=t.." · "..label,kind=k,priority=1,
+                targets={},cost=0,casts=0,live=0}
+            A.catalog[id]=card
+            table.insert(A.list,card)
+            A.sort=true
         end
-        return true
+        if type(config.Cost)=="number" and config.Cost>card.cost then
+            card.cost=config.Cost
+            card.paid=false
+        end
+        return card
     end
-
+    local function learn(t)
+        local cfg=API.Resource.GetTowerConfig(t)
+        local tree=cfg and cfg.UpgradePathData
+        if not tree then return end
+        local function level(data)
+            if type(data)~="table" then return end
+            for _,config in pairs(data.AbilityConfigs or {}) do
+                if type(config)=="table" then register(t,config) end
+            end
+            for _,key in pairs(data.AbilityNames or {}) do
+                local ok,config=pcall(API.Resource.GetTowerAbilityConfig,key)
+                if ok and config then register(t,config) end
+            end
+        end
+        level(tree.BaseLevelData)
+        for _,branch in pairs({tree.Path1Data,tree.Path2Data}) do
+            for _,data in pairs(branch) do level(data) end
+        end
+        A.loaded[t]=true
+    end
+    local function scan(now)
+        A.nextScan=now+(A.enabled and .25 or .6)
+        if now>=A.nextBar then
+            A.nextBar=now+2
+            local ok,types=pcall(X.scanPlacementLoadout,true)
+            if ok then A.bar=types end
+        end
+        local names,jobs={},{}
+        local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
+        local function include(t,own)
+            names[t]=true
+            if own and not A.loaded[t] then pcall(learn,t) end
+        end
+        for _,t in ipairs(A.bar) do include(t,true) end
+        for _,card in ipairs(A.list) do card.live=0 end
+        for _,tw in pairs(API.Towers.GetTowers()) do
+            if tw.Type and (tw.OwnedByLocalPlayer or tw.PVPTeamIndex==team) then
+                include(tw.Type,tw.OwnedByLocalPlayer)
+                if tw.OwnedByLocalPlayer and tw.AbilityHandler then
+                    for _,a in pairs(tw.AbilityHandler.Abilities or {}) do
+                        local card=not a.Destroyed and register(tw.Type,a)
+                        if card then
+                            card.live+=1
+                            if card.selected then
+                                jobs[a]=A.jobs[a] or {tw=tw,a=a,card=card,due=0}
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if A.sort then
+            table.sort(A.list,function(l,r) return l.id<r.id end)
+            A.sort=false
+        end
+        for _,card in ipairs(A.cards) do
+            for t in pairs(card.targets) do names[t]=true end
+        end
+        A.types={}
+        for t in pairs(names) do table.insert(A.types,t) end
+        table.sort(A.types)
+        A.jobs=jobs
+    end
     function A.disable()
         A.enabled=false
-        A.clear()
-        if A.installed and API.Input.BeginManualAimAbility==A.installed then
-            API.Input.BeginManualAimAbility=A.original
-        end
-        A.installed,A.original=nil,nil
+        A.generation+=1
         A.note=nil
     end
-    function A.toggle()
-        if A.enabled then A.disable() return end
-        if not API.Enemies or not API.ValidArcs or type(API.Input.BeginManualAimAbility)~="function" then
-            A.note="Auto-aim unavailable. Check the match modules."
-            return
-        end
-        local original=API.Input.BeginManualAimAbility
-        local function begin(tw,a)
-            local ok,armed=pcall(arm,tw,a)
-            if not ok then warn("[TDX] Auto-aim: "..tostring(armed)) end
-            if ok and armed then
-                -- Skip the manual circle and return control to the player.
-                API.Input.SetState("Normal")
-                return
+    function A.command(arg)
+        local card,op,value=arg.card,arg.op,arg.value
+        A.nextScan=0
+        A.note=nil
+        if op=="open" then A.open=not A.open
+        elseif op=="run" then
+            if A.enabled then A.disable()
+            elseif #A.cards==0 then
+                A.open=true
+                A.note="Select at least one ability first."
+            else A.enabled=true end
+        elseif op=="select" then
+            card.selected=not card.selected
+            if card.selected then
+                table.insert(A.cards,card)
+                card.picker=card.kind=="Ally" and not (next(card.targets) or card.any)
+            else
+                table.remove(A.cards,table.find(A.cards,card))
+                card.paid=false
+                card.applied=nil
+                if #A.cards==0 then A.disable() end
             end
-            return original(tw,a)
+        elseif op=="priority" then card.priority=card.priority%#A.priorities+1
+        elseif op=="trigger" then card.immediate=not card.immediate
+        elseif op=="pay" then card.paid=not card.paid
+        elseif op=="picker" then card.picker=not card.picker
+        elseif op=="scope" then card.mine=not card.mine
+        elseif op=="target" then
+            if value then
+                card.any=false
+                card.targets[value]=not card.targets[value] or nil
+            else
+                card.any=not card.any
+                table.clear(card.targets)
+            end
         end
-        local ok=pcall(function() API.Input.BeginManualAimAbility=begin end)
-        if not ok then A.note="Input module is read-only. Manual aim remains active." return end
-        A.original,A.installed,A.enabled=original,begin,true
-        A.note="Tap a path attack to arm it. Tap it again to cancel."
     end
-
     local function candidate(enemy,ctx)
         if (enemy.PVPTeamIndex or 1)~=ctx.team or not enemy:Alive() or enemy.Untargetable or enemy.InStasis
             or enemy.Invulnerable or enemy.TakeNoDamage or (enemy.Stealth and not ctx.stealth)
@@ -14649,7 +14883,11 @@ function X.initAutoAim()
             stealth=stats.StealthDetection or (buffs and buffs.StealthDetection),
             air=stats.CanTargetAir,noGround=stats.IgnoreGround,min=0,max=math.huge}
         if not a.ManualAimInfiniteRange then
-            ctx.min,ctx.max=tw:GetCurrentMinRange() or 0,range
+            ctx.max=range
+        end
+        local k=job.card.kind
+        if not a.ManualAimInfiniteRange and (k=="Path" or k=="Retarget" or k=="Rotate") then
+            ctx.min=tw:GetCurrentMinRange() or 0
             -- Avoid recomputing obstacle rays every frame while waiting.
             if not job.arcs or job.origin~=origin or job.range~=range or job.ignore~=stats.IgnoreObstacles
                 or os.clock()>=job.refresh then
@@ -14660,11 +14898,28 @@ function X.initAutoAim()
             if not ctx.arcs or #ctx.arcs==0 then return end
         end
         if a.ManualAimRespectMinMaxHeight then ctx.low,ctx.high=API.MapHandler.GetMinMaxHeight() end
-        local best,score,advance
+        if k=="Attack" then
+            local cfg=a.Config
+            local query=cfg.CustomQueryData or {}
+            ctx.max=query.Range or cfg.EffectRadius or range
+            ctx.min=query.MinimumRange or (cfg.EffectRadius and 0 or tw:GetCurrentMinRange()) or 0
+            if query.CanTargetAir~=nil then ctx.air=query.CanTargetAir end
+            if query.StealthDetection~=nil then ctx.stealth=query.StealthDetection end
+            if cfg.RadiusEffectIgnoreAir then ctx.air=false end
+            if query.IgnoreGround~=nil then ctx.noGround=query.IgnoreGround end
+            if a.Name=="FlareGun" or a.Name=="WarshipStealthReveal" or a.Name:find("StealthSensor",1,true) then ctx.stealth=true end
+            if a.Name=="HangarFrogfoot" or a.Name=="WarshipStealthReveal" then
+                ctx.max,ctx.min,ctx.air=math.huge,0,true
+            end
+        end
+        local points=k=="Strike" and {}
+        local best,score,advance,winner
         local count=0
         for _,enemy in pairs(enemies) do
             local ok,point,hp,progress=pcall(candidate,enemy,ctx)
             if ok and point then
+                if k=="Attack" then return true end
+                if points then table.insert(points,point) end
                 count+=1
                 local value=mode=="Strongest" and hp or mode=="Weakest" and -hp
                     or mode=="Last" and -progress or progress
@@ -14674,50 +14929,297 @@ function X.initAutoAim()
                 else
                     take=not best or value>score or (value==score and progress>advance)
                 end
-                if take then best,score,advance=point,value,progress end
+                if take then best,score,advance,winner=point,value,progress,enemy end
+            end
+        end
+        return best,points,winner
+    end
+
+    local function friendly(t,team)
+        return (t.PVPTeamIndex==team or (t.PVPTeamIndex==nil and t.OwnedByLocalPlayer))
+            and t:Alive() and not t:IsConverted() and API.Towers.GetTower(t.Hash)==t
+    end
+    local function affected(target,a,card)
+        local buffs=target.BuffHandler
+        if not buffs then return false end
+        if card.family=="Uber" and buffs.IsUbered and buffs:IsUbered() then return true end
+        for _,b in pairs(buffs.ActiveBuffs or {}) do
+            if b.Name and (table.find(a.Config.TowerBuffNames or {},b.Name)
+                or (card.family=="Kritz" and string.find(b.Name,"MedicKritz",1,true))) then return true end
+        end
+        return false
+    end
+    local function eligible(target,job,team,origin,arcs,now)
+        local a,card=job.a,job.card
+        if target==job.tw or not (card.any or card.targets[target.Type])
+            or (card.mine and not target.OwnedByLocalPlayer) or not friendly(target,team)
+            or (a.ManualAimTargetMustBeHealable and target.NoHeal)
+            or (a.ManualAimTargetMustBeShieldable and not target:CanReceiveBonusShield()) then return end
+        local pos=target:GetPosition()
+        local delta=pos-origin
+        if a.ManualAimIgnoreHeight then delta=Vector3.new(delta.X,0,delta.Z) end
+        local dist=delta.Magnitude
+        if dist>API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,pos.X,pos.Z,arcs) then return end
+        local lock=card.locks[target]
+        if lock and (lock.busy or lock.untilTime>now or (lock.source and not lock.source.Destroyed and
+            ((lock.source.ExecutionTimeRemaining or 0)>0 or (lock.source.DelayRemaining or 0)>0))) then return end
+        if affected(target,a,card) then return end
+        return lock and lock.last or -math.huge,dist
+    end
+    local function chooseAlly(job,now)
+        local tw,card=job.tw,job.card
+        if not card.any and not next(card.targets) then return end
+        card.locks=card.locks or setmetatable({},{__mode="k"})
+        local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
+        local origin,range=tw:GetPosition(),tw:GetCurrentRange()
+        local ignore=tw.LevelHandler:GetLevelStats().IgnoreObstacles
+        if not job.arcs or job.origin~=origin or job.range~=range or job.ignore~=ignore or now>=job.refresh then
+            job.arcs=API.PlacementHandler.GetValidArcs(origin,tw.Config,math.max(.1,range),nil,nil,ignore)
+            job.origin,job.range,job.ignore,job.refresh=origin,range,ignore,now+.25
+        end
+        if not job.arcs or #job.arcs==0 then return end
+        local best,last,distance
+        for _,target in pairs(API.Towers.GetTowers()) do
+            local ok,age,dist=pcall(eligible,target,job,team,origin,job.arcs,now)
+            if ok and age and (not best or age<last or (age==last and dist<distance)) then
+                best,last,distance=target,age,dist
             end
         end
         return best
     end
-
-    local function step(tw,job,g,running,enemies)
-        local a=tw.AbilityHandler and tw.AbilityHandler:GetAbility(job.name)
-        local mode=priority(tw)
-        if not running or g~=job.match or (g.WaveNumber and job.wave and g.WaveNumber<job.wave)
-            or not mode or API.Towers.GetTower(tw.Hash)~=tw or not tw.OwnedByLocalPlayer
-            or not tw:Alive() or tw:IsConverted() or not attack(a) or a.UseRequestInFlight
-            or a:GetCooldownRemaining()>0 then
-            remove(tw)
-            A.note="Pending aim cancelled. Tower, ability or match changed."
+    local function fieldTarget(job,mode)
+        local tw,k=job.tw,mode or job.card.kind
+        local origin=tw:GetPosition()
+        local team=API.TeamUtilities.GetLocalPlayerTeamIndex()
+        local range=job.a.Config.EffectRadius or tw:GetCurrentRange()
+        local best,score
+        for _,target in pairs(API.Towers.GetTowers()) do
+            if friendly(target,team) then
+                local p=target:GetPosition()
+                if k=="Support" or (p-origin).Magnitude<=range then
+                    if k=="Unstun" and target.BuffHandler:IsStunned() then return true end
+                    if k~="Unstun" and not target.NoHeal and target.HealthHandler then
+                        local h=target.HealthHandler
+                        local need=1-h:GetHealth()/math.max(1,h:GetMaxHealth())
+                        if need>0 and (not best or need>score) then
+                            if k=="Heal" then return true end
+                            local valid=X.checkAbilityPoint(tw,job.a,"ground",p)
+                            if valid then best,score=valid,need end
+                        end
+                    end
+                end
+            end
+        end
+        return best
+    end
+    -- Choose the strike axis covering the most valid enemies at the priority point.
+    local function axis(a,point,points)
+        local length,width=(a.StrikeZoneLength or 40)/2,(a.StrikeZoneWidth or 8)/2
+        local angle,count=0,-1
+        for i=0,3 do
+            local theta=i*math.pi/4
+            local c,s=math.cos(theta),math.sin(theta)
+            local hits=0
+            for _,p in ipairs(points) do
+                local x,z=p.X-point.X,p.Z-point.Z
+                if math.abs(x*c+z*s)<=length and math.abs(z*c-x*s)<=width then hits+=1 end
+            end
+            if hits>count then angle,count=theta,hits end
+        end
+        return angle
+    end
+    local function relocate(tw,a,point)
+        if not API.InputUtilities then return end
+        for _,radius in ipairs({0,3,5,8}) do
+            for i=0,radius==0 and 0 or 7 do
+                local theta=i*math.pi/4
+                local p=Vector3.new(point.X+math.cos(theta)*radius,point.Y,point.Z+math.sin(theta)*radius)
+                p=API.InputUtilities.GetPlacementGroundBelow(p,100,100)
+                if p and (p-tw:GetPosition()).Magnitude>2 and X.checkAbilityPoint(tw,a,"ground",p)
+                    and API.PlacementHandler.Check(p,tw.Config) then return p end
+            end
+        end
+        return nil
+    end
+    local function plan(job,now)
+        local tw,a,card=job.tw,job.a,job.card
+        local k=card.kind
+        if k=="Instant" or k=="Once" or k=="Shield" or (k=="Attack" and card.immediate) then return true end
+        if a.Name=="HotdogStandStandSlam" and fieldTarget(job,"Unstun") then return true end
+        if k=="Reboot" then return tw.BuffHandler:IsStunned() end
+        if k=="Ally" then return chooseAlly(job,now) end
+        if k=="Heal" or k=="Unstun" or k=="Support" then return fieldTarget(job) end
+        local point,points,winner=selectPoint(tw,a,job,priority(tw,card),API.Enemies.GetEnemies())
+        if not point then return end
+        if k=="Attack" then return true end
+        if k=="Spotter" then
+            if winner and winner:FirstPersonTargetable() then return winner end
             return
         end
-        job.wave=g.WaveNumber
-        if not a:CanUse() or not a:CanAfford() then return end
-        local point=selectPoint(tw,a,job,mode,enemies)
-        if not point then return end
-        -- Recheck the actual snapped point using the same rules as playback.
-        local target=X.checkAbilityPoint(tw,a,"path",point)
-        if not target or not A.enabled or A.pending[tw]~=job or not allowed() then return end
-        remove(tw)
+        if k=="Move" then return relocate(tw,a,point) end
+        if a.Config.SetSquadronPatrolPoint and API.AimModule then
+            point=API.AimModule.ClampSquadronPatrolPoint(point)
+        end
+        if k=="Rotate" then
+            local d=point-tw:GetPosition()
+            local angle=math.round(math.atan2(-d.X,-d.Z)*4/math.pi)%8*math.pi/4
+            local _,yaw=tw.SpawnCFrame:ToOrientation()
+            if math.cos(angle-yaw)>.999 then return end
+            return angle
+        end
+        local path=k=="Path" or k=="Retarget"
+        local valid=X.checkAbilityPoint(tw,a,path and "path" or "ground",point)
+        if not valid then return end
+        if k=="Retarget" and tw.ManualAimPosition and (valid-tw.ManualAimPosition).Magnitude<.5 then return end
+        if k=="Strike" then return valid,axis(a,valid,points) end
+        return valid
+    end
+    local function invoke(job,target,angle)
+        local tw,a,k=job.tw,job.a,job.card.kind
+        if k=="Spotter" then return a:_AimingAtEnemyFinishedCallback(target,true) end
+        if k=="Shield" then return a:Use(true) end
+        if k=="Ally" then return a:_InvokeUseRequest(nil,target.Hash) end
+        if k=="Strike" then return a:_InvokeUseRequest(target,nil,nil,nil,angle) end
+        if k=="Rotate" then
+            a:_RotationFinishedCallback(target)
+            return a:GetCooldownRemaining()>0
+        end
+        if k=="Retarget" then
+            local remote=API.Retarget or (API.Functions and API.Functions.RetargetTower)
+            if not remote then error("Retarget unavailable") end
+            local old=tw.ManualAimPosition
+            a:BeginCooldown()
+            tw:SetManualAimPosition(target)
+            local ok,result=pcall(remote.InvokeServer,remote,tw.Hash,target)
+            if not (ok and result) and tw.ManualAimPosition==target then tw:SetManualAimPosition(old) end
+            return ok and result
+        end
+        if target==true then return a:Use() end
+        return a:_InvokeUseRequest(target)
+    end
+    local function current(job)
+        local tw,a=job.tw,job.a
+        return tw.OwnedByLocalPlayer and not a.Destroyed and API.Towers.GetTower(tw.Hash)==tw
+            and tw:Alive() and not tw:IsConverted() and tw.AbilityHandler:GetAbility(a.Name)==a
+    end
+    local function cast(job,target,angle)
+        local a,card=job.a,job.card
+        local generation=A.generation
+        local previous,lock
+        job.busy=true
+        if card.kind=="Ally" then
+            previous=card.locks[target]
+            lock={busy=true,source=a,untilTime=0}
+            card.locks[target]=lock
+        end
         task.spawn(function()
-            if not A.enabled or not allowed() or not a:CanUse() or not tw:Alive() or tw:IsConverted() then return end
-            local success,accepted=pcall(a._InvokeUseRequest,a,target)
-            if A.enabled then
-                A.note=job.name.." · "..mode..((success and accepted) and " · Cast" or " · Unconfirmed. No retry.")
+            local ok,result=pcall(function()
+                if not A.enabled or generation~=A.generation or not card.selected or not allowed()
+                    or A.jobs[a]~=job or not current(job) or not a:CanUse() or not a:CanAfford()
+                    or ((a:GetCost() or 0)>0 and not card.paid) then return false end
+                if lock and (not friendly(target,API.TeamUtilities.GetLocalPlayerTeamIndex())
+                    or affected(target,a,card)) then return false end
+                return invoke(job,target,angle)
+            end)
+            local now=os.clock()
+            job.busy=false
+            local accepted=ok and result
+            if lock then
+                if accepted then
+                    if job.lastLock then job.lastLock.source=nil end
+                    job.lastLock=lock
+                    lock.busy,lock.last,lock.untilTime=false,now,now+.5
+                elseif card.locks and card.locks[target]==lock then card.locks[target]=previous end
+            end
+            if not A.enabled or generation~=A.generation or not card.selected then return end
+            if accepted then
+                card.casts+=1
+                job.due=now+.1
+                job.status="Cast"
+                if card.kind=="Once" then
+                    card.applied=card.applied or setmetatable({},{__mode="k"})
+                    card.applied[job.tw]=true
+                end
+            else
+                job.due=now+(ok and result==false and 1.5 or 5)
+                job.status="Unconfirmed"
+                if (a.Config.Cost or 0)>0 and (not ok or result==nil) then
+                    card.paid=false
+                    A.note="Paid cast unconfirmed · spending paused."
+                end
+                if not ok then warn("[TDX] "..card.title.." · "..tostring(result)) end
             end
         end)
     end
+    local function step(job,now)
+        local tw,a,card=job.tw,job.a,job.card
+        if job.busy then return "Casting" end
+        if now<job.due then return job.status end
+        if not current(job) then return "Unavailable" end
+        if card.kind=="Spotter" or card.kind=="Shield" then
+            if not tw:DirectControlIsActive() or not API.FPS then return "Pilot drone" end
+            local available=false
+            for i in ipairs((tw.LevelHandler:GetLevelStats().FirstPersonConfig or {}).AbilityNames or {}) do
+                if API.FPS.GetAbility(i)==a then
+                    available=true
+                    break
+                end
+            end
+            if not available then return "No FPS slot" end
+        end
+        if a.UseRequestInFlight then return "Casting" end
+        if (a.ExecutionTimeRemaining or 0)>0 or (a.DelayRemaining or 0)>0 then return "Active" end
+        local cd=a:GetCooldownRemaining()
+        if cd>0 then return "Ready in "..math.ceil(cd).."s",cd end
+        if not a:CanUse() then return "Disabled" end
+        if card.kind=="Once" and card.applied and card.applied[tw] then return "Mode set" end
+        if (a:GetCost() or 0)>0 and not card.paid then return "Spending off" end
+        if not a:CanAfford() then return "Need cash" end
+        if card.kind=="Move" and not API.InputUtilities then return "No ground data" end
+        local target,angle=plan(job,now)
+        if not target then
+            job.due=now+(card.kind=="Move" and .3 or .05)
+            job.status="Waiting for target"
+            return job.status
+        end
+        cast(job,target,angle)
+        return job.busy and "Casting" or job.status
+    end
     function A.tick()
-        if A.count==0 then return end
-        if not allowed() then A.clear() A.note="Pending aim cleared." return end
+        if not A.open and not A.enabled then return end
+        local now=os.clock()
         local g,running=X.rebuildMatch()
-        local enemies=API.Enemies.GetEnemies()
-        for tw,job in pairs(A.pending) do
-            local ok,err=pcall(step,tw,job,g,running,enemies)
-            if not ok then
-                remove(tw)
-                A.note="Aim cancelled. Unable to read the target."
-                warn("[TDX] Auto-aim: "..tostring(err))
+        if A.match and (A.match~=g or (g.WaveNumber and A.wave and g.WaveNumber<A.wave)) then
+            A.disable()
+            A.note="New match · review selections before starting."
+            A.jobs={}
+            A.nextScan,A.nextBar=0,0
+            for _,card in ipairs(A.list) do
+                card.locks,card.paid,card.casts,card.applied=nil,false,0,nil
+            end
+        end
+        A.match,A.wave=g,g and g.WaveNumber
+        if now>=A.nextScan then scan(now) end
+        if not A.enabled then return end
+        A.hold=not running and "Waiting for match" or workspace:GetAttribute("IsTutorial") and "Tutorial"
+            or not allowed() and "On hold" or nil
+        if A.hold then return end
+        for _,card in ipairs(A.cards) do
+            card.status,card.cd,card.active=nil,nil,0
+        end
+        for _,job in pairs(A.jobs) do
+            local card=job.card
+            if card.selected then
+                local ok,status,cd=pcall(step,job,now)
+                if not ok then
+                    warn("[TDX] "..card.title.." · "..tostring(status))
+                    job.due,job.status=now+3,"Check ability"
+                    status=job.status
+                end
+                if status=="Active" or status=="Casting" then card.active+=1 end
+                if not card.status or (cd and (not card.cd or card.cd>cd)) or status=="Check ability" then
+                    card.status,card.cd=status,cd
+                end
             end
         end
     end
@@ -15669,7 +16171,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.7] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.9] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -15756,12 +16258,13 @@ connect(RunService.Heartbeat, function(dt)
         return
     end
 
-    if X.aim.count>0 then
+    if X.aim.enabled or X.aim.open then
         local ok,err=pcall(X.aim.tick)
         if not ok then
-            X.aim.clear()
-            X.aim.note="Pending aim cleared. Check match data."
-            warn("[TDX] Auto-aim: "..tostring(err))
+            X.aim.disable()
+            X.aim.open=false
+            X.aim.note="Paused · check match data."
+            warn("[TDX] Auto Aim and Ability · "..tostring(err))
         end
     end
     uiElapsed = uiElapsed + dt
@@ -15876,7 +16379,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.7] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.9] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
         pcall(X.deathStart)
     end
