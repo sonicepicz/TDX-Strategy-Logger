@@ -167,6 +167,15 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.14  (2026-12-26)  — Codex
+--   Explicitly repeat John's Rage Mode on live cooldown without an enemy check.
+--   Show the repeat behavior on the selected ability card.
+--
+-- v12.13  (2026-12-26)  — Codex
+--   John checks Axe Attack's own effect radius each heartbeat while ready.
+--   Each John repeats independently on live cooldown. No empty cooldown casts.
+--   Check the range label and repeated swings near a bend in a live match.
+--
 -- v12.12  (2026-12-26)  — Codex
 --   Wave-linked v2 takes, Adaptive / Strict / Fast replay, live attack aim,
 --   recorded ally slots, purchase checks, direct input and mobile sync details.
@@ -572,7 +581,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.12] starting")
+print("[TDX v12.14] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -3020,6 +3029,12 @@ do
                 elseif k=="Mode" then
                     control("mode",item,nil,item.once and "Apply once   ›" or "Repeat on cooldown   ›",false,span(y,40,26))
                     y+=47
+                elseif item.family=="JohnRageMode" then
+                    note("Buff nearby allies · Repeats on cooldown",y,c.accent,nil,true)
+                    y+=29
+                elseif k=="Axe" then
+                    note(string.format("Auto swing  ·  Enemy within %g studs",item.radius),y,c.accent)
+                    y+=29
                 elseif k=="Attack" then
                     control("trigger",item,nil,item.immediate and "Use on cooldown   ›" or "Wait for enemies   ›",false,span(y,40,26))
                     y+=47
@@ -14793,6 +14808,8 @@ function X.initAutoAim()
             return -- FPS weapons use AttackConfigs, not active ability slots.
         end
         if a.IsManualAimAtTower then return "Ally" end
+        if a.Name=="JohnRageMode" then return "Instant" end
+        if a.Name=="JohnAxeAttack" then return "Axe" end
         if a.Name=="GhostGrenade" then return "Stealth" end
         if a.Name=="Medic Drone" then return "Support" end
         if a.IsManualRotation then return "Rotate" end
@@ -14835,6 +14852,7 @@ function X.initAutoAim()
             table.insert(A.list,card)
             A.sort=true
         end
+        if k=="Axe" then card.radius=tonumber(config.EffectRadius) or 5 end
         if type(config.Cost)=="number" and config.Cost>card.cost then
             card.cost=config.Cost
             card.paid=false
@@ -14997,7 +15015,7 @@ function X.initAutoAim()
         local mv=enemy.MovementHandler
         local hp=enemy.HealthHandler and enemy.HealthHandler:GetHealth()
         if not mv or mv.EndReached or not deathFinite(hp) or hp<=0 then return end
-        local point=enemy:GetPathPosition()
+        local point=ctx.axe and enemy.GetPosition and enemy:GetPosition() or enemy:GetPathPosition()
         if typeof(point)~="Vector3" then return end
         local origin=ctx.origin
         local dx,dz=point.X-origin.X,point.Z-origin.Z
@@ -15005,6 +15023,7 @@ function X.initAutoAim()
         if distance<ctx.min or distance>ctx.max then return end
         if ctx.low and (point.Y<ctx.low or point.Y>ctx.high) then return end
         if ctx.arcs and distance>API.ValidArcs.GetMaximumDistanceAtAngle(origin.X,origin.Z,point.X,point.Z,ctx.arcs) then return end
+        if ctx.axe then return point end
         local progress=mv.PathPercentage
         if not deathFinite(progress) then return end
         if mv.ReverseDirection then progress=1-progress end
@@ -15458,9 +15477,24 @@ function X.initAutoAim()
         end
         return nil
     end
+    -- Circular melee damage uses the ability radius, independent of rifle range.
+    local function inAxeRange(job)
+        local tw,a=job.tw,job.a
+        local radius=tonumber(a.Config.EffectRadius) or job.card.radius
+        if not deathFinite(radius) or radius<=0 then return false end
+        local buffs=tw.BuffHandler and tw.BuffHandler:GetStatMultipliers()
+        local ctx={axe=true,origin=tw:GetPosition(),team=API.TeamUtilities.GetLocalPlayerTeamIndex(),
+            min=0,max=radius,air=false,stealth=tw.LevelHandler:GetLevelStats().StealthDetection or (buffs and buffs.StealthDetection)}
+        for _,enemy in pairs(API.Enemies.GetEnemies()) do
+            local ok,point=pcall(candidate,enemy,ctx)
+            if ok and point then return true end
+        end
+        return false
+    end
     local function plan(job,now)
         local tw,a,card=job.tw,job.a,job.card
         local k=card.kind
+        if k=="Axe" then return inAxeRange(job) end
         if k=="Instant" or k=="Mode" or k=="Shield" or (k=="Attack" and card.immediate) then return true end
         if a.Name=="HotdogStandStandSlam" and fieldTarget(job,"Unstun") then return true end
         if k=="Reboot" then return tw.BuffHandler:IsStunned() end
@@ -15599,11 +15633,16 @@ function X.initAutoAim()
                     or ((a:GetCost() or 0)>0 and not card.paid) then return false end
                 if lock and (not friendly(target,API.TeamUtilities.GetLocalPlayerTeamIndex())
                     or affected(target,a,card)) then return false end
+                if card.kind=="Axe" and not inAxeRange(job) then return "outOfRange" end
                 if zone and not X.checkAbilityPoint(job.tw,a,"ground",target) then return false end
                 return invoke(job,target,angle)
             end)
             local now=os.clock()
             job.busy=false
+            if ok and result=="outOfRange" then
+                job.due,job.status=now,"Waiting for melee range"
+                return
+            end
             local accepted=ok and result
             if zone then
                 local hit=a.Config.ProjectileHitData or a.ProjectileHitData or {}
@@ -15673,6 +15712,10 @@ function X.initAutoAim()
         end
         local target,angle=plan(job,now)
         if not target then
+            if card.kind=="Axe" then
+                job.due,job.status=now,"Waiting for melee range"
+                return job.status
+            end
             job.due=now+(card.kind=="Move" and .3 or .05)
             job.status="Waiting for target"
             return job.status
@@ -17351,7 +17394,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.12] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.14] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -17560,7 +17603,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.12] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.14] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
     end
 end
