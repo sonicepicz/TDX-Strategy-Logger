@@ -167,6 +167,9 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.21
+--   Adaptive waits for each recorded placement and upgrade by default.
+--   Early placement and rush upgrades are independent, session-only options.
 -- v12.20  (2026-12-26)
 --   Store setup separately. During READY cast the recorded difficulty immediately,
 --   without consuming any gameplay steps. Accept older wave-synced takes.
@@ -604,7 +607,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.20] starting")
+print("[TDX v12.21] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -3174,7 +3177,7 @@ do
             v.narrow=small
             v.title.TextSize=small and (dark and 16 or 19) or (dark and 19 or 23)
             if v.rec then
-                for _,id in ipairs({"record","pause","stop","save"}) do
+                for _,id in ipairs({"record","pause","stop","save","rush","lead"}) do
                     v.rec.buttons[id].TextSize=small and 10 or 12
                 end
             end
@@ -3203,7 +3206,7 @@ do
 
         end
         if RECORDER.ShowPanel then
-            p=page(v,"recorder",834)
+            p=page(v,"recorder",887)
             local r=summary(v,p,"Match recorder",{"TIME","ACTIONS","RATE"})
             v.rec=r
             local function key(y,i,n,title,id)
@@ -3220,22 +3223,24 @@ do
             key(285,1,2,"Adaptive","sync")
             local pos,size=cell(2,2,285,42)
             r.clock=label(p,"",pos,size,12,c.accent,Enum.Font.Code)
-            r.detail=line(p,"",18,334,36,22,12,c.text,Enum.Font.Code)
-            r.upcoming=line(p,"",18,357,36,22,12,c.text,Enum.Font.Code)
-            r.match=line(p,"",18,380,36,22,12,c.muted,Enum.Font.Code)
-            r.members=line(p,"",18,403,36,40,11,c.muted,Enum.Font.Code)
+            key(336,1,2,"Fast upgrades · Off","rush")
+            key(336,2,2,"Early place · Off","lead")
+            r.detail=line(p,"",18,387,36,22,12,c.text,Enum.Font.Code)
+            r.upcoming=line(p,"",18,410,36,22,12,c.text,Enum.Font.Code)
+            r.match=line(p,"",18,433,36,22,12,c.muted,Enum.Font.Code)
+            r.members=line(p,"",18,456,36,40,11,c.muted,Enum.Font.Code)
             r.members.TextWrapped=true
-            r.progress=line(p,"",18,441,36,21,11,c.accent,Enum.Font.Code)
-            heading(v,p,461,"Recording library")
-            key(482,1,2,"Slot 1","slot")
+            r.progress=line(p,"",18,494,36,21,11,c.accent,Enum.Font.Code)
+            heading(v,p,514,"Recording library")
+            key(535,1,2,"Slot 1","slot")
             key(3,4,4,"Save","save")
-            key(482,2,2,"Load","load")
-            r.file=line(p,"",18,529,36,21,11,c.muted,Enum.Font.Code)
-            r.timeline=heading(v,p,550,"Action timeline")
-            r.rows=rows(v,p,575,4)
-            key(738,1,2,"Previous","prev")
-            key(738,2,2,"Next","next")
-            label(p,"Rate affects preview and legacy takes. Live sync follows the match.",px(18,790),dim(1,-36,0,32),10,c.muted)
+            key(535,2,2,"Load","load")
+            r.file=line(p,"",18,582,36,21,11,c.muted,Enum.Font.Code)
+            r.timeline=heading(v,p,603,"Action timeline")
+            r.rows=rows(v,p,628,4)
+            key(791,1,2,"Previous","prev")
+            key(791,2,2,"Next","next")
+            label(p,"Rate affects preview and legacy takes. Live sync follows the match.",px(18,843),dim(1,-36,0,32),10,c.muted)
         end
         return v
     end
@@ -5654,6 +5659,9 @@ function X.refreshWorkspace(v)
                 {clock(r.time),count,string.format("%gx",r.clock and r.version==2 and (r.state=="playing" or r.state=="recording") and r.clock.rate or r.speed)})
             text(ui.buttons.pause,r.paused and "Resume" or "Pause")
             text(ui.buttons.sync,r.mode)
+            local fixed=r.mode=="Strict" and "Timed" or r.mode=="Fast" and "ASAP"
+            text(ui.buttons.rush,"Fast upgrades · "..(fixed or (r.rushUpgrades and "On" or "Off")))
+            text(ui.buttons.lead,"Early place · "..(fixed or (r.earlyPlace and "On" or "Off")))
             local c0,m=r.clock,r.meta
             local pos=c0 and (c0.phase=="Running" and "W"..c0.wave or c0.phase)
             text(ui.clock,c0 and string.format("%s +%.1fs%s",pos,c0.at,c0.partial and " ~" or "") or "No clock")
@@ -5695,6 +5703,7 @@ function X.refreshWorkspace(v)
                 local ok=idle
                 if id=="pause" then ok=r.state~="idle" and not r.playReady and not r.armed and not r.finishing
                 elseif id=="stop" then ok=r.state~="idle"
+                elseif id=="rush" or id=="lead" then ok=idle and r.mode=="Adaptive" and not r.inFlight
                 elseif id=="prev" then ok=r.page>1
                 elseif id=="next" then ok=r.page<pages
                 elseif id=="speed" then ok=r.state~="recording" and not (r.state=="playing" and r.version==2)
@@ -16007,6 +16016,7 @@ function X.initRecorder()
     -- Integrate each speed interval once, including time spent paused or waiting
     -- on the server. TimeLeft is a notification snapshot, not an elapsed clock.
     R.mode,R.version,R.missed="Adaptive",1,0
+    R.rushUpgrades,R.earlyPlace=false,false
     local stages={WaitingForFirstPlayer=0,MapVoting=1,DifficultyVoting=2,LoadoutSelection=3,
         SeizureWarning=4,Cutscene=5,Running=6,EndScreen=7}
     local function loadout()
@@ -16465,8 +16475,8 @@ function X.initRecorder()
         local line=string.format("W%d +%.1fs · #%d %s%s · %s",c and c.wave or 0,c and c.at or 0,
             idx or R.index,e and R.describe(e) or "Playback",e and e.s and (" T"..e.s) or "",tostring(reason))
         R.lastIssue=line
-        warn("[TDX v12.20] "..line)
-        local msg="[v12.20 slot "..tostring(R.origin or R.slot).."] "..line.."\n"
+        warn("[TDX v12.21] "..line)
+        local msg="[v12.21 slot "..tostring(R.origin or R.slot).."] "..line.."\n"
         R.history=R.history or {}
         table.insert(R.history,msg)
         if #R.history>100 then table.remove(R.history,1) end
@@ -16487,7 +16497,7 @@ function X.initRecorder()
             R.meta.issues=R.meta.issues or {}
             if #R.meta.issues<200 then table.insert(R.meta.issues,issue) end
         end
-        warn(string.format("[TDX v12.20] Record W%d +%.2fs · %s",c.wave or 0,c.at or 0,reason))
+        warn(string.format("[TDX v12.21] Record W%d +%.2fs · %s",c.wave or 0,c.at or 0,reason))
         R.status="Action skipped. "..reason
     end
     function R.stop(note)
@@ -16559,10 +16569,10 @@ function X.initRecorder()
         if c.phase=="Running" and c.rate==0 then R.status="Waiting for match to resume." return "wait" end
         local early=0
         if R.mode=="Adaptive" and e.phase=="Running" and not c.partial and not e.partial then
-            if e.k=="place" then early=math.min(.5,(R.lead or .075)*c.rate) end
+            if R.earlyPlace and e.k=="place" then early=math.min(.5,(R.lead or .075)*c.rate) end
         end
         R.catching=false
-        local rush=R.mode=="Adaptive" and e.k=="upgrade" and e.phase=="Running"
+        local rush=R.rushUpgrades and R.mode=="Adaptive" and e.k=="upgrade" and e.phase=="Running"
         if ahead or (not behind and R.mode~="Fast" and not rush and drift < -early) then
             local where=e.phase=="Running" and ("W"..e.wave) or e.phase
             R.status=R.describe(e).." · "..where..(ahead and string.format(" +%.1fs",e.at) or string.format(" in %.1f game s",-drift))
@@ -17361,7 +17371,7 @@ function X.initRecorder()
                     cost=tw.LevelHandler:GetLevelUpgradeCost(path,qty,tw.BuffHandler:GetDiscount(),
                         API.Game.GetTowerCostMultiplier(tw.Type),tw:GetDynamicPriceScalingData())
                     if not deathFinite(cost) or cost<0 then return "Invalid upgrade price." end
-                    if cost<=available or qty==1 or R.mode~="Adaptive" then break end
+                    if cost<=available or qty==1 or not R.rushUpgrades or R.mode~="Adaptive" then break end
                     qty-=1
                 until false
                 if available>=cost and (not tw.AbilityHandler.CanUpgrade or tw.AbilityHandler:CanUpgrade()) then
@@ -17380,7 +17390,7 @@ function X.initRecorder()
         end
         if not active(epoch) then return end
         R.waitCash=nil
-        local early=R.mode=="Adaptive" and e.k=="upgrade" and R.drift and R.drift<0
+        local early=R.rushUpgrades and R.mode=="Adaptive" and e.k=="upgrade" and R.drift and R.drift<0
         r:FireServer(h,unpack(args))
         local deadline=os.clock()+5
         repeat
@@ -17586,7 +17596,7 @@ function X.initRecorder()
     -- Combine only adjacent, same-path, same-wave levels with a verified price.
     -- If the whole group is unaffordable, dispatch the original first action.
     local function groupUpgrade(e)
-        if e.failed or e.k~="upgrade" or not e.prior then return e,0 end
+        if not R.rushUpgrades or e.failed or e.k~="upgrade" or not e.prior then return e,0 end
         local path,n=e.a[1],e.a[2] or 1
         local extra=0
         while n<5 do
@@ -17839,10 +17849,19 @@ function X.initRecorder()
             R.status=R.paused and "Paused. A sent action may still finish." or "Resumed."
             return
         end
+        if id=="rush" or id=="lead" then
+            if R.state=="idle" and R.mode=="Adaptive" and not R.inFlight then
+                if id=="rush" then R.rushUpgrades=not R.rushUpgrades
+                else R.earlyPlace=not R.earlyPlace end
+                R.status=(R.rushUpgrades and "Upgrade when affordable" or "Timed upgrades")..
+                    " · "..(R.earlyPlace and "Place up to 0.5s early" or "Timed placements")
+            end
+            return
+        end
         if id=="sync" then
             if R.state=="idle" and not R.inFlight then
                 R.mode=({Adaptive="Strict",Strict="Fast",Fast="Adaptive"})[R.mode]
-                R.status=({Adaptive="Auto catch-up · early upgrades · calibrated placement.",Strict="Stop over 1s late or if wave timing is unknown.",
+                R.status=({Adaptive="Auto catch-up · choose timing below.",Strict="Stop over 1s late or if wave timing is unknown.",
                     Fast="Run as soon as the wave and resources allow."})[R.mode]
             end
             return
@@ -18024,7 +18043,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.20] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.21] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -18233,7 +18252,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.20] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.21] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
     end
 end
