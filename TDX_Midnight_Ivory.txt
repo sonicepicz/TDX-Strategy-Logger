@@ -167,6 +167,12 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.15  (2026-12-26)  — Codex
+--   Adaptive catches up automatically. Same-wave upgrades start when affordable.
+--   Placement lead uses observed acknowledgement times, capped at 0.5 game seconds.
+--   v3 saves panel settings separately from manual casts. Test with Preview first.
+--   v1 and v2 files remain readable. Strict and Fast retain their scheduling.
+--
 -- v12.14  (2026-12-26)  — Codex
 --   Explicitly repeat John's Rage Mode on live cooldown without an enemy check.
 --   Show the repeat behavior on the selected ability card.
@@ -581,7 +587,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.14] starting")
+print("[TDX v12.15] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -3202,7 +3208,8 @@ do
             r.match=line(p,"",18,380,36,22,12,c.muted,Enum.Font.Code)
             r.members=line(p,"",18,403,36,40,11,c.muted,Enum.Font.Code)
             r.members.TextWrapped=true
-            heading(v,p,455,"Recording library")
+            r.progress=line(p,"",18,441,36,21,11,c.accent,Enum.Font.Code)
+            heading(v,p,461,"Recording library")
             key(482,1,2,"Slot 1","slot")
             key(3,4,4,"Save","save")
             key(482,2,2,"Load","load")
@@ -5212,6 +5219,8 @@ local function observeTower(tower, now)
 end
 
 local function tickAuto(dt)
+    -- Recorded Auto decisions already have exact purchase events and tower slots.
+    if X.recorder and X.recorder.playPanel then return end
     if not S.auto or S.closing or S.uncertain then return end
     local now, tower = os.clock(), current()
     observeTower(tower, now)
@@ -5277,6 +5286,7 @@ local function applyAutoTarget(tower)
 end
 
 local function tickTargeting()
+    if X.recorder and X.recorder.playPanel then return end
     if not S.targetAuto or S.closing or S.uncertain or S.outstanding then return end
     local tower = current()
     if tower and not S.targeted[tower] and not selectionProblem(tower) then
@@ -5566,7 +5576,7 @@ function X.refreshWorkspace(v)
     if d and v.rebuild then
         local ui=v.rebuild
         local n=#d.queue
-        local held=r and (r.state=="playing" or r.inFlight)
+        local held=r and (r.inFlight or (r.state=="playing" and (not r.playPanel or r.paused)))
         local status=not DEATH_REPLACEMENT.Enabled and "DISABLED" or not d.started and "STOPPED"
             or not d.enabled and "PAUSED" or X.sim.enabled and "SIMULATION" or held and "PLAYBACK HOLD"
             or d.activeJob and "RESTORING" or n>0 and "QUEUED" or "WATCHING"
@@ -5575,7 +5585,7 @@ function X.refreshWorkspace(v)
         if d.confirm and os.clock()>d.untilTime then d.confirm=nil d.status="Confirmation expired. No changes made." end
         local info=d.status
         if d.confirm then info=d.status
-        elseif held and d.started then info="Playback has priority. Rebuild purchases will resume afterwards."
+        elseif held and d.started then info="Waiting for the playback worker to release purchases."
         elseif d.activeJob and d.enabled then info=tostring(d.activeJob.type).."  ·  "..d.status
         elseif d.started and n>0 and d.enabled and d.queue[1].reason then info=d.queue[1].reason end
         paint(ui,status,info,all>0 and d.restored/all or 0,{d.watched,n,d.restored})
@@ -5625,7 +5635,7 @@ function X.refreshWorkspace(v)
             end
             paint(ui,title,r.status,count==0 and 0 or r.index/count,
                 {clock(r.time),count,string.format("%gx",r.clock and r.version==2 and (r.state=="playing" or r.state=="recording") and r.clock.rate or r.speed)})
-            text(ui.buttons.pause,r.late and "Catch up" or r.paused and "Resume" or "Pause")
+            text(ui.buttons.pause,r.paused and "Resume" or "Pause")
             text(ui.buttons.sync,r.mode)
             local c0,m=r.clock,r.meta
             local pos=c0 and (c0.phase=="Running" and "W"..c0.wave or c0.phase)
@@ -5639,6 +5649,15 @@ function X.refreshWorkspace(v)
             text(ui.match,m and (m.map.." · "..m.difficulty.." · "..clock(math.max(m.duration,total))) or "Record before placing your first tower.")
             text(ui.members,m and (m.loadout..(type(m.reason)=="string" and (" · "..m.reason) or "")) or "")
 
+            local countAuto=r.playPanel and X.aim.enabled and #X.aim.cards or 0
+            if idle and m and m.convertedAxe then
+                text(ui.upcoming,"John Axe · live automation on playback")
+            end
+            local msg=string.format("%d levels early · %d auto · %d skipped",r.early or 0,countAuto,r.ignored or 0)
+            if r.waitCash and r.waitCash>0 then msg="Need "..money(r.waitCash).." · "..msg
+            elseif r.catching then msg="Catching up · "..msg end
+            text(ui.progress,msg)
+            if r.lastIssue then text(ui.members,r.lastIssue) end
             text(ui.buttons.save,confirm and r.confirm=="save" and "Replace" or "Save "..r.slot)
             set(ui.buttons.save,"TextColor3",r.dirty and c.green or c.accent)
             text(ui.buttons.slot,"Slot "..r.slot)
@@ -12435,7 +12454,8 @@ end
 
 local function deathBusy()
     if S.closing or S.faulted or not S.alive or X.boot.active then return true end
-    if X.recorder and (X.recorder.state=="playing" or X.recorder.inFlight) then return true end
+    local r=X.recorder
+    if r and (r.inFlight or (r.state=="playing" and (not r.playPanel or r.paused or not r.checked))) then return true end
     if S.job or S.uncertain or S.outstanding then return true end
     if X.placement.queue then return true end
     if X.targeting.job or X.targeting.uncertain then return true end
@@ -12492,6 +12512,8 @@ local function deathEnqueue(tower, record)
     record.at=os.clock()
     record.generation=X.death.generation
     record.queued = true
+    local r=X.recorder
+    if r and r.state=="recording" then record.recSlot=r.slotOf[tower.Hash] end
     record.original = tower
     record.nextAttempt = 0
     table.insert(X.death.queue, record)
@@ -12528,7 +12550,8 @@ function X.checkSales()
     local d=X.death
     local r=X.recorder
     if not d.sell or d.confirm or d.activeJob or deathBusy()
-        or (r and r.state~="idle") or S.auto or S.targetAuto then
+        or (r and r.state~="idle" and r.state~="recording" and not r.playPanel)
+        or ((S.auto or S.targetAuto) and not (r and r.playPanel)) then
         table.clear(d.candidates)
         return false
     end
@@ -12607,6 +12630,10 @@ function X.deathObserve()
 end
 
 local function deathBindReplacement(record, tower)
+    local r=X.recorder
+    if r and r.playPanel and record.original then
+        for slot,h in pairs(r.live) do if h==record.original.Hash then r.live[slot]=tower.Hash end end
+    end
     local entry = X.death.tracked[tower]
     local targets = {record.targets[1], record.targets[2]}
     if not entry then
@@ -12972,7 +12999,7 @@ function X.deathCommand(cmd)
             d.match,d.wave,d.elapsed=match,match.WaveNumber,0
         end
         d.sell,d.confirm=true,nil
-        deathMsg("Auto-sell on. Suspended during recording, playback and other jobs.")
+        deathMsg("Auto-sell on. Pauses during conflicting purchases.")
         return
     end
     if not DEATH_REPLACEMENT.Enabled then deathMsg("Disabled in settings.") return end
@@ -14250,7 +14277,10 @@ dispatch = function(command, argument)
                 warn("[TDX] Recorder command: "..tostring(why))
                 recorder.stop("Action unavailable. Current take retained.")
             end
-        elseif command=="death" then X.deathCommand(argument) end
+        elseif command=="death" then
+            if recorder and recorder.playPanel then recorder.status="Playback owns Rebuild settings."
+            else X.deathCommand(argument) end
+        end
         for _,v in pairs(views) do X.refreshWorkspace(v) end
         return
     end
@@ -14793,7 +14823,8 @@ function X.initAutoAim()
         local r=X.recorder
         return S.alive and not S.closing and not S.faulted and not INTRO_ONLY and not X.sim.enabled
             and not (X.boot and X.boot.active)
-            and not (r and (r.inFlight or r.state=="playing" or r.state=="preview" or r.paused))
+            and not (r and (r.paused or r.state=="preview" or
+                ((r.inFlight or r.state=="playing") and not (A.playback and r.playPanel and r.state=="playing" and r.checked))))
     end
     local families={SuperEncore="Encore",MedicGodModeLevel1="Uber",MedicGodModeLevel2="Uber",
         KritzLevel1="Kritz",KritzLevel2="Kritz",CombatDroneSpotter1="Spotter",CombatDroneSpotter2="Spotter",
@@ -14834,6 +14865,16 @@ function X.initAutoAim()
         if family=="C7 Drone" or family=="Place Bounty" or family=="Uber" or family=="Kritz" then label=family end
         return label,level
     end
+    function A.configure(card)
+        local c=A.desired and A.desired[card.id]
+        if not c or card.selected then return end
+        card.selected,card.priority,card.picker=true,c.priority,false
+        if card.once~=c.once then card.applied=nil end
+        for _,k in ipairs({"any","mine","expensive","immediate","once","paid"}) do card[k]=c[k]==true end
+        card.targets={}
+        for _,t in ipairs(c.targets) do card.targets[t]=true end
+        table.insert(A.cards,card)
+    end
     local function register(t,a)
         local k=kindOf(a)
         if not k or not a.Name then return end
@@ -14857,6 +14898,7 @@ function X.initAutoAim()
             card.cost=config.Cost
             card.paid=false
         end
+        A.configure(card)
         return card
     end
     local function observe(card,a)
@@ -14954,6 +14996,7 @@ function X.initAutoAim()
     end
     function A.command(arg)
         local card,op,value=arg.card,arg.op,arg.value
+        if A.playback and op~="open" and op~="locked" then A.note="Playback owns ability settings." return end
         A.nextScan=0
         A.note=nil
         if op=="open" then A.open=not A.open
@@ -15007,6 +15050,7 @@ function X.initAutoAim()
                 table.clear(card.targets)
             end
         end
+        if op~="open" and op~="locked" and X.recorder and X.recorder.panelChanged then X.recorder.panelChanged(true) end
     end
     local function candidate(enemy,ctx)
         if (enemy.PVPTeamIndex or 1)~=ctx.team or not enemy:Alive() or enemy.Untargetable or enemy.InStasis
@@ -15635,7 +15679,16 @@ function X.initAutoAim()
                     or affected(target,a,card)) then return false end
                 if card.kind=="Axe" and not inAxeRange(job) then return "outOfRange" end
                 if zone and not X.checkAbilityPoint(job.tw,a,"ground",target) then return false end
-                return invoke(job,target,angle)
+                local r=X.recorder
+                if not r or r.state~="recording" or not r.meta then return invoke(job,target,angle) end
+                local thread=coroutine.running()
+                local tags=r.autoThreads
+                r.autoSources[job.a]=os.clock()
+                tags[thread]=true
+                local ok,result=pcall(invoke,job,target,angle)
+                tags[thread]=nil
+                if not ok then error(result) end
+                return result
             end)
             local now=os.clock()
             job.busy=false
@@ -15981,7 +16034,6 @@ function X.initRecorder()
                 R.skipOpen,R.voting,R.voteReady,R.speedReady=nil,nil,nil,nil
             end
             c.phase,c.wave=phase,wave
-            R.approved=nil
         end
         if packet and not c.anchored and (packet.WaveJustStarted or packet.FromRewind) and deathFinite(packet.ServerTime) then
             local lag=math.max(0,now-packet.ServerTime)*rate
@@ -16101,10 +16153,125 @@ function X.initRecorder()
         end
         return n==1
     end
+    -- A separate settings timeline can advance during a purchase or a cooldown.
+    local flags={"any","mine","expensive","immediate","once","paid"}
+    local function validControls(list)
+        if list==nil then return true end
+        if type(list)~="table" or #list>4096 then return false end
+        local last=0
+        for _,v in ipairs(list) do
+            if type(v)~="table" or not stages[v.phase] or not deathFinite(v.wave) or v.wave<0
+                or not deathFinite(v.at) or v.at<0 or not deathFinite(v.t) or v.t<last
+                or type(v.cards)~="table" or #v.cards>128 then return false end
+            last=v.t
+            for _,key in ipairs({"run","auto","sell","rebuild","enabled"}) do
+                if v[key]~=nil and type(v[key])~="boolean" then return false end
+            end
+            if v.path and (not deathFinite(v.path) or v.path%1~=0 or v.path<1 or v.path>4) then return false end
+            if v.reserve and (not deathFinite(v.reserve) or v.reserve<0) then return false end
+            if v.target and not table.find(X.AUTO_TARGET_MODES or {},v.target) then return false end
+            local seen={}
+            for _,c in ipairs(v.cards) do
+                if type(c)~="table" or type(c.id)~="string" or #c.id>200 or seen[c.id] or
+                    type(c.targets)~="table" or #c.targets>200 or not deathFinite(c.priority)
+                    or c.priority%1~=0 or c.priority<1 or c.priority>6 then return false end
+                seen[c.id]=true
+                for _,k in ipairs(flags) do if c[k]~=nil and type(c[k])~="boolean" then return false end end
+                for _,t in ipairs(c.targets) do if type(t)~="string" or #t>128 then return false end end
+            end
+        end
+        return true
+    end
+    local function snapshot()
+        local A,d=X.aim,X.death
+        local v={run=A.enabled==true,cards={},auto=S.auto==true,path=S.path,target=S.targetAuto and S.targetMode or nil,
+            sell=d.sell==true,rebuild=d.started==true,enabled=d.enabled==true,reserve=d.reserve or 0}
+        for _,card in ipairs(A.cards) do
+            local c={id=card.id,priority=card.priority,targets={}}
+            for _,k in ipairs(flags) do c[k]=card[k]==true end
+            for t,on in pairs(card.targets) do if on then table.insert(c.targets,t) end end
+            table.sort(c.targets)
+            table.insert(v.cards,c)
+        end
+        return v
+    end
+    function R.panelChanged(force)
+        if R.state~="recording" or not R.meta or R.paused then return end
+        local d=X.death
+        local token=table.concat({tostring(S.auto),tostring(S.path),tostring(S.targetAuto),tostring(S.targetMode),
+            tostring(d.sell),tostring(d.started),tostring(d.enabled),tostring(d.reserve),tostring(X.aim.enabled)},"|")
+        if not force and token==R.token then return end
+        R.token=token
+        local c=updateClock()
+        if not c then return end
+        local v=snapshot()
+        if not R.meta.controls and not (v.auto or v.target or v.run or v.sell or v.rebuild or #v.cards>0) then return end
+        R.meta.controls=R.meta.controls or {}
+        v.phase,v.wave,v.at,v.t=c.phase,c.wave,c.at,R.time
+        table.insert(R.meta.controls,v)
+        R.dirty=true
+    end
+    local function restore(v)
+        local A,d=X.aim,X.death
+        if v.run~=true then A.disable() end
+        A.desired={}
+        for _,item in ipairs(v.cards) do A.desired[item.id]=item end
+        A.cards={}
+        for _,card in ipairs(A.list) do
+            if not A.desired[card.id] then card.applied=nil end
+            card.selected=false
+            A.configure(card)
+        end
+        A.enabled=v.run==true and #v.cards>0
+        A.nextScan=0
+        S.auto=v.auto==true
+        if v.path then S.path=v.path end
+        if v.target~=(S.targetAuto and S.targetMode or nil) then
+            S.targetAuto=v.target~=nil
+            S.targetMode=v.target or S.targetMode
+            table.clear(S.targeted)
+            table.clear(S.targetBaseline)
+            for _,t in pairs(towerList() or {}) do S.targetBaseline[t]=true end
+            S.targetScanAt=0
+        end
+        if v.rebuild and not d.started then X.deathStart()
+        elseif not v.rebuild and d.started then X.deathCleanup(true) end
+        d.enabled=d.started and v.enabled==true or false
+        d.reserve=v.reserve or 0
+        d.sell=v.sell==true and API.SellTower~=nil
+        if d.sell then d.match=R.clock.game d.confirmMatch=d.match end
+        R.liveSettings=v
+    end
+    local function panelTick(c)
+        if not R.playPanel or not c or R.paused or R.state~="playing" then return end
+        local list=R.meta.controls
+        local v
+        while list[R.controlIndex] do
+            local step=list[R.controlIndex]
+            local delta=stages[c.phase]-stages[step.phase]
+            if delta<0 or (delta==0 and (c.wave<step.wave or (c.wave==step.wave and c.at<step.at))) then break end
+            v=step
+            R.controlIndex+=1
+        end
+        if v then restore(v) end
+    end
+    local function endPanel()
+        if not R.playPanel then return end
+        R.playPanel,R.liveSettings=false,nil
+        S.auto,S.targetAuto=false,false
+        S.path,S.targetMode=R.savedPath,R.savedMode
+        X.aim.disable()
+        X.initAutoAim()
+        if X.death.started or X.death.sell then X.deathCleanup() end
+        X.death.reserve=R.savedReserve
+    end
     local function validate(events,v,meta)
         if v==2 then
             if type(meta)~="table" or not deathFinite(meta.missed) or meta.missed<0 or
                 not deathFinite(meta.duration) or meta.duration<0 or meta.duration>86400 then return false,"Invalid take details." end
+            if (meta.endWave~=nil or meta.endAt~=nil) and (not deathFinite(meta.endWave) or not deathFinite(meta.endAt)
+                or meta.endWave<0 or meta.endAt<0 or meta.endAt>86400) then return false,"Invalid end time." end
+            if not validControls(meta.controls) then return false,"Invalid automation settings." end
             for _,name in ipairs({"map","difficulty","loadout"}) do
                 if type(meta[name])~="string" or #meta[name]>2048 then return false,"Invalid match details." end
             end
@@ -16245,6 +16412,7 @@ function X.initRecorder()
         else return "Direct input unavailable." end
     end
     function R.stop(note)
+        endPanel()
         if R.state=="recording" then
             if R.meta then
                 R.missed+=#R.pending
@@ -16252,11 +16420,14 @@ function X.initRecorder()
                 R.meta.missed=R.missed
                 R.meta.limited=R.meta.limited or R.readIssue~=nil
                 R.meta.duration=R.time
+                if R.meta.controls and R.clock and R.clock.phase=="Running" then
+                    R.meta.endWave,R.meta.endAt=R.clock.wave,R.clock.at
+                end
             end
             R.detach()
         end
         R.release()
-        R.late,R.approved,R.drift,R.held=nil,nil,nil,nil
+        R.drift,R.held,R.waitCash,R.catching=nil,nil,nil,false
         if R.controlled then
             local tw=R.controlled
             R.controlled=nil
@@ -16299,7 +16470,13 @@ function X.initRecorder()
         local drift=c.at-e.at
         R.drift=not behind and not ahead and drift or nil
         if c.phase=="Running" and c.rate==0 then R.status="Waiting for match to resume." return "wait" end
-        if ahead or (not behind and R.mode~="Fast" and drift<0) then
+        local early=0
+        if R.mode=="Adaptive" and e.phase=="Running" and not c.partial and not e.partial then
+            if e.k=="place" then early=math.min(.5,(R.lead or .075)*c.rate) end
+        end
+        R.catching=false
+        local rush=R.mode=="Adaptive" and e.k=="upgrade" and e.phase=="Running"
+        if ahead or (not behind and R.mode~="Fast" and not rush and drift < -early) then
             R.status="Waiting for "..(e.phase=="Running" and ("W"..e.wave) or e.phase)..string.format(" +%.2fs",e.at)
             return "wait"
         end
@@ -16309,13 +16486,7 @@ function X.initRecorder()
             return "stop"
         end
         if R.mode=="Adaptive" then
-            if (behind or drift>5 or unsure) and not R.approved then
-                R.late,R.paused=true,true
-                R.release()
-                R.status=(unsure and "Wave start unknown" or "Playback behind")..". Catch up or Stop."
-                return "wait"
-            end
-            if not behind and drift<=.25 and not unsure then R.approved=nil end
+            R.catching=behind or drift>1
         end
         if behind and votes[e.k] then return "skip" end
         if e.k=="skip" or e.k=="speedVote" then
@@ -16323,7 +16494,7 @@ function X.initRecorder()
             if e.k=="speedVote" then open=R.voting end
             if open==false then
                 if R.mode=="Strict" and drift>=1 then R.stop("Strict stopped. Vote closed.") return "stop" end
-                if R.approved or drift>1 then return "skip" end
+                if drift>1 then return "skip" end
                 R.status="Waiting for vote."
                 return "wait"
             end
@@ -16382,7 +16553,7 @@ function X.initRecorder()
                 end
             end
             if found then return found end
-            task.wait(.1)
+            task.wait(.01)
         until os.clock()>=deadline
         return nil
     end
@@ -16429,6 +16600,14 @@ function X.initRecorder()
         if entry.pending then
             local args=placementArgs(tw)
             if not args then return false end
+            local job=X.death.activeJob
+            if job and job.recSlot and tw.Type==job.type and (dec(args[3])-job.position).Magnitude<=.3 then
+                R.slotOf[h]=job.recSlot
+                entry.pending=false
+                entry.a,entry.b=deathLevels(tw)
+                entry.q=tw.QueryTypeIndex
+                return true
+            end
             R.slotCount+=1
             slot=R.slotCount
             R.slotOf[h]=slot
@@ -16441,6 +16620,11 @@ function X.initRecorder()
         local a,b=deathLevels(tw)
         if not deathFinite(a) or not deathFinite(b) then return false end
         if not baseline and R.state=="recording" then
+            local job=X.death.activeJob
+            if job and job.bound==tw and job.recSlot==slot then
+                entry.a,entry.b,entry.q=a,b,q
+                return true
+            end
             local function upgraded(path,n)
                 while n>0 do
                     local snap,count=consume("upgrade",h,{path,n})
@@ -16521,7 +16705,11 @@ function X.initRecorder()
     end
     local function missCast(reason)
         R.missed+=1
-        if R.meta then R.meta.reason=reason end
+        if R.meta then
+            R.meta.reason=reason
+            R.meta.issues=R.meta.issues or {}
+            if #R.meta.issues<200 then table.insert(R.meta.issues,{reason=reason,t=R.time,wave=R.clock and R.clock.wave}) end
+        end
         R.status="Action skipped. "..reason
     end
     local function recordCast(pair,request)
@@ -16539,9 +16727,12 @@ function X.initRecorder()
             return
         end
         request=request or (R.requests[h] and R.requests[h][a.Index])
+        if R.meta and R.autoSources[a] and os.clock()-R.autoSources[a]<5
+            and (not request or request.at<R.autoSources[a]) then return end
         if request and request.args[2]==a.Index and os.clock()-request.at<5 then
             if request.done then return end
             request.done=true
+            if request.automated then return end
         else request=nil end
         local slot=R.slotOf[h]
         if not slot then return missCast("Record before placing the tower.") end
@@ -16614,13 +16805,17 @@ function X.initRecorder()
         R.source="Towers only"
     end
 
-    local function playCast(e,epoch,tw,args)
+    local function playCast(e,epoch,tw,args,background)
         local remaining=R.version==2 and 15 or 5
         local budgetSet=false
         local title=e.abilityName or "Ability"
         while active(epoch) do
             if not R.paused then
-                if not ready(e,epoch) then return end
+                if background then
+                    local c=R.clock
+                    if not c or c.wave>e.wave or c.phase~=e.phase then return "Cast window expired." end
+                    if c.rate==0 then task.wait(.05) continue end
+                elseif not ready(e,epoch) then return end
                 if API.Towers.GetTower(tw.Hash)~=tw or not tw.OwnedByLocalPlayer or not tw:Alive()
                     or tw:IsConverted() then return "Ability tower unavailable." end
                 local handler=tw.AbilityHandler
@@ -16691,7 +16886,7 @@ function X.initRecorder()
                     end
                 end
                 if remaining<=0 then return title.." unavailable. Playback stopped." end
-                R.status="Waiting for "..title.." · "..math.ceil(remaining).."s left"
+                if not background then R.status="Waiting for "..title.." · "..math.ceil(remaining).."s left" end
             end
             local dt=task.wait(.1)
             if not R.paused then remaining-=dt end
@@ -16774,7 +16969,14 @@ function X.initRecorder()
         local first=1
         if HASHFIRST[kind] then
             e.s=R.slotOf[args[1]]
-            if not e.s then return missCast("Source tower is outside this take.") end
+            if not e.s then
+                local t=API.Towers.GetTower(args[1])
+                if t and t.OwnedByLocalPlayer and not R.observed[args[1]] then
+                    observe(t,args[1],false)
+                    e.s=R.slotOf[args[1]]
+                end
+                if not e.s then return missCast(kind.." · "..(t and tostring(t.Type) or "missing tower").." outside take.") end
+            end
             first=2
             if kind=="target" then
                 local obs=R.observed[args[1]]
@@ -16831,6 +17033,14 @@ function X.initRecorder()
             local request
             pcall(sample,false)
             if not recording() then return original(self,...) end
+            local d=X.death
+            local job=d.activeJob
+            if kind=="sell" and d.sales then
+                local source=API.Towers.GetTower(args[1])
+                if source and d.sales[source] then return original(self,...) end
+            end
+            if job and job.recSlot and ((kind=="place" and job.type==args[2] and args[3]==job.position)
+                or (kind=="upgrade" and job.bound and args[1]==job.bound.Hash)) then return original(self,...) end
             local snap
             if R.version==2 then
                 local ok,value=pcall(stamp)
@@ -16850,8 +17060,10 @@ function X.initRecorder()
                 end
                 return table.unpack(result,1,result.n)
             end
+            local automated=R.autoThreads[coroutine.running()]
+            if automated and (kind=="rotate" or kind=="retarget") then return original(self,...) end
             if kind=="ability" then
-                request={args=args,at=os.clock(),snap=snap}
+                request={args=args,at=os.clock(),snap=snap,automated=automated}
                 R.requests[args[1]]=R.requests[args[1]] or {}
                 R.requests[args[1]][args[2]]=request
             end
@@ -17002,7 +17214,7 @@ function X.initRecorder()
     local function purchase(e,epoch,tw,r,args)
         local h=tw.Hash
         local path,count=args[1],args[2] or 1
-        local expected
+        local expected,remainingLevels=nil,0
         if e.k=="upgrade" then
             local remaining=RECORDER.PlaceRetrySeconds
             while active(epoch) do
@@ -17010,17 +17222,32 @@ function X.initRecorder()
                 if API.Towers.GetTower(h)~=tw or not tw:Alive() or tw:IsConverted() then return "Upgrade tower unavailable." end
                 local x,y=deathLevels(tw)
                 if e.prior and (path==1 and x or y)~=e.prior then return "Tower levels changed. No purchase sent." end
-                expected=(path==1 and x or y)+count
-                local cost=tw.LevelHandler:GetLevelUpgradeCost(path,count,tw.BuffHandler:GetDiscount(),
-                    API.Game.GetTowerCostMultiplier(tw.Type),tw:GetDynamicPriceScalingData())
-                if not deathFinite(cost) or cost<0 then return "Invalid upgrade price." end
-                if deathCash()>=cost and (not tw.AbilityHandler.CanUpgrade or tw.AbilityHandler:CanUpgrade()) then break end
+                local available=deathCash()
+                local qty,cost=count,nil
+                repeat
+                    cost=tw.LevelHandler:GetLevelUpgradeCost(path,qty,tw.BuffHandler:GetDiscount(),
+                        API.Game.GetTowerCostMultiplier(tw.Type),tw:GetDynamicPriceScalingData())
+                    if not deathFinite(cost) or cost<0 then return "Invalid upgrade price." end
+                    if cost<=available or qty==1 or R.mode~="Adaptive" then break end
+                    qty-=1
+                until false
+                if available>=cost and (not tw.AbilityHandler.CanUpgrade or tw.AbilityHandler:CanUpgrade()) then
+                    remainingLevels=count-qty
+                    count=qty
+                    args[2]=qty
+                    expected=(path==1 and x or y)+qty
+                    break
+                end
                 if remaining<=0 then return "Upgrade wait expired." end
-                R.status="Waiting to upgrade · "..money(cost)
-                remaining-=task.wait(.1)
+                R.waitCash=math.max(0,cost-deathCash())
+                R.status=R.waitCash>0 and ("Upgrade · need "..money(R.waitCash).." more") or "Waiting for tower to allow upgrades."
+                local waited=task.wait(.025)
+                if not R.drift or R.drift>=0 then remaining-=waited end
             end
         end
         if not active(epoch) then return end
+        R.waitCash=nil
+        local early=R.mode=="Adaptive" and e.k=="upgrade" and R.drift and R.drift<0
         r:FireServer(h,unpack(args))
         local deadline=os.clock()+5
         repeat
@@ -17031,14 +17258,48 @@ function X.initRecorder()
             elseif current~=tw or not tw:Alive() then return "Tower lost during upgrade."
             else
                 local level=tw.LevelHandler:GetLevelOnPath(path)
-                if level==expected then return end
+                if level==expected then
+                    if early then R.early+=count end
+                    if remainingLevels>0 then
+                        local rest=table.clone(e)
+                        rest.prior=expected
+                        rest.a={path,remainingLevels}
+                        return purchase(rest,epoch,tw,r,{path,remainingLevels})
+                    end
+                    return
+                end
                 if level>expected then return "Unexpected upgrade level." end
             end
-            task.wait(.04)
+            task.wait(.01)
         until os.clock()>=deadline
         return R.describe(e).." unconfirmed. No retry."
     end
+    local function asyncCast(e,epoch,tw,args)
+        local key=tostring(e.s).."/"..e.abilityName
+        local previous=R.castJobs[key]
+        local token={}
+        R.castJobs[key]=token
+        R.castCount+=1
+        task.spawn(function()
+            local ok,why=pcall(function()
+                while active(epoch) and previous and not previous.done do task.wait(.025) end
+                if not active(epoch) then return end
+                return playCast(e,epoch,tw,args,true)
+            end)
+            token.done=true
+            if not active(epoch) then return end
+            if R.castJobs[key]==token then R.castJobs[key]=nil end
+            R.castCount-=1
+            if not ok or why then
+                R.ignored+=1
+                R.lastIssue=e.abilityName.." · "..tostring(why)
+                warn("[TDX] "..R.lastIssue)
+            end
+        end)
+    end
     local function runStep(e,epoch)
+        if not active(epoch) then return "Cancelled." end
+        while active(epoch) and X.death.activeJob and R.playPanel do task.wait(.025) end
         if not active(epoch) then return "Cancelled." end
         if e.failed then R.ignored+=1 return end
         if not ready(e,epoch) then return end
@@ -17058,22 +17319,31 @@ function X.initRecorder()
                     if not deathFinite(cost) or cost<0 then return "Invalid placement price." end
                     if deathCash()>=cost then break end
                     if remaining<=0 then return "Cash wait expired. Playback stopped." end
-                    R.status="Waiting for "..money(cost).." · "..args[2]
+                    R.waitCash=math.max(0,cost-deathCash())
+                    R.status="Placement · need "..money(R.waitCash).." more"
                 end
-                local waited=task.wait(.2)
+                local waited=task.wait(.035)
                 if not R.paused then remaining-=waited end
             end
             if not active(epoch) then return "Cancelled." end
             if not ready(e,epoch) then return end
             local before=hashSet()
+            R.waitCash=nil
+            local sent=os.clock()
             args[1]=workspace:GetServerTimeNow()
             if not r:InvokeServer(unpack(args,1,5)) then return "Placement declined. Playback stopped." end
             local h=findNewHash(before,epoch,args[2],args[3])
             if not h then return "Placement unconfirmed. No retry." end
             if active(epoch) then
                 R.live[e.s]=h
+                local estimate=math.clamp((os.clock()-sent)*.65,.025,.32)
+                R.lead=(R.lead or estimate)*.7+estimate*.3
+                if R.playPanel and S.targetAuto then
+                    local placed=API.Towers.GetTower(h)
+                    if placed and not S.targeted[placed] then applyAutoTarget(placed) end
+                end
                 local t=API.Towers.GetTower(h)
-                if R.version==2 and e.initialQ and t and t.QueryTypeIndex~=e.initialQ then
+                if R.version==2 and not (R.playPanel and S.targetAuto) and e.initialQ and t and t.QueryTypeIndex~=e.initialQ then
                     return setPriority(t,e.initialQ)
                 end
             end
@@ -17082,7 +17352,12 @@ function X.initRecorder()
         if GLOBAL[e.k] then return playGlobal(e,r,args,epoch) end
         local h=R.live[e.s]
         local tw=h and towerByHash(h)
-        if not tw or not tw.OwnedByLocalPlayer or not tw:Alive() then return "Tower unavailable. Playback stopped." end
+        if not tw or not tw.OwnedByLocalPlayer or not tw:Alive() then
+            if e.k=="ability" and R.version==2 and R.mode=="Adaptive" then
+                R.ignored+=1 R.lastIssue="Ability tower #"..e.s.." unavailable." return
+            end
+            return "Tower unavailable. Playback stopped."
+        end
         if e.k=="control" then
             if args[1] then
                 if not tw.DirectControlHandler or not API.Direct.exit or API.Input.GetState()~="Normal" then
@@ -17144,7 +17419,13 @@ function X.initRecorder()
                 return
             end
         end
-        if e.k=="ability" then return playCast(e,epoch,tw,args) end
+        if e.k=="ability" then
+            local a=tw.AbilityHandler and e.abilityName and tw.AbilityHandler:GetAbility(e.abilityName)
+            if R.version==2 and R.mode=="Adaptive" and a and (a:GetCost() or 0)==0 and e.mode~="relocate" then
+                return asyncCast(e,epoch,tw,args)
+            end
+            return playCast(e,epoch,tw,args)
+        end
         if e.k=="target" then
             tw.QueryTypeIndex=e.q
             if type(tw._QueryTypeChanged)=="function" then tw:_QueryTypeChanged()
@@ -17157,6 +17438,48 @@ function X.initRecorder()
             if result==false or (R.version==2 and not result) then return "Action declined. Playback stopped." end
         end
     end
+    -- Combine only adjacent, same-path, same-wave levels with a verified price.
+    -- If the whole group is unaffordable, dispatch the original first action.
+    local function groupUpgrade(e)
+        if e.failed or e.k~="upgrade" or not e.prior then return e,0 end
+        local path,n=e.a[1],e.a[2] or 1
+        local extra=0
+        while n<5 do
+            local v=R.events[R.index+extra+1]
+            if not v or v.failed or v.k~="upgrade" or v.s~=e.s or v.wave~=e.wave or v.phase~=e.phase
+                or v.a[1]~=path or v.prior~=e.prior+n or e.prior+n+(v.a[2] or 1)>5 then break end
+            n+=v.a[2] or 1
+            extra+=1
+        end
+        if extra==0 then return e,0 end
+        local t=API.Towers.GetTower(R.live[e.s])
+        if not t then return e,0 end
+        local ok,cost=pcall(function()
+            return t.LevelHandler:GetLevelUpgradeCost(path,n,t.BuffHandler:GetDiscount(),
+                API.Game.GetTowerCostMultiplier(t.Type),t:GetDynamicPriceScalingData())
+        end)
+        if not ok or not deathFinite(cost) or cost<0 or deathCash()<cost then return e,0 end
+        local grouped=table.clone(e)
+        grouped.a={path,n}
+        return grouped,extra
+    end
+    local function dispatchBatch(e,epoch)
+        if R.version~=2 or R.mode~="Adaptive" then return runStep(e,epoch) end
+        for n=1,8 do
+            if not active(epoch) then return end
+            if R.catching then R.recovered+=1 end
+            local action,extra=groupUpgrade(e)
+            local why=runStep(action,epoch)
+            if why or not active(epoch) then return why end
+            R.index+=extra
+            R.page=math.ceil(R.index/4)
+            local v=R.events[R.index+1]
+            if n==8 or R.paused or not v or v.k~="upgrade" or gate(v)~="ready" then return end
+            R.index+=1
+            e=v
+            R.status=R.describe(e).." · tower "..e.s
+        end
+    end
     function R.tick(dt)
         if not S.alive then return end
         local c=updateClock()
@@ -17164,11 +17487,20 @@ function X.initRecorder()
         if S.closing or S.faulted or (X.sim.enabled and R.state~="preview") then R.stop("Session interrupted.") return end
         local synced=R.version==2 and R.state=="playing"
         if synced then
+            if not c then R.stop("Match clock lost.") return end
+            if c.phase=="EndScreen" then R.stop("Match ended.") return end
+            if R.playPanel and c.phase=="Running" and not R.checked then
+                local mismatch=R.mismatch()
+                if mismatch then R.stop(mismatch) return end
+                R.checked=true
+            end
+            panelTick(c)
             R.time+=dt
             if R.inFlight and R.events[R.index] and c then R.drift=c.at-R.events[R.index].at end
         end
         if R.paused or R.inFlight then return end
         if R.state=="recording" then
+            R.panelChanged()
             if R.time+dt>=86400 then R.stop("Maximum duration reached.") return end
             R.time+=dt
             R.poll+=dt
@@ -17188,6 +17520,13 @@ function X.initRecorder()
         if not synced then R.time+=dt*R.speed end
         local e=R.events[R.index+1]
         if not e then
+            if synced and R.castCount>0 then R.status="Finishing manual abilities." return end
+            if synced and R.playPanel and R.controlIndex<=#R.meta.controls then R.status="Waiting for panel change." return end
+            if synced and R.playPanel and R.meta.endWave and c.phase=="Running" and
+                (c.wave<R.meta.endWave or (c.wave==R.meta.endWave and c.at<R.meta.endAt)) then
+                R.status="Actions complete · automation still running"
+                return
+            end
             R.time=R.meta and R.meta.duration or R.events[#R.events].t
             R.stop((R.state=="preview" and "Preview" or "Playback").." complete · "..R.ignored.." skipped"..(R.unverified>0 and " · "..R.unverified.." unverified" or ""))
             return
@@ -17209,7 +17548,7 @@ function X.initRecorder()
         local epoch=R.epoch
         R.inFlight=true
         task.spawn(function()
-            local ok,why=pcall(runStep,e,epoch)
+            local ok,why=pcall(dispatchBatch,e,epoch)
             R.inFlight=false
             if epoch~=R.epoch then return end
             if not ok then
@@ -17244,12 +17583,12 @@ function X.initRecorder()
             end
             if R.state=="recording" and not sample(R.paused) then return end
             R.aim,R.aimSource=nil,nil
-            if R.late then R.approved,R.late=true,nil end
             R.paused=not R.paused
             if R.paused then
                 R.release()
                 if R.state=="recording" and R.meta then R.meta.limited=true end
             end
+            if not R.paused and R.state=="recording" then R.panelChanged(true) end
             if not R.paused and R.held and R.controlled and R.controlled:DirectControlIsActive() then
                 local held=R.held
                 R.held=nil
@@ -17264,7 +17603,7 @@ function X.initRecorder()
         if id=="sync" then
             if R.state=="idle" and not R.inFlight then
                 R.mode=({Adaptive="Strict",Strict="Fast",Fast="Adaptive"})[R.mode]
-                R.status=({Adaptive="Catch up to 5s late, then ask.",Strict="Stop over 1s late or if wave timing is unknown.",
+                R.status=({Adaptive="Auto catch-up · early upgrades · calibrated placement.",Strict="Stop over 1s late or if wave timing is unknown.",
                     Fast="Run as soon as the wave and resources allow."})[R.mode]
             end
             return
@@ -17297,8 +17636,10 @@ function X.initRecorder()
             local c=updateClock()
             if not c and API.Game.GetCurrentGame then R.status="Waiting for match clock." return end
             R.epoch+=1
+            R.early,R.lastIssue=0,nil
             R.readIssue,R.missed=nil,0
             R.serial,R.pending,R.unverified,R.awaiting=0,{},0,{}
+            R.autoThreads,R.autoSources,R.token={},{},nil
             R.events,R.observed,R.slotOf={},{},{}
             R.version=c and 2 or 1
             R.meta=c and {map=tostring(c.game.MapName or ""),difficulty=tostring(c.game.Difficulty or ""),
@@ -17308,6 +17649,7 @@ function X.initRecorder()
             sample(true,towers)
             R.state="recording"
             attach()
+            R.panelChanged(true)
             R.status=c and c.partial and "Wave start unknown. Timing syncs on the next wave." or "Recording new towers and match actions."
             if R.gameSpeed and R.gameSpeed~=1 and solo() then push({k="speed",a={R.gameSpeed}}) end
             X.event("Recorder",R.status)
@@ -17322,12 +17664,20 @@ function X.initRecorder()
                 return HttpService:JSONDecode(raw)
             end)
             R.io=false
-            if not ok or type(data)~="table" or (data.v~=1 and data.v~=2) then R.status="Missing or invalid recording. Current take kept." return end
+            if not ok or type(data)~="table" or (data.v~=1 and data.v~=2 and data.v~=3) then R.status="Missing or invalid recording. Current take kept." return end
             if data.place~=game.PlaceId then R.status="Different place. Current take kept." return end
-            local valid,why=validate(data.events,data.v,data.meta)
+            local format=data.v
+            if data.v==3 then
+                if type(data.meta)~="table" or type(data.meta.controls)~="table" then R.status="Missing automation timeline." return end
+                format=2
+            elseif type(data.meta)=="table" and data.meta.controls then
+                R.status="Unexpected automation in legacy take." return
+            end
+            local valid,why=validate(data.events,format,data.meta)
             if not valid then R.status=why return end
             R.events,R.index,R.time,R.page,R.ignored,R.dirty,R.origin=data.events,0,0,1,0,false,R.slot
-            R.version,R.meta=data.v,data.v==2 and data.meta or nil
+            R.version,R.meta=format,format==2 and data.meta or nil
+            R.early,R.lastIssue=0,nil
             R.missed,R.unverified=R.meta and R.meta.missed or 0,0
             R.source=R.meta and "Wave sync" or "Legacy v1"
             R.status=R.meta and ("Loaded "..#R.events.." actions.") or "Legacy take. Elapsed time only."
@@ -17345,7 +17695,7 @@ function X.initRecorder()
             if (not known or exists) and not confirm("save","Tap Replace to overwrite slot "..R.slot..".") then return end
             R.io=true
             local ok=pcall(function()
-                local raw=HttpService:JSONEncode({v=R.version,meta=R.meta,place=game.PlaceId,events=R.events})
+                local raw=HttpService:JSONEncode({v=R.meta and R.meta.controls and 3 or R.version,meta=R.meta,place=game.PlaceId,events=R.events})
                 assert(#raw<=4194304)
                 writefile(path,raw)
             end)
@@ -17356,6 +17706,7 @@ function X.initRecorder()
         end
         if id~="play" and id~="preview" then return end
         if id=="play" then
+            if R.meta and R.meta.controls and (X.death.started or X.death.sell) then R.status="Stop Rebuild and Auto-sell before playback." return end
             if X.death.activeJob or deathBusy() or S.auto or S.targetAuto then
                 R.status="Finish live jobs and turn off Auto and targeting first." return
             end
@@ -17371,16 +17722,32 @@ function X.initRecorder()
                     break
                 end
             end
+            if R.meta and R.meta.controls then
+                local warning="Panel automation"
+                for _,v in ipairs(R.meta.controls) do
+                    if v.sell or v.rebuild then warning="Auto-sale / rebuild settings" break end
+                end
+                cost=warning..". "..cost
+            end
             if R.meta and (R.meta.limited or R.missed>0) then cost="Incomplete take. "..cost end
             if not confirm(id,cost) then return end
         end
         R.epoch+=1
         R.powerReady={}
-        R.checked,R.approved,R.late,R.drift,R.unverified=nil,nil,nil,nil,0
+        R.checked,R.drift,R.unverified=nil,nil,0
+        R.early,R.recovered,R.lead,R.waitCash=0,0,nil,nil
+        R.controlIndex,R.castJobs,R.castCount,R.lastIssue,R.catching=1,{},0,nil,false
+        R.playPanel=id=="play" and R.meta and R.meta.controls and #R.meta.controls>0 or false
+        if R.playPanel then
+            R.savedPath,R.savedMode,R.savedReserve=S.path,S.targetMode,X.death.reserve
+            X.aim.disable()
+            X.initAutoAim()
+            X.aim.playback=true
+        end
         R.state=id=="preview" and "preview" or "playing"
         R.live,R.time,R.index,R.page,R.ignored={},0,0,1,0
         R.paused,R.replaying=false,id=="play"
-        R.status=id=="preview" and "Preview only. No actions sent." or "Playing. Rebuild purchases are on hold."
+        R.status=id=="preview" and "Preview only. No actions sent." or "Playback started."
         X.event("Recorder",R.status)
     end
 end
@@ -17394,7 +17761,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.14] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.15] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -17603,7 +17970,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.14] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.15] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
     end
 end
