@@ -167,6 +167,23 @@
 -- =============================================================================
 -- PATCH NOTES (newest first)
 -- =============================================================================
+-- v12.20  (2026-12-26)
+--   Store setup separately. During READY cast the recorded difficulty immediately,
+--   without consuming any gameplay steps. Accept older wave-synced takes.
+-- v12.19  (2026-12-26)
+--   Play waits at READY during voting and cutscenes. Setup votes remain live.
+--   Capture issues include input timing when available. Log skipped playback steps.
+-- v12.18  (2026-12-26)  — Codex
+--   Tap Record before preparation to arm. The gameplay timer begins on Running.
+--   Keep setup choices at time zero. Capture opening inputs before the first tick.
+--   Give outstanding requests a short confirmation window on manual Stop.
+--
+-- v12.17  (2026-12-26)  — Codex
+--   Based on v12.15. Preserve its placement timing and recording format.
+--   Adaptive isolates failed tower purchases and checks already-owned levels.
+--   Recorder shows the next scheduled wait and latest issue. Playback issues
+--   append to TDXPlayback.log when executor file access is available.
+--
 -- v12.15  (2026-12-26)  — Codex
 --   Adaptive catches up automatically. Same-wave upgrades start when affordable.
 --   Placement lead uses observed acknowledgement times, capped at 0.5 game seconds.
@@ -587,7 +604,7 @@
 -- Uses the game's own flags (EnemyClass IsBoss / IsMiniBoss), the same ones
 -- TDX uses to show its boss health bar.
 -- -----------------------------------------------------------------------------
-print("[TDX v12.15] starting")
+print("[TDX v12.20] starting")
 local BOSS_ENTRANCE = {
     Enabled = true,
     MiniBosses = true,       -- also show mini-bosses (smaller "MINI-BOSS" tag)
@@ -5621,7 +5638,7 @@ function X.refreshWorkspace(v)
             local count=#r.events
             local total=count>0 and r.events[count].t or 0
             local idle=r.state=="idle" and not r.inFlight and not r.io
-            local mode=r.paused and "PAUSED" or string.upper(r.state)
+            local mode=r.playReady and "READY" or r.armed and "ARMED" or r.finishing and "FINISHING" or r.paused and "PAUSED" or string.upper(r.state)
             local title=mode.."   /   "..r.source
             set(ui.buttons.record,"BackgroundColor3",idle and c.primary or c.surface2)
             set(ui.buttons.record,"TextColor3",idle and Color3.new(1,1,1) or c.text)
@@ -5676,7 +5693,8 @@ function X.refreshWorkspace(v)
             end
             for id,obj in pairs(ui.buttons) do
                 local ok=idle
-                if id=="pause" or id=="stop" then ok=r.state~="idle"
+                if id=="pause" then ok=r.state~="idle" and not r.playReady and not r.armed and not r.finishing
+                elseif id=="stop" then ok=r.state~="idle"
                 elseif id=="prev" then ok=r.page>1
                 elseif id=="next" then ok=r.page<pages
                 elseif id=="speed" then ok=r.state~="recording" and not (r.state=="playing" and r.version==2)
@@ -5694,7 +5712,7 @@ function X.refreshWorkspace(v)
     end
     if not S.faulted and not S.closing and not X.sim.enabled and not S.uncertain then
         local left=d and d.started and (d.enabled and ("Rebuild  ·  "..#d.queue.." waiting") or "Rebuild paused") or "Rebuild off"
-        local right=r and ((r.paused and "PAUSED" or string.upper(r.state)).."  "..clock(r.time)) or "Recorder off"
+        local right=r and ((r.playReady and "READY" or r.armed and "ARMED" or r.finishing and "FINISHING" or r.paused and "PAUSED" or string.upper(r.state)).."  "..clock(r.time)) or "Recorder off"
         if r and (r.state=="recording" or #r.events>0) then right=right.."  ·  "..#r.events..(#r.events==1 and " action" or " actions") end
         text(v.footer,left.."\n"..right)
     end
@@ -16040,6 +16058,26 @@ function X.initRecorder()
             if phase=="Running" then c.sim=math.max(c.sim,lag) end
             c.at,c.partial,c.anchored=lag,false,true
         end
+        if R.armed and phase=="Running" then
+            -- Transition once, whether the first observation comes from a signal,
+            -- an input callback, or Heartbeat. Never baseline a newly placed tower.
+            R.armed=false
+            R.time,R.poll,R.lastWall=0,.05,now
+            R.meta.setup=#R.setup>0 and R.setup or nil
+            R.setup=nil
+            R.index=#R.events
+            R.dirty=R.index>0
+            R.page=math.max(1,math.ceil(R.index/4))
+            R.meta.startWave=wave
+            c.scan=nil
+            R.status="Recording · Wave "..wave
+            if wave>0 then
+                R.meta.limited=true
+                R.meta.reason="Preparation not observed. Capture began on Wave "..wave
+            end
+            if R.panelChanged then R.panelChanged(true) end
+            if R.openSpeed then R.openSpeed() end
+        end
         if R.state=="recording" and R.meta then
             if g.MapName then R.meta.map=tostring(g.MapName) end
             if g.Difficulty then R.meta.difficulty=tostring(g.Difficulty) end
@@ -16196,7 +16234,7 @@ function X.initRecorder()
         return v
     end
     function R.panelChanged(force)
-        if R.state~="recording" or not R.meta or R.paused then return end
+        if R.state~="recording" or not R.meta or R.paused or R.playReady or R.armed or R.finishing then return end
         local d=X.death
         local token=table.concat({tostring(S.auto),tostring(S.path),tostring(S.targetAuto),tostring(S.targetMode),
             tostring(d.sell),tostring(d.started),tostring(d.enabled),tostring(d.reserve),tostring(X.aim.enabled)},"|")
@@ -16265,7 +16303,14 @@ function X.initRecorder()
         if X.death.started or X.death.sell then X.deathCleanup() end
         X.death.reserve=R.savedReserve
     end
-    local function validate(events,v,meta)
+    local setupKinds={map=true,override=true,mapReady=true,mapChange=true,difficulty=true,
+        difficultyReady=true,loadout=true,cutscene=true}
+    local function validate(events,v,meta,checkingSetup)
+        if v==2 and type(meta)=="table" and not checkingSetup and meta.setup~=nil then
+            if type(meta.setup)~="table" or #meta.setup>200 then return false,"Invalid setup." end
+            local ok,why=validate(meta.setup,v,meta,true)
+            if not ok then return false,"Setup: "..why end
+        end
         if v==2 then
             if type(meta)~="table" or not deathFinite(meta.missed) or meta.missed<0 or
                 not deathFinite(meta.duration) or meta.duration<0 or meta.duration>86400 then return false,"Invalid take details." end
@@ -16301,6 +16346,9 @@ function X.initRecorder()
                     for _,id in ipairs(e.allies) do if not slots[id] then return false,why end end
                 end
                 if (e.before1~=nil or e.before2~=nil) and (not deathFinite(e.before1) or not deathFinite(e.before2)) then return false,why end
+            end
+            if checkingSetup and (not setupKinds[e.k] or stages[e.phase]>=stages.Running) then
+                return false,"Unexpected setup action."
             end
             last=e.t
             if not GLOBAL[e.k] and (not deathFinite(e.s) or e.s<1 or e.s%1~=0) then return false,why end
@@ -16411,12 +16459,51 @@ function X.initRecorder()
             API.Direct[key]:Fire(unpack(args))
         else return "Direct input unavailable." end
     end
+    -- Keep diagnostics independent of the recording and the purchase path.
+    local function diagnostic(e,reason,idx)
+        local c=R.clock
+        local line=string.format("W%d +%.1fs · #%d %s%s · %s",c and c.wave or 0,c and c.at or 0,
+            idx or R.index,e and R.describe(e) or "Playback",e and e.s and (" T"..e.s) or "",tostring(reason))
+        R.lastIssue=line
+        warn("[TDX v12.20] "..line)
+        local msg="[v12.20 slot "..tostring(R.origin or R.slot).."] "..line.."\n"
+        R.history=R.history or {}
+        table.insert(R.history,msg)
+        if #R.history>100 then table.remove(R.history,1) end
+        if type(appendfile)=="function" then
+            pcall(appendfile,"TDXPlayback.log",msg)
+        elseif type(writefile)=="function" then
+            pcall(writefile,"TDXPlayback.log",table.concat(R.history))
+        end
+    end
+    local function missCast(reason,item)
+        R.missed+=1
+        local snap=item and item.snap
+        local c=snap or R.clock or {}
+        local issue={reason=reason,t=snap and snap.t or R.time,wave=c.wave,at=c.at,phase=c.phase,
+            seq=c.seq,k=item and item.k,after=#R.events}
+        if R.meta then
+            R.meta.reason=reason
+            R.meta.issues=R.meta.issues or {}
+            if #R.meta.issues<200 then table.insert(R.meta.issues,issue) end
+        end
+        warn(string.format("[TDX v12.20] Record W%d +%.2fs · %s",c.wave or 0,c.at or 0,reason))
+        R.status="Action skipped. "..reason
+    end
     function R.stop(note)
+        R.playReady=false
+        if R.state=="playing" and note and not string.find(note,"Playback complete",1,true) then
+            diagnostic(R.events[R.index],note)
+        end
         endPanel()
         if R.state=="recording" then
+            if R.armed then note=note or "Cancelled before Wave 0." end
+            R.armed,R.setup,R.finishing,R.lastWall=false,nil,nil,nil
             if R.meta then
-                R.missed+=#R.pending
-                for _,req in pairs(R.awaiting) do if not req.done then R.missed+=1 end end
+                for _,item in ipairs(R.pending) do missCast("Unconfirmed at Stop: "..item.k,item) end
+                for _,req in pairs(R.awaiting) do
+                    if not req.done then missCast("Unconfirmed at Stop: "..(req.k or "action"),req) end
+                end
                 R.meta.missed=R.missed
                 R.meta.limited=R.meta.limited or R.readIssue~=nil
                 R.meta.duration=R.time
@@ -16435,7 +16522,7 @@ function X.initRecorder()
         end
         if not note and R.state=="recording" then
             local count=#R.events..(#R.events==1 and " action" or " actions")
-            if R.missed>0 then note=#R.events.." actions recorded. "..R.missed.." actions skipped. Check timeline."
+            if R.missed>0 then note=#R.events.." actions recorded. "..R.missed.." actions missed. Save for details."
             elseif #R.events==0 then note=R.readIssue or "No new owned towers detected during this take."
             elseif R.readIssue then note=#R.events.." recorded. Some tower data was unavailable."
             elseif type(writefile)~="function" then note=count.." in memory. File storage unavailable."
@@ -16477,7 +16564,8 @@ function X.initRecorder()
         R.catching=false
         local rush=R.mode=="Adaptive" and e.k=="upgrade" and e.phase=="Running"
         if ahead or (not behind and R.mode~="Fast" and not rush and drift < -early) then
-            R.status="Waiting for "..(e.phase=="Running" and ("W"..e.wave) or e.phase)..string.format(" +%.2fs",e.at)
+            local where=e.phase=="Running" and ("W"..e.wave) or e.phase
+            R.status=R.describe(e).." · "..where..(ahead and string.format(" +%.1fs",e.at) or string.format(" in %.1f game s",-drift))
             return "wait"
         end
         local unsure=e.phase=="Running" and (e.partial or c.partial)
@@ -16507,13 +16595,31 @@ function X.initRecorder()
                 local state=gate(e)
                 if state=="ready" then return true end
                 if state=="stop" then return false end
-                if state=="skip" then R.ignored+=1 return false end
+                if state=="skip" then R.ignored+=1 diagnostic(e,"Vote expired.") return false end
             end
             task.wait(.05)
         end
         return false
     end
     local function push(e)
+        if R.armed then
+            updateClock()
+            if R.armed then
+                if setupKinds[e.k] and #R.setup<200 then
+                    local snap=e.snap or stamp()
+                    if snap then
+                        e.snap=nil
+                        for k,v in pairs(snap) do e[k]=v end
+                        e.t=0
+                        table.insert(R.setup,e)
+                        if e.k=="difficulty" then
+                            R.status="Armed · saved vote "..tostring(e.a[1]).." · waiting for Wave 0"
+                        end
+                    end
+                end
+                return
+            end
+        end
         if #R.events>=20000 or R.time>86400 then R.stop("Recording limit reached. Save your take.") return end
         if R.state~="recording" then return end
         e.t=R.time
@@ -16703,15 +16809,6 @@ function X.initRecorder()
             end
         end
     end
-    local function missCast(reason)
-        R.missed+=1
-        if R.meta then
-            R.meta.reason=reason
-            R.meta.issues=R.meta.issues or {}
-            if #R.meta.issues<200 then table.insert(R.meta.issues,{reason=reason,t=R.time,wave=R.clock and R.clock.wave}) end
-        end
-        R.status="Action skipped. "..reason
-    end
     local function recordCast(pair,request)
         local h,details=pair[1],pair[2]
         local tw=API.Towers.GetTower(h)
@@ -16784,7 +16881,8 @@ function X.initRecorder()
         push(event)
     end
     local function onAbilityBatch(batch)
-        if R.state~="recording" or R.paused or not S.alive or type(batch)~="table" then return end
+        if R.armed then updateClock() end
+        if R.armed or R.state~="recording" or R.paused or not S.alive or type(batch)~="table" then return end
         -- Flush any placement or upgrade that landed between polling ticks.
         if not sample(false) then return end
         for _,pair in ipairs(batch) do
@@ -16904,6 +17002,13 @@ function X.initRecorder()
         if not enabled then return 1 end
         return faster and 1.5 or .5
     end
+    function R.openSpeed()
+        local v=R.gameSpeed
+        if (v==.5 or v==1.5) and solo() then
+            R.lastSpeed=v
+            push({k="speed",a={v}})
+        end
+    end
     local speedSignal=folder and folder:FindFirstChild("SpeedControlToggled")
     if speedSignal then
         connect(speedSignal.OnClientEvent,function(enabled,faster)
@@ -16911,8 +17016,14 @@ function X.initRecorder()
             local value=speedState(enabled,faster)
             R.gameSpeed=value
             R.speedReady=os.clock()+3
-            if R.state=="recording" and not R.paused and solo() then
-                if sample(false) then push({k="speed",a={value}}) end
+            if R.state=="recording" and not R.armed and not R.paused and solo() then
+                local marker=R.speedRequest
+                if marker then R.awaiting[marker]=nil R.speedRequest=nil end
+                if value~=R.lastSpeed then
+                    sample(false)
+                    R.lastSpeed=value
+                    push({k="speed",a={value},snap=marker and marker.snap})
+                end
             end
         end)
     end
@@ -17024,14 +17135,21 @@ function X.initRecorder()
             return S.alive and R.epoch==epoch and R.state=="recording" and not R.paused
         end
         local function observeCall(self,...)
-            if not recording() then return original(self,...) end
+            if not recording() or R.finishing then return original(self,...) end
+            if R.armed then
+                updateClock()
+                if R.armed and not setupKinds[kind] then return original(self,...) end
+            end
             if kind=="manualPrompt" or kind=="coin" then
                 missCast(kind=="coin" and "Coin collection needs live input." or "Enemy prompt needs live input.")
                 return original(self,...)
             end
             local args=table.pack(...)
             local request
-            pcall(sample,false)
+            if not R.armed then
+                local ok,read=pcall(sample,false)
+                if not ok or not read then missCast("Tower snapshot unavailable before "..kind) end
+            end
             if not recording() then return original(self,...) end
             local d=X.death
             local job=d.activeJob
@@ -17049,6 +17167,14 @@ function X.initRecorder()
                     return original(self,...)
                 end
                 snap=value
+            end
+            if kind=="speed" and speedSignal then
+                if solo() then
+                    if R.speedRequest then R.awaiting[R.speedRequest]=nil end
+                    R.speedRequest={snap=snap,k="speed"}
+                    R.awaiting[R.speedRequest]=R.speedRequest
+                end
+                return original(self,...)
             end
             if kind=="place" or kind=="upgrade" then
                 local item={k=kind,args=args,snap=snap,at=os.clock()}
@@ -17073,6 +17199,7 @@ function X.initRecorder()
                 return original(self,...)
             end
             local marker=request or {}
+            marker.k,marker.snap=kind,snap
             R.awaiting[marker]=marker
             local result=table.pack(original(self,...))
             if R.epoch==epoch then R.awaiting[marker]=nil end
@@ -17101,7 +17228,7 @@ function X.initRecorder()
         detach()
         local limited=false
         for name,kind in pairs(KINDS) do
-            if remoteByKind[kind] and (R.version==2 or (kind~="place" and kind~="upgrade")) and not (kind=="speed" and speedSignal) then
+            if remoteByKind[kind] and (R.version==2 or (kind~="place" and kind~="upgrade")) and not (kind=="speed" and speedSignal and R.version~=2) then
                 local isFunction=FUNCTIONS[kind] or kind=="place"
                 local object=API.Events
                 if isFunction then object=API.Functions end
@@ -17221,7 +17348,13 @@ function X.initRecorder()
                 if not ready(e,epoch) then return end
                 if API.Towers.GetTower(h)~=tw or not tw:Alive() or tw:IsConverted() then return "Upgrade tower unavailable." end
                 local x,y=deathLevels(tw)
-                if e.prior and (path==1 and x or y)~=e.prior then return "Tower levels changed. No purchase sent." end
+                local level=path==1 and x or y
+                if e.prior and level~=e.prior then
+                    if R.mode~="Adaptive" or level<e.prior then return "Tower levels changed. No purchase sent." end
+                    local goal=e.prior+(e.a[2] or 1)
+                    if level>=goal then R.waitCash=nil return end
+                    count=goal-level
+                end
                 local available=deathCash()
                 local qty,cost=count,nil
                 repeat
@@ -17276,6 +17409,7 @@ function X.initRecorder()
     end
     local function asyncCast(e,epoch,tw,args)
         local key=tostring(e.s).."/"..e.abilityName
+        local castIndex=R.index
         local previous=R.castJobs[key]
         local token={}
         R.castJobs[key]=token
@@ -17292,8 +17426,7 @@ function X.initRecorder()
             R.castCount-=1
             if not ok or why then
                 R.ignored+=1
-                R.lastIssue=e.abilityName.." · "..tostring(why)
-                warn("[TDX] "..R.lastIssue)
+                diagnostic(e,why,castIndex)
             end
         end)
     end
@@ -17301,7 +17434,7 @@ function X.initRecorder()
         if not active(epoch) then return "Cancelled." end
         while active(epoch) and X.death.activeJob and R.playPanel do task.wait(.025) end
         if not active(epoch) then return "Cancelled." end
-        if e.failed then R.ignored+=1 return end
+        if e.failed then R.ignored+=1 diagnostic(e,"Original action failed.") return end
         if not ready(e,epoch) then return end
         local args={}
         for i,v in ipairs(e.a or {}) do args[i]=dec(v) end
@@ -17352,9 +17485,21 @@ function X.initRecorder()
         if GLOBAL[e.k] then return playGlobal(e,r,args,epoch) end
         local h=R.live[e.s]
         local tw=h and towerByHash(h)
+        if R.version==2 and R.mode=="Adaptive" and h and (not tw or not tw:Alive()) then
+            -- Recheck replication and any replacement explicitly bound by Rebuild.
+            -- Never guess identity by proximity or charge for a second placement.
+            local deadline=os.clock()+.65
+            repeat
+                task.wait(.05)
+                if not active(epoch) then return end
+                h=R.live[e.s]
+                tw=h and towerByHash(h)
+            until (tw and tw:Alive()) or os.clock()>=deadline
+            if not ready(e,epoch) then return end
+        end
         if not tw or not tw.OwnedByLocalPlayer or not tw:Alive() then
             if e.k=="ability" and R.version==2 and R.mode=="Adaptive" then
-                R.ignored+=1 R.lastIssue="Ability tower #"..e.s.." unavailable." return
+                R.ignored+=1 diagnostic(e,"Ability tower unavailable.") return
             end
             return "Tower unavailable. Playback stopped."
         end
@@ -17452,7 +17597,8 @@ function X.initRecorder()
             extra+=1
         end
         if extra==0 then return e,0 end
-        local t=API.Towers.GetTower(R.live[e.s])
+        local h=R.live[e.s]
+        local t=h and API.Towers.GetTower(h)
         if not t then return e,0 end
         local ok,cost=pcall(function()
             return t.LevelHandler:GetLevelUpgradeCost(path,n,t.BuffHandler:GetDiscount(),
@@ -17463,14 +17609,37 @@ function X.initRecorder()
         grouped.a={path,n}
         return grouped,extra
     end
+    local isolated={place=true,upgrade=true,sell=true,target=true,rotate=true,retarget=true,swap=true,ability=true}
     local function dispatchBatch(e,epoch)
         if R.version~=2 or R.mode~="Adaptive" then return runStep(e,epoch) end
         for n=1,8 do
             if not active(epoch) then return end
             if R.catching then R.recovered+=1 end
-            local action,extra=groupUpgrade(e)
-            local why=runStep(action,epoch)
-            if why or not active(epoch) then return why end
+            local blocked=e.s and R.blocked[e.s]
+            if blocked and R.live[e.s] and blocked.hash and blocked.hash~=R.live[e.s] then
+                R.blocked[e.s]=nil
+                blocked=nil
+            end
+            local action,extra=e,0
+            local why
+            if blocked and isolated[e.k] then
+                R.ignored+=1
+                diagnostic(e,"Earlier action blocked this tower.")
+            else
+                action,extra=groupUpgrade(e)
+                why=runStep(action,epoch)
+                if not active(epoch) then return why end
+                if why then
+                    if not isolated[e.k] or not e.s or R.controlled then return why end
+                    local reason=why:gsub(" Playback stopped%.",""):gsub(" Stopped without retry%."," No retry.")
+                    if e.k=="place" or e.k=="upgrade" or e.k=="sell" or why=="Tower unavailable. Playback stopped." then
+                        R.blocked[e.s]={hash=R.live[e.s]}
+                    end
+                    R.waitCash=nil
+                    R.ignored+=1+extra
+                    for j=0,extra do diagnostic(R.events[R.index+j],reason,R.index+j) end
+                end
+            end
             R.index+=extra
             R.page=math.ceil(R.index/4)
             local v=R.events[R.index+1]
@@ -17480,12 +17649,60 @@ function X.initRecorder()
             R.status=R.describe(e).." · tower "..e.s
         end
     end
+    -- Setup events are votes and selections only. No gameplay cursor, drift or speed changes.
+    function R.tickSetup(c)
+        local list=R.meta and R.meta.setup
+        local i=R.setupIndex
+        while list and list[i] and stages[list[i].phase]<stages[c.phase] do
+            diagnostic(list[i],"Setup phase passed.",0)
+            i+=1
+        end
+        R.setupIndex=i
+        local e=list and list[i]
+        R.status=R.voted and ("Ready · voted "..R.voted.." · waiting for Wave 0") or "Ready · waiting for Wave 0"
+        if not e or e.phase~=c.phase then return end
+        if e.phase=="DifficultyVoting" then
+            if R.voteDue and c.now<R.voteDue then return end
+        elseif c.at<e.at then return end
+        R.setupIndex=i+1
+        if e.failed then diagnostic(e,"Original setup action failed.",0) return end
+        local ok,err=pcall(function()
+            local args={}
+            for j,v in ipairs(e.a) do args[j]=dec(v) end
+            remoteByKind[e.k]:FireServer(unpack(args))
+        end)
+        if not ok then R.stop("Setup failed · "..e.k.." · "..tostring(err)) return end
+        local following=list[i+1]
+        if e.phase=="DifficultyVoting" and following and following.phase==e.phase then
+            R.voteDue=c.now+math.clamp(following.at-e.at,0,.5)
+        end
+        if e.k=="difficulty" then
+            R.voted=tostring(e.a[1])
+            R.status="Ready · voted "..R.voted
+        end
+    end
     function R.tick(dt)
         if not S.alive then return end
         local c=updateClock()
         if R.state=="idle" then return end
         if S.closing or S.faulted or (X.sim.enabled and R.state~="preview") then R.stop("Session interrupted.") return end
         local synced=R.version==2 and R.state=="playing"
+        if R.playReady then
+            if not c then R.stop("Match clock lost while ready.") return end
+            if c.phase=="EndScreen" then R.stop("Match ended before preparation.") return end
+            if c.phase=="Running" then
+                R.playReady,R.time,dt=false,0,0
+                R.status="Playback started · W"..c.wave
+                if synced then
+                    local mismatch=R.mismatch()
+                    if mismatch then R.stop(mismatch.." · no gameplay sent.") return end
+                    R.checked=true
+                end
+            else
+                if synced then R.tickSetup(c) end
+                return
+            end
+        end
         if synced then
             if not c then R.stop("Match clock lost.") return end
             if c.phase=="EndScreen" then R.stop("Match ended.") return end
@@ -17494,24 +17711,37 @@ function X.initRecorder()
                 if mismatch then R.stop(mismatch) return end
                 R.checked=true
             end
-            panelTick(c)
-            R.time+=dt
+            if not R.playReady then panelTick(c) R.time+=dt end
             if R.inFlight and R.events[R.index] and c then R.drift=c.at-R.events[R.index].at end
         end
         if R.paused or R.inFlight then return end
         if R.state=="recording" then
+            if R.armed then
+                if c and c.phase=="EndScreen" then R.stop("Match ended before preparation.") end
+                return
+            end
+            if R.finishing then
+                sample(false)
+                if R.state~="recording" then return end
+                if (#R.pending==0 and not next(R.awaiting)) or os.clock()>=R.finishing then R.stop() end
+                return
+            end
             R.panelChanged()
+            if R.lastWall and c then
+                dt=math.max(0,c.now-R.lastWall)
+                R.lastWall=c.now
+            end
             if R.time+dt>=86400 then R.stop("Maximum duration reached.") return end
             R.time+=dt
             R.poll+=dt
-            if R.poll>=.05 then
+            if R.poll>=.05 or #R.pending>0 then
                 R.poll=0
                 sample(false)
                 if R.directSlot then inputs(false) end
                 for i=#R.pending,1,-1 do
                     if os.clock()-R.pending[i].at>6 then
-                        table.remove(R.pending,i)
-                        missCast("Purchase unconfirmed.")
+                        local item=table.remove(R.pending,i)
+                        missCast("Unconfirmed purchase: "..item.k,item)
                     end
                 end
             end
@@ -17538,6 +17768,7 @@ function X.initRecorder()
                 R.ignored+=1
                 R.index+=1
                 R.status="Expired · "..R.describe(e)
+                diagnostic(e,"Vote expired.")
                 return
             end
         elseif R.time<e.t then return end
@@ -17553,7 +17784,7 @@ function X.initRecorder()
             if epoch~=R.epoch then return end
             if not ok then
                 warn("[TDX] Recorder: "..tostring(why))
-                R.stop("Action failed. Check the match before replaying.")
+                R.stop("Action failed · "..tostring(why))
             elseif why then R.stop(why) end
         end)
     end
@@ -17568,8 +17799,15 @@ function X.initRecorder()
         if R.io then return end
         if id=="stop" then
             if R.state~="idle" then
+                if R.armed then updateClock() end
+                if R.armed then R.stop() return end
                 if R.state=="recording" and not R.paused then
                     sample(false)
+                    if R.state=="recording" and (#R.pending>0 or next(R.awaiting)) and not R.finishing then
+                        R.finishing=os.clock()+2
+                        R.status="Confirming last actions · Stop again to finish now"
+                        return
+                    end
                     if R.state=="idle" then return end
                 end
                 R.stop(R.inFlight and "Stopped. A sent action may still finish." or nil)
@@ -17577,13 +17815,14 @@ function X.initRecorder()
             return
         end
         if id=="pause" then
-            if R.state=="idle" then return end
+            if R.state=="idle" or R.playReady or R.armed or R.finishing then return end
             if R.state=="recording" and R.directSlot then
                 R.status="Exit direct control before pausing capture." return
             end
             if R.state=="recording" and not sample(R.paused) then return end
             R.aim,R.aimSource=nil,nil
             R.paused=not R.paused
+            if R.lastWall then R.lastWall=workspace:GetServerTimeNow() end
             if R.paused then
                 R.release()
                 if R.state=="recording" and R.meta then R.meta.limited=true end
@@ -17635,23 +17874,32 @@ function X.initRecorder()
             if not towers then R.status="Tower list unavailable. Current take kept." return end
             local c=updateClock()
             if not c and API.Game.GetCurrentGame then R.status="Waiting for match clock." return end
+            if c and c.phase=="EndScreen" then R.status="Start a new match before recording." return end
             R.epoch+=1
             R.early,R.lastIssue=0,nil
             R.readIssue,R.missed=nil,0
             R.serial,R.pending,R.unverified,R.awaiting=0,{},0,{}
             R.autoThreads,R.autoSources,R.token={},{},nil
+            R.lastSpeed,R.speedRequest=nil,nil
             R.events,R.observed,R.slotOf={},{},{}
             R.version=c and 2 or 1
             R.meta=c and {map=tostring(c.game.MapName or ""),difficulty=tostring(c.game.Difficulty or ""),
                 loadout=loadout(),duration=0,missed=0,limited=false} or nil
             R.time,R.index,R.slotCount,R.ignored,R.poll,R.page=0,0,0,0,0,1
             R.paused,R.dirty,R.origin=false,false,nil
+            R.armed=c~=nil and c.phase~="Running"
+            R.setup=R.armed and {} or nil
             sample(true,towers)
             R.state="recording"
             attach()
+            if R.armed then
+                R.status="Armed · gameplay starts automatically at Wave 0"
+                X.event("Recorder",R.status)
+                return
+            end
             R.panelChanged(true)
             R.status=c and c.partial and "Wave start unknown. Timing syncs on the next wave." or "Recording new towers and match actions."
-            if R.gameSpeed and R.gameSpeed~=1 and solo() then push({k="speed",a={R.gameSpeed}}) end
+            R.openSpeed()
             X.event("Recorder",R.status)
             return
         end
@@ -17675,6 +17923,18 @@ function X.initRecorder()
             end
             local valid,why=validate(data.events,format,data.meta)
             if not valid then R.status=why return end
+            -- Split older recordings in memory. Keep every wave-relative timestamp intact.
+            if format==2 and data.events[1].phase~="Running" and setupKinds[data.events[1].k] then
+                if data.meta.setup then R.status="Duplicate setup timeline." return end
+                local setup,gameplay={},{}
+                for _,v in ipairs(data.events) do
+                    if #gameplay==0 and stages[v.phase]<stages.Running and setupKinds[v.k] then
+                        table.insert(setup,v)
+                    else table.insert(gameplay,v) end
+                end
+                if #gameplay==0 or #setup>200 then R.status="Check setup and gameplay timeline." return end
+                data.events,data.meta.setup=gameplay,setup
+            end
             R.events,R.index,R.time,R.page,R.ignored,R.dirty,R.origin=data.events,0,0,1,0,false,R.slot
             R.version,R.meta=format,format==2 and data.meta or nil
             R.early,R.lastIssue=0,nil
@@ -17745,9 +18005,12 @@ function X.initRecorder()
             X.aim.playback=true
         end
         R.state=id=="preview" and "preview" or "playing"
+        R.blocked={}
         R.live,R.time,R.index,R.page,R.ignored={},0,0,1,0
         R.paused,R.replaying=false,id=="play"
-        R.status=id=="preview" and "Preview only. No actions sent." or "Playback started."
+        R.setupIndex,R.voteDue,R.voted=1,nil,nil
+        R.playReady=id=="play" and R.clock~=nil and R.clock.phase~="Running"
+        R.status=R.playReady and "Ready · waiting for Wave 0" or id=="preview" and "Preview only. No actions sent." or "Playback started."
         X.event("Recorder",R.status)
     end
 end
@@ -17761,7 +18024,7 @@ if RECORDER.Enabled and not INTRO_ONLY then
             S.connections[i]=nil
         end
         X.recorder=nil
-        warn("[TDX v12.15] Recorder unavailable: "..tostring(err))
+        warn("[TDX v12.20] Recorder unavailable: "..tostring(err))
     end
 end
 
@@ -17970,7 +18233,7 @@ if S.alive then
     end
 
     if not S.faulted then
-        print("[TDX v12.15] Midnight + Ivory loaded. One shared gameplay worker; "
+        print("[TDX v12.20] Midnight + Ivory loaded. One shared gameplay worker; "
             .. "server/client purchase limits still apply.")
     end
 end
